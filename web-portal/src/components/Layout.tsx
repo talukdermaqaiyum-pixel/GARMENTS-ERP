@@ -1,9 +1,15 @@
 import React, { useState } from 'react';
 import {
   LayoutDashboard,
+  ClipboardList,
+  Calculator,
   GanttChartSquare,
   SlidersHorizontal,
+  ShieldAlert,
+  Factory,
+  CheckCircle2,
   FileBarChart2,
+  Settings,
   ShieldCheck,
   LogOut,
   Menu,
@@ -22,59 +28,80 @@ interface LayoutProps {
   children: React.ReactNode;
 }
 
-const NAV_ITEMS: Array<{ id: WebRoute; label: string; icon: React.FC<{ className?: string }>; adminOnly?: boolean }> = [
-  { id: 'dashboard', label: 'Executive Dashboard', icon: LayoutDashboard },
-  { id: 'loading', label: 'Line Loading Gantt', icon: GanttChartSquare },
-  { id: 'ie', label: 'IE Standards & OB', icon: SlidersHorizontal },
-  { id: 'reports', label: 'Daily Prod. & Quality', icon: FileBarChart2 },
-  { id: 'audit', label: 'Audit Log (Immutable)', icon: ShieldCheck, adminOnly: true },
+interface NavItem {
+  id: WebRoute;
+  label: string;
+  icon: React.FC<{ className?: string }>;
+  section: 'workspace' | 'admin';
+  adminOnly?: boolean;
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { id: 'dashboard', label: 'Executive Dashboard', icon: LayoutDashboard, section: 'workspace' },
+  { id: 'orders', label: 'Orders & Styles', icon: ClipboardList, section: 'workspace' },
+  { id: 'capacity', label: 'Capacity & Booking', icon: Calculator, section: 'workspace' },
+  { id: 'loading', label: 'Line Loading Gantt', icon: GanttChartSquare, section: 'workspace' },
+  { id: 'ie', label: 'IE Standards & OB', icon: SlidersHorizontal, section: 'workspace' },
+  { id: 'sops', label: 'T&A, Risk & Samples', icon: ShieldAlert, section: 'workspace' },
+  { id: 'floor', label: 'Floor Operations', icon: Factory, section: 'workspace' },
+  { id: 'quality', label: 'Quality Control', icon: CheckCircle2, section: 'workspace' },
+  { id: 'reports', label: 'Reports & KPIs', icon: FileBarChart2, section: 'workspace' },
+  { id: 'master', label: 'Master Data & SOPs', icon: Settings, section: 'admin' },
+  { id: 'audit', label: 'Audit Log (Immutable)', icon: ShieldCheck, section: 'admin', adminOnly: true },
 ];
 
 export const Layout: React.FC<LayoutProps> = ({ profile, activeRoute, onNavigate, onSignOut, children }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const visibleItems = NAV_ITEMS.filter((item) => !item.adminOnly || profile.role === 'admin');
+  const workspaceItems = visibleItems.filter((i) => i.section === 'workspace');
+  const adminItems = visibleItems.filter((i) => i.section === 'admin');
   const currentTitle = NAV_ITEMS.find((i) => i.id === activeRoute)?.label ?? 'Dashboard';
+
+  const renderNavBtn = (item: NavItem) => {
+    const Icon = item.icon;
+    const active = activeRoute === item.id;
+    return (
+      <button
+        key={item.id}
+        onClick={() => {
+          onNavigate(item.id);
+          setMobileOpen(false);
+        }}
+        className={`flex min-h-[40px] w-full items-center gap-3 rounded-lg px-3 text-left text-[13px] font-semibold transition ${
+          active
+            ? 'bg-gradient-to-r from-[#087F8C] to-[#0E687A] text-white shadow-md'
+            : 'text-slate-300 hover:bg-white/10 hover:text-white'
+        }`}
+      >
+        <Icon className="h-4 w-4 shrink-0" />
+        <span className="truncate">{item.label}</span>
+      </button>
+    );
+  };
 
   const SidebarContent = (
     <div className="flex h-full flex-col bg-[#162238] text-slate-200">
-      <div className="flex items-center gap-3 border-b border-white/10 px-5 py-5">
-        <div className="grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-cyan-400 to-teal-700 text-lg font-extrabold text-white shadow">
+      <div className="flex items-center gap-3 border-b border-white/10 px-5 py-4">
+        <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-cyan-400 to-teal-700 text-lg font-extrabold text-white shadow">
           M
         </div>
-        <div>
-          <div className="text-sm font-bold tracking-wide text-white">GARMENTS MES</div>
-          <div className="text-[10px] tracking-[0.12em] text-slate-400">PLANNING &amp; IE ERP</div>
+        <div className="min-w-0">
+          <div className="truncate text-sm font-bold tracking-wide text-white">GARMENTS MES</div>
+          <div className="truncate text-[10px] tracking-[0.12em] text-slate-400">PLANNING &amp; IE ERP</div>
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3 py-5">
-        <div className="px-3 pb-2 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400">
+      <div className="flex-1 overflow-y-auto px-3 py-4">
+        <div className="px-3 pb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400">
           Workspace
         </div>
-        <nav className="space-y-1">
-          {visibleItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeRoute === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => {
-                  onNavigate(item.id);
-                  setMobileOpen(false);
-                }}
-                className={`flex min-h-[44px] w-full items-center gap-3 rounded-lg px-3 text-left text-[13px] font-semibold transition ${
-                  active
-                    ? 'bg-gradient-to-r from-[#087F8C] to-[#0E687A] text-white shadow-md'
-                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+        <nav className="space-y-0.5">{workspaceItems.map(renderNavBtn)}</nav>
+
+        <div className="mt-5 px-3 pb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400">
+          Administration
+        </div>
+        <nav className="space-y-0.5">{adminItems.map(renderNavBtn)}</nav>
       </div>
 
       <div className="border-t border-white/10 p-4">
@@ -86,7 +113,7 @@ export const Layout: React.FC<LayoutProps> = ({ profile, activeRoute, onNavigate
           <button
             onClick={onSignOut}
             title="Sign out"
-            className="grid h-10 w-10 place-items-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white"
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white"
           >
             <LogOut className="h-4 w-4" />
           </button>
@@ -97,10 +124,8 @@ export const Layout: React.FC<LayoutProps> = ({ profile, activeRoute, onNavigate
 
   return (
     <div className="flex min-h-screen bg-[#F8FAFC]">
-      {/* Desktop permanent #162238 sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 lg:block">{SidebarContent}</aside>
 
-      {/* Mobile slide-over drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-40 flex lg:hidden">
           <div className="w-64">{SidebarContent}</div>
@@ -142,7 +167,7 @@ export const Layout: React.FC<LayoutProps> = ({ profile, activeRoute, onNavigate
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1500px] flex-1 p-4 lg:p-7">{children}</main>
+        <main className="mx-auto w-full max-w-[1520px] flex-1 p-4 lg:p-7">{children}</main>
       </div>
     </div>
   );

@@ -2,10 +2,20 @@ export type UserRole = 'admin' | 'planner' | 'ie' | 'supervisor' | 'qc' | 'viewe
 
 export type WebRoute =
   | 'dashboard'
+  | 'orders'
+  | 'capacity'
   | 'loading'
   | 'ie'
+  | 'sops'
+  | 'floor'
+  | 'quality'
   | 'reports'
+  | 'master'
   | 'audit';
+
+export type StyleComplexity = 'BASIC' | 'SEMI_CRITICAL' | 'CRITICAL';
+export type ChangeoverType = 'STANDARD' | 'EASY_TO_CRITICAL';
+export type GateStatus = 'OK' | 'WATCH' | 'RISK' | 'PENDING';
 
 export interface Floor {
   id: string;
@@ -54,6 +64,8 @@ export interface OrderStyle {
   po_no: string;
   item_category: string;
   commodity: 'WOVEN' | 'KNIT';
+  complexity: StyleComplexity;
+  colors: string;
   qty: number;
   ex_factory: string;
   gsm: number;
@@ -84,6 +96,7 @@ export interface ObOperation {
   machine: string;
   smv: number;
   workers: number;
+  is_critical?: boolean;
 }
 
 export interface LineLoadingPlan {
@@ -96,6 +109,10 @@ export interface LineLoadingPlan {
   qty: number;
   projected_end: string;
   utilization_pct: number;
+  is_repeat_style?: boolean;
+  changeover_type?: ChangeoverType;
+  feeding_time_min?: number;
+  prev_balance_shifted?: boolean;
 }
 
 export interface HourlyProduction {
@@ -112,6 +129,7 @@ export interface HourlyProduction {
   npt_reason_name: string | null;
   remarks: string;
   version: number;
+  sync_status?: 'SYNCED' | 'PENDING';
 }
 
 export interface QcInspection {
@@ -127,6 +145,52 @@ export interface QcInspection {
   reject_qty: number;
   defects: Record<string, number>;
   version: number;
+}
+
+export interface TaMilestone {
+  id: string;
+  order_style_id: string;
+  seq: number;
+  activity: string;
+  dependencies: string;
+  offset_days: number;
+  calendar_date: string;
+  revised_date: string | null;
+  status: 'PENDING' | 'IN_PROGRESS' | 'DONE' | 'DELAYED';
+  remarks: string;
+  responsible: string;
+}
+
+export interface RiskAnalysisItem {
+  id: string;
+  line_id: string;
+  slot_type: 'RUNNING' | 'NEXT_1' | 'NEXT_2';
+  order_style_id: string | null;
+  bpcd: string;
+  pcd: string;
+  sew_start: string;
+  sew_complete: string;
+  ship_date: string;
+  pattern_status: GateStatus;
+  sample_status: GateStatus;
+  fabrics_status: GateStatus;
+  accessories_status: GateStatus;
+  machines_folders_status: GateStatus;
+  special_ops_status: GateStatus;
+  emb_print_status: GateStatus;
+  remarks: string;
+}
+
+export interface SamplePlanItem {
+  id: string;
+  buyer: string;
+  style_id: string;
+  item: string;
+  sample_type: 'DEVELOPMENT' | 'FIT' | 'PP' | 'SIZE_SET';
+  plan_date: string;
+  qty: number;
+  status: 'PLANNED' | 'SEWING' | 'SUBMITTED' | 'APPROVED';
+  remarks: string;
 }
 
 export interface AuditLog {
@@ -151,5 +215,8 @@ export interface ErpDataset {
   plans: LineLoadingPlan[];
   production: HourlyProduction[];
   qc: QcInspection[];
+  taMilestones: TaMilestone[];
+  riskAnalysis: RiskAnalysisItem[];
+  samplePlan: SamplePlanItem[];
   auditLogs: AuditLog[];
 }

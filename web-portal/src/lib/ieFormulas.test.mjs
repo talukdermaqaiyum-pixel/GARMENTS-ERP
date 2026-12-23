@@ -7,6 +7,11 @@ const calcSmv = (o, r, a) => basicTime(o, r) * (1 + a / 100);
 const netCap = (m, h, e) => (m * h * 60 * e) / 100;
 const dailyTarget = (m, h, e, c, smv) => Math.floor((netCap(m, h, e) * (c / 100)) / smv + EPS);
 const lbe = (smv, m, bct) => (smv / (m * bct)) * 100;
+const peakPlanEff = (smv) => (smv <= 14 ? 65 : smv <= 20 ? 55 : 50);
+const newLadder = (smv) => (smv < 7 ? [60, 80, 100] : smv < 11 ? [50, 80, 100] : smv <= 20 ? [50, 70, 80, 100] : [40, 60, 80, 100]);
+const repeatLadder = (smv) => (smv < 7 ? [80, 100] : smv < 11 ? [70, 100] : smv <= 20 ? [70, 80, 100] : [60, 80, 100]);
+const feedingTimeMin = (smv, easyToCritical) => (easyToCritical ? smv * 20 * 1.2 : smv * 20);
+const monthlyBudgetHrs = (moHrs, abPct, effPct) => (moHrs * (1 - abPct / 100) * effPct) / 100;
 
 test('Vector 1: SMV = 0.5175', () => {
   assert.ok(Math.abs(calcSmv(0.5, 90, 15) - 0.5175) < 1e-6);
@@ -56,4 +61,33 @@ test('Vector 7: RFT 93%, Alter 5%, Reject 2%, DHU 9%', () => {
   assert.equal((20 / 400) * 100, 5);
   assert.equal((8 / 400) * 100, 2);
   assert.equal((36 / 400) * 100, 9);
+});
+
+test('Planning SOP 1: Peak Plan Eff by SMV (65/55/50) & 3000 @ 65% = 1950', () => {
+  assert.equal(peakPlanEff(6.0), 65);
+  assert.equal(peakPlanEff(14.0), 65);
+  assert.equal(peakPlanEff(18.0), 55);
+  assert.equal(peakPlanEff(22.0), 50);
+  assert.equal((3000 * peakPlanEff(10.0)) / 100, 1950);
+});
+
+test('Planning SOP 2: New & Repeat Style Ladders by SMV range', () => {
+  assert.deepEqual(newLadder(6.0), [60, 80, 100]);
+  assert.deepEqual(newLadder(9.5), [50, 80, 100]);
+  assert.deepEqual(newLadder(18.0), [50, 70, 80, 100]);
+  assert.deepEqual(newLadder(24.0), [40, 60, 80, 100]);
+
+  assert.deepEqual(repeatLadder(6.0), [80, 100]);
+  assert.deepEqual(repeatLadder(9.5), [70, 100]);
+  assert.deepEqual(repeatLadder(18.0), [70, 80, 100]);
+  assert.deepEqual(repeatLadder(24.0), [60, 80, 100]);
+});
+
+test('Planning SOP 3: Line Feeding Time = SMV * 20 (+20% Easy->Critical)', () => {
+  assert.equal(feedingTimeMin(18, false), 360);
+  assert.equal(feedingTimeMin(18, true), 432);
+});
+
+test('Planning SOP 4: Monthly Capacity Budget Excel Vector (165,480 * 95% * 50% = 78,603)', () => {
+  assert.equal(monthlyBudgetHrs(165480, 5, 50), 78603);
 });

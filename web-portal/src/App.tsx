@@ -3,14 +3,26 @@ import { Clock } from 'lucide-react';
 import { Layout } from './components/Layout';
 import { SignInPage } from './pages/SignInPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { OrdersPage } from './pages/OrdersPage';
+import { CapacityPage } from './pages/CapacityPage';
 import { LineLoadingPage } from './pages/LineLoadingPage';
 import { IeStandardsPage } from './pages/IeStandardsPage';
+import { PlanningSopsPage } from './pages/PlanningSopsPage';
+import { FloorOpsPage } from './pages/FloorOpsPage';
+import { QualityPage } from './pages/QualityPage';
 import { ReportsPage } from './pages/ReportsPage';
+import { MasterDataPage } from './pages/MasterDataPage';
 import { AuditLogPage } from './pages/AuditLogPage';
 import { buildSeedDataset } from './data/seedData';
+import {
+  lineFeedingTimeMinutes,
+  standardPeakPlanEffPct,
+  standardPlanningLadder,
+} from './lib/ieFormulas';
 import type {
   AuditLog,
   ErpDataset,
+  GateStatus,
   HourlyProduction,
   IeStyleStandard,
   LineLoadingPlan,
@@ -18,11 +30,17 @@ import type {
   OrderStyle,
   Profile,
   QcInspection,
+  RiskAnalysisItem,
+  SamplePlanItem,
   SewingLine,
   Shift,
+  TaMilestone,
   WebRoute,
 } from './types/erp';
 import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
+
+const GATE_CYCLE: GateStatus[] = ['PENDING', 'OK', 'WATCH', 'RISK'];
+const TA_CYCLE: TaMilestone['status'][] = ['PENDING', 'IN_PROGRESS', 'DONE', 'DELAYED'];
 
 export default function App() {
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -53,17 +71,17 @@ export default function App() {
       supabase.from('sewing_lines').select('id, code, floor_id, machines, std_operators, std_helpers, active').order('code'),
       supabase.from('shifts').select('id, name, start_time, end_time, break_min, net_hours, crosses_midnight, active'),
       supabase.from('holidays').select('id, date, name').order('date'),
-      supabase.from('orders_styles').select('id, buyer, style_id, po_no, item_category, commodity, qty, ex_factory, gsm, dia, loss_pct, body_area_m2, status').order('ex_factory'),
-      supabase.from('ie_style_standards').select('id, order_style_id, version, smv, target_eff, learning_curve, cot_min, status, approved_by, approved_at'),
-      supabase.from('ob_operations').select('id, standard_id, seq, name, machine, smv, workers').order('seq'),
-      supabase.from('line_loading_plans').select('id, line_id, order_style_id, standard_id, shift_id, start_date, qty, projected_end, utilization_pct'),
-      supabase.from('hourly_production').select('id, client_sync_id, line_id, order_style_id, date, hour_slot, good_qty, operators, helpers, npt_min, npt_reason_id, remarks, version'),
+      supabase.from('orders_styles').select('*').order('ex_factory'),
+      supabase.from('ie_style_standards').select('*'),
+      supabase.from('ob_operations').select('*').order('seq'),
+      supabase.from('line_loading_plans').select('*'),
+      supabase.from('hourly_production').select('*'),
       supabase.from('npt_reasons').select('id, name'),
-      supabase.from('qc_inspections').select('id, client_sync_id, line_id, order_style_id, date, hour_slot, checked, pass_qty, alter_qty, reject_qty, version'),
+      supabase.from('qc_inspections').select('*'),
       supabase.from('qc_defects').select('inspection_id, defect_type_id, qty'),
       supabase.from('defect_types').select('id, name'),
       activeProfile.role === 'admin'
-        ? supabase.from('audit_logs').select('id, table_name, record_id, action, old_value, new_value, changed_by, occurred_at').order('occurred_at', { ascending: false }).limit(150)
+        ? supabase.from('audit_logs').select('*').order('occurred_at', { ascending: false }).limit(150)
         : Promise.resolve({ data: [], error: null }),
     ]);
 
@@ -71,6 +89,13 @@ export default function App() {
       setSyncError(floorsRes.error.message);
       return;
     }
+
+    // Optional Migration 002 SOP tables (gracefully keep seed if migration 002 hasn't been applied yet)
+    const [taRes, riskRes, sampleRes] = await Promise.all([
+      supabase.from('ta_milestones').select('*').order('seq'),
+      supabase.from('risk_analysis_items').select('*'),
+      supabase.from('sample_plan_items').select('*').order('plan_date'),
+    ]);
 
     const nptReasonById = new Map((nptReasonsRes.data ?? []).map((r) => [r.id as string, r.name as string]));
     const defectTypeById = new Map((defectTypesRes.data ?? []).map((d) => [d.id as string, d.name as string]));
@@ -98,6 +123,7 @@ export default function App() {
       npt_reason_name: p.npt_reason_id ? nptReasonById.get(p.npt_reason_id) ?? null : null,
       remarks: p.remarks ?? '',
       version: Number(p.version),
+      sync_status: 'SYNCED',
     }));
 
     const qc: QcInspection[] = (qcRes.data ?? []).map((q) => ({
@@ -127,13 +153,15 @@ export default function App() {
     }));
 
     setSyncError(null);
-    setData({
+    setData((prev) => ({
       floors: floorsRes.data ?? [],
       lines: (linesRes.data ?? []) as SewingLine[],
       shifts: (shiftsRes.data ?? []).map((s) => ({ ...s, net_hours: Number(s.net_hours) })) as Shift[],
       holidays: holidaysRes.data ?? [],
       orders: (ordersRes.data ?? []).map((o) => ({
         ...o,
+        complexity: o.complexity ?? 'SEMI_CRITICAL',
+        colors: o.colors ?? 'Assorted',
         gsm: Number(o.gsm),
         dia: Number(o.dia),
         loss_pct: Number(o.loss_pct),
@@ -149,15 +177,20 @@ export default function App() {
         ...op,
         smv: Number(op.smv),
         workers: Number(op.workers),
+        is_critical: Boolean(op.is_critical),
       })) as ObOperation[],
       plans: (plansRes.data ?? []).map((pl) => ({
         ...pl,
         utilization_pct: Number(pl.utilization_pct),
+        feeding_time_min: pl.feeding_time_min ? Number(pl.feeding_time_min) : undefined,
       })) as LineLoadingPlan[],
       production,
       qc,
+      taMilestones: !taRes.error && taRes.data?.length ? (taRes.data as TaMilestone[]) : prev.taMilestones,
+      riskAnalysis: !riskRes.error && riskRes.data?.length ? (riskRes.data as RiskAnalysisItem[]) : prev.riskAnalysis,
+      samplePlan: !sampleRes.error && sampleRes.data?.length ? (sampleRes.data as SamplePlanItem[]) : prev.samplePlan,
       auditLogs,
-    });
+    }));
   }, []);
 
   useEffect(() => {
@@ -173,9 +206,7 @@ export default function App() {
         .select('user_id, email, full_name, role, active')
         .eq('user_id', userId)
         .single();
-      if (prof && active) {
-        setProfile(prof as Profile);
-      }
+      if (prof && active) setProfile(prof as Profile);
     };
 
     restoreSession();
@@ -259,20 +290,91 @@ export default function App() {
     );
   }
 
-  const handleAddPlan = async (plan: LineLoadingPlan) => {
+  const handleAddOrder = async (order: Omit<OrderStyle, 'id'>, initialSmv: number) => {
+    const peakEff = standardPeakPlanEffPct(initialSmv);
+    const ladder = standardPlanningLadder(initialSmv, false);
+    const feedMin = Math.round(lineFeedingTimeMinutes(initialSmv, order.complexity === 'CRITICAL'));
+
     if (isSupabaseConfigured && supabase) {
-      const { id: _unusedId, ...payload } = plan;
-      const { data: inserted, error } = await supabase
-        .from('line_loading_plans')
-        .insert(payload)
-        .select('id, line_id, order_style_id, standard_id, shift_id, start_date, qty, projected_end, utilization_pct')
+      const { data: ordRow, error } = await supabase
+        .from('orders_styles')
+        .insert({
+          buyer: order.buyer,
+          style_id: order.style_id,
+          po_no: order.po_no,
+          item_category: order.item_category,
+          commodity: order.commodity,
+          qty: order.qty,
+          ex_factory: order.ex_factory,
+          gsm: order.gsm,
+          dia: order.dia,
+          loss_pct: order.loss_pct,
+          body_area_m2: order.body_area_m2,
+          status: order.status,
+        })
+        .select('id')
         .single();
       if (error) {
         alert(error.message);
         return;
       }
+      if (ordRow) {
+        await supabase.from('ie_style_standards').insert({
+          order_style_id: ordRow.id,
+          version: 1,
+          smv: initialSmv,
+          target_eff: peakEff,
+          learning_curve: ladder,
+          cot_min: feedMin,
+          status: 'DRAFT',
+        });
+      }
       await loadFromSupabase(profile);
-      if (inserted) return;
+      return;
+    }
+
+    const orderId = `ord-${Date.now()}`;
+    const stdId = `std-${Date.now()}`;
+    setData((prev) => ({
+      ...prev,
+      orders: [{ ...order, id: orderId }, ...prev.orders],
+      standards: [
+        ...prev.standards,
+        {
+          id: stdId,
+          order_style_id: orderId,
+          version: 1,
+          smv: initialSmv,
+          target_eff: peakEff,
+          learning_curve: ladder,
+          cot_min: feedMin,
+          status: 'DRAFT',
+          approved_by: null,
+          approved_at: null,
+        },
+      ],
+      auditLogs: appendAudit(prev, 'orders_styles', orderId, 'INSERT', null, { style_id: order.style_id, qty: order.qty, smv: initialSmv }),
+    }));
+  };
+
+  const handleAddPlan = async (plan: LineLoadingPlan) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('line_loading_plans').insert({
+        line_id: plan.line_id,
+        order_style_id: plan.order_style_id,
+        standard_id: plan.standard_id,
+        shift_id: plan.shift_id,
+        start_date: plan.start_date,
+        qty: plan.qty,
+        projected_end: plan.projected_end,
+        utilization_pct: plan.utilization_pct,
+      });
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
     }
     setData((prev) => ({
       ...prev,
@@ -321,7 +423,7 @@ export default function App() {
       }
       const { error: stdErr } = await supabase
         .from('ie_style_standards')
-        .update({ smv: newSum, status: 'DRAFT', approved_by: null, approved_at: null })
+        .update({ smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null })
         .eq('id', standardId);
       if (stdErr) {
         alert(stdErr.message);
@@ -332,18 +434,15 @@ export default function App() {
     }
 
     setData((prev) => {
-      const nextOp: ObOperation = {
-        ...op,
-        id: `ob-${Date.now()}`,
-        standard_id: standardId,
-        seq: nextSeq,
-      };
+      const nextOp: ObOperation = { ...op, id: `ob-${Date.now()}`, standard_id: standardId, seq: nextSeq };
       const oldStd = prev.standards.find((s) => s.id === standardId);
       return {
         ...prev,
         operations: [...prev.operations, nextOp],
         standards: prev.standards.map((s) =>
-          s.id === standardId ? { ...s, smv: newSum, status: 'DRAFT', approved_by: null, approved_at: null } : s,
+          s.id === standardId
+            ? { ...s, smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null }
+            : s,
         ),
         auditLogs: appendAudit(prev, 'ie_style_standards', standardId, 'UPDATE_OB', { smv: oldStd?.smv }, { smv: newSum, status: 'DRAFT' }),
       };
@@ -360,14 +459,10 @@ export default function App() {
         alert(delErr.message);
         return;
       }
-      const { error: stdErr } = await supabase
+      await supabase
         .from('ie_style_standards')
-        .update({ smv: newSum, status: 'DRAFT', approved_by: null, approved_at: null })
+        .update({ smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null })
         .eq('id', standardId);
-      if (stdErr) {
-        alert(stdErr.message);
-        return;
-      }
       await loadFromSupabase(profile);
       return;
     }
@@ -376,9 +471,18 @@ export default function App() {
       ...prev,
       operations: prev.operations.filter((o) => o.id !== opId),
       standards: prev.standards.map((s) =>
-        s.id === standardId ? { ...s, smv: newSum, status: 'DRAFT', approved_by: null, approved_at: null } : s,
+        s.id === standardId
+          ? { ...s, smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null }
+          : s,
       ),
       auditLogs: appendAudit(prev, 'ob_operations', opId, 'DELETE', { id: opId }, null),
+    }));
+  };
+
+  const handleToggleCriticalOp = (opId: string) => {
+    setData((prev) => ({
+      ...prev,
+      operations: prev.operations.map((o) => (o.id === opId ? { ...o, is_critical: !o.is_critical } : o)),
     }));
   };
 
@@ -402,13 +506,154 @@ export default function App() {
       return {
         ...prev,
         standards: prev.standards.map((s) =>
-          s.id === standardId
-            ? { ...s, status: 'APPROVED', approved_by: profile.full_name, approved_at: nowIso }
-            : s,
+          s.id === standardId ? { ...s, status: 'APPROVED', approved_by: profile.full_name, approved_at: nowIso } : s,
         ),
         auditLogs: appendAudit(prev, 'ie_style_standards', standardId, 'APPROVE', { status: oldStd?.status }, { status: 'APPROVED', smv: oldStd?.smv }),
       };
     });
+  };
+
+  const handleAddProduction = async (entry: Omit<HourlyProduction, 'id' | 'version'>) => {
+    if (isSupabaseConfigured && supabase && entry.sync_status !== 'PENDING') {
+      const { error } = await supabase.rpc('upsert_offline_production_log', {
+        p_client_sync_id: entry.client_sync_id,
+        p_line_id: entry.line_id,
+        p_order_style_id: entry.order_style_id,
+        p_date: entry.date,
+        p_hour_slot: entry.hour_slot,
+        p_good_qty: entry.good_qty,
+        p_operators: entry.operators,
+        p_helpers: entry.helpers,
+        p_npt_min: entry.npt_min,
+        p_npt_reason_id: null,
+        p_remarks: entry.remarks,
+        p_base_version: 1,
+      });
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    const id = `prod-${Date.now()}`;
+    setData((prev) => ({
+      ...prev,
+      production: [...prev.production, { ...entry, id, version: 1 }],
+      auditLogs: appendAudit(prev, 'hourly_production', id, 'UPSERT_OFFLINE', null, { line_id: entry.line_id, good_qty: entry.good_qty, slot: entry.hour_slot }),
+    }));
+  };
+
+  const handleSyncPending = () => {
+    setData((prev) => ({
+      ...prev,
+      production: prev.production.map((p) => (p.sync_status === 'PENDING' ? { ...p, sync_status: 'SYNCED' } : p)),
+    }));
+  };
+
+  const handleAddQc = async (entry: Omit<QcInspection, 'id' | 'version'>) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('qc_inspections').insert({
+        client_sync_id: entry.client_sync_id,
+        line_id: entry.line_id,
+        order_style_id: entry.order_style_id,
+        date: entry.date,
+        hour_slot: entry.hour_slot,
+        checked: entry.checked,
+        pass_qty: entry.pass_qty,
+        alter_qty: entry.alter_qty,
+        reject_qty: entry.reject_qty,
+        version: 1,
+      });
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    const id = `qc-${Date.now()}`;
+    setData((prev) => ({
+      ...prev,
+      qc: [...prev.qc, { ...entry, id, version: 1 }],
+      auditLogs: appendAudit(prev, 'qc_inspections', id, 'INSERT', null, { checked: entry.checked, pass: entry.pass_qty }),
+    }));
+  };
+
+  const handleAddTa = (item: Omit<TaMilestone, 'id'>) => {
+    setData((prev) => ({
+      ...prev,
+      taMilestones: [...prev.taMilestones, { ...item, id: `ta-${Date.now()}` }],
+    }));
+  };
+
+  const handleToggleTaStatus = (id: string) => {
+    setData((prev) => ({
+      ...prev,
+      taMilestones: prev.taMilestones.map((m) => {
+        if (m.id !== id) return m;
+        const next = TA_CYCLE[(TA_CYCLE.indexOf(m.status) + 1) % TA_CYCLE.length];
+        return { ...m, status: next };
+      }),
+    }));
+  };
+
+  const handleCycleRiskGate = (
+    id: string,
+    field: keyof Pick<
+      RiskAnalysisItem,
+      | 'pattern_status'
+      | 'sample_status'
+      | 'fabrics_status'
+      | 'accessories_status'
+      | 'machines_folders_status'
+      | 'special_ops_status'
+      | 'emb_print_status'
+    >,
+  ) => {
+    setData((prev) => ({
+      ...prev,
+      riskAnalysis: prev.riskAnalysis.map((r) => {
+        if (r.id !== id) return r;
+        const next = GATE_CYCLE[(GATE_CYCLE.indexOf(r[field]) + 1) % GATE_CYCLE.length];
+        return { ...r, [field]: next };
+      }),
+    }));
+  };
+
+  const handleAddSample = (item: Omit<SamplePlanItem, 'id'>) => {
+    setData((prev) => ({
+      ...prev,
+      samplePlan: [{ ...item, id: `smp-${Date.now()}` }, ...prev.samplePlan],
+    }));
+  };
+
+  const handleAddLine = async (line: Omit<SewingLine, 'id'>) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('sewing_lines').insert(line);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+    setData((prev) => ({ ...prev, lines: [...prev.lines, { ...line, id: `line-${Date.now()}` }] }));
+  };
+
+  const handleAddShift = async (shift: Omit<Shift, 'id'>) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('shifts').insert(shift);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+    setData((prev) => ({ ...prev, shifts: [...prev.shifts, { ...shift, id: `shift-${Date.now()}` }] }));
   };
 
   return (
@@ -418,7 +663,9 @@ export default function App() {
           Supabase load notice: {syncError}
         </div>
       )}
-      {route === 'dashboard' && <DashboardPage data={data} />}
+      {route === 'dashboard' && <DashboardPage data={data} onNavigate={setRoute} />}
+      {route === 'orders' && <OrdersPage data={data} role={profile.role} onAddOrder={handleAddOrder} />}
+      {route === 'capacity' && <CapacityPage data={data} />}
       {route === 'loading' && (
         <LineLoadingPage data={data} role={profile.role} onAddPlan={handleAddPlan} onDeletePlan={handleDeletePlan} />
       )}
@@ -428,10 +675,38 @@ export default function App() {
           role={profile.role}
           onAddOp={handleAddOp}
           onDeleteOp={handleDeleteOp}
+          onToggleCriticalOp={handleToggleCriticalOp}
           onApproveStd={handleApproveStd}
         />
       )}
+      {route === 'sops' && (
+        <PlanningSopsPage
+          data={data}
+          role={profile.role}
+          onAddTa={handleAddTa}
+          onToggleTaStatus={handleToggleTaStatus}
+          onCycleRiskGate={handleCycleRiskGate}
+          onAddSample={handleAddSample}
+        />
+      )}
+      {route === 'floor' && (
+        <FloorOpsPage
+          data={data}
+          role={profile.role}
+          onAddProduction={handleAddProduction}
+          onSyncPending={handleSyncPending}
+        />
+      )}
+      {route === 'quality' && <QualityPage data={data} role={profile.role} onAddQc={handleAddQc} />}
       {route === 'reports' && <ReportsPage data={data} />}
+      {route === 'master' && (
+        <MasterDataPage
+          data={data}
+          role={profile.role}
+          onAddLine={handleAddLine}
+          onAddShift={handleAddShift}
+        />
+      )}
       {route === 'audit' && <AuditLogPage data={data} role={profile.role} />}
     </Layout>
   );

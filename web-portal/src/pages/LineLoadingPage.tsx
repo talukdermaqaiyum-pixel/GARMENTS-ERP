@@ -1,18 +1,25 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
-import type { ErpDataset, LineLoadingPlan, UserRole } from '../types/erp';
+import { AlertTriangle, Download, Plus, Trash2 } from 'lucide-react';
+import type { ChangeoverType, ErpDataset, LineLoadingPlan, UserRole } from '../types/erp';
 import {
   addDaysIso,
   calculateRampUp,
+  capacityUtilizationPct,
   daysDiffIso,
   directManpower,
+  fmtInt,
   fmtPct,
+  isRepeatStyleWithin6Weeks,
   isWorkingDayIso,
+  lineFeedingTimeMinutes,
   requiredMinutes,
-  capacityUtilizationPct,
+  resolveNewStyleFirstDay,
+  standardPeakPlanEffPct,
+  standardPlanningLadder,
 } from '../lib/ieFormulas';
 import { StatusBadge } from '../components/StatusBadge';
 import { TODAY_ISO } from '../data/seedData';
+import { downloadCsv } from '../lib/exportCsv';
 
 interface Props {
   data: ErpDataset;
@@ -42,41 +49,98 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
   const [shiftId, setShiftId] = useState(data.shifts[1]?.id ?? data.shifts[0]?.id ?? '');
   const [startDate, setStartDate] = useState(TODAY_ISO);
   const [qty, setQty] = useState(approvedOrders[0]?.qty ?? 10000);
+  const [isRepeatStyle, setIsRepeatStyle] = useState(false);
+  const [changeoverType, setChangeoverType] = useState<ChangeoverType>('STANDARD');
+  const [prevBalanceQty, setPrevBalanceQty] = useState(0);
+  const [prevDailyOutput, setPrevDailyOutput] = useState(800);
 
   const selectedShift = data.shifts.find((s) => s.id === shiftId);
+  const selectedLine = data.lines.find((l) => l.id === lineId);
+  const selectedStd = data.standards.find((s) => s.order_style_id === orderId && s.status === 'APPROVED');
   const blockedDraftCount = data.orders.length - approvedOrders.length;
+
+  // Auto-check if this style ran on this line within the last 6 weeks (42 days)
+  const autoRepeatDetected = useMemo(() => {
+    const prior = data.plans.find((p) => p.line_id === lineId && p.order_style_id === orderId);
+    return prior ? isRepeatStyleWithin6Weeks(prior.projected_end, startDate) : false;
+  }, [data.plans, lineId, orderId, startDate]);
+
+  const effectiveRepeat = isRepeatStyle || autoRepeatDetected;
+  const activeSmv = selectedStd?.smv ?? 18;
+  const peakEff = standardPeakPlanEffPct(activeSmv);
+  const activeLadder = standardPlanningLadder(activeSmv, effectiveRepeat);
+  const feedingMin = Math.round(lineFeedingTimeMinutes(activeSmv, changeoverType === 'EASY_TO_CRITICAL'));
+
+  const firstDayInfo = useMemo(
+    () =>
+      resolveNewStyleFirstDay({
+        plannedStartIso: startDate,
+        previousOrderBalanceQty: prevBalanceQty,
+        previousOrderDailyOutput: prevDailyOutput,
+        holidays: holidaySet,
+      }),
+    [startDate, prevBalanceQty, prevDailyOutput, holidaySet],
+  );
+
+  const previewRamp = useMemo(() => {
+    if (!selectedLine || !selectedShift || !selectedStd) return null;
+    return calculateRampUp({
+      orderQty: qty,
+      manpower: directManpower(selectedLine.std_operators, selectedLine.std_helpers),
+      workingHours: selectedShift.net_hours,
+      targetEffPct: peakEff,
+      smvMin: selectedStd.smv,
+      learningCurve: activeLadder,
+      startDate: firstDayInfo.effectiveStartIso,
+      holidays: holidaySet,
+    });
+  }, [selectedLine, selectedShift, selectedStd, qty, peakEff, activeLadder, firstDayInfo.effectiveStartIso, holidaySet]);
 
   const handleAllocate = (e: React.FormEvent) => {
     e.preventDefault();
-    const line = data.lines.find((l) => l.id === lineId);
-    const std = data.standards.find((s) => s.order_style_id === orderId && s.status === 'APPROVED');
-    const shift = data.shifts.find((s) => s.id === shiftId);
-    if (!line || !std || !shift) return;
+    if (!selectedLine || !selectedStd || !selectedShift || !previewRamp) return;
 
-    const ramp = calculateRampUp({
-      orderQty: qty,
-      manpower: directManpower(line.std_operators, line.std_helpers),
-      workingHours: shift.net_hours,
-      targetEffPct: std.target_eff,
-      smvMin: std.smv,
-      learningCurve: std.learning_curve,
-      startDate,
-      holidays: holidaySet,
-    });
-    const util = capacityUtilizationPct(requiredMinutes(qty, std.smv), ramp.effectiveNetCapacityMin);
+    const util = capacityUtilizationPct(requiredMinutes(qty, selectedStd.smv), previewRamp.effectiveNetCapacityMin);
 
     onAddPlan({
       id: `plan-${Date.now()}`,
-      line_id: line.id,
+      line_id: selectedLine.id,
       order_style_id: orderId,
-      standard_id: std.id,
-      shift_id: shift.id,
-      start_date: startDate,
+      standard_id: selectedStd.id,
+      shift_id: selectedShift.id,
+      start_date: firstDayInfo.effectiveStartIso,
       qty,
-      projected_end: ramp.projectedEndDate,
+      projected_end: previewRamp.projectedEndDate,
       utilization_pct: util,
+      is_repeat_style: effectiveRepeat,
+      changeover_type: changeoverType,
+      feeding_time_min: feedingMin,
+      prev_balance_shifted: firstDayInfo.shiftedToNextDay,
     });
     setShowModal(false);
+  };
+
+  const handleExportSchedule = () => {
+    downloadCsv(`garments_mes_line_loading_${TODAY_ISO}.csv`, [
+      ['Line', 'Style', 'PO', 'Shift', 'Ladder Mode', 'Feeding Min', 'Start Date', 'Projected End', 'Ex-Factory', 'Utilization %'],
+      ...data.plans.map((p) => {
+        const line = data.lines.find((l) => l.id === p.line_id);
+        const ord = data.orders.find((o) => o.id === p.order_style_id);
+        const shift = data.shifts.find((s) => s.id === p.shift_id);
+        return [
+          `Line ${line?.code ?? ''}`,
+          ord?.style_id ?? '',
+          ord?.po_no ?? '',
+          shift?.name ?? '',
+          p.is_repeat_style ? 'Repeat (<=6 wks)' : 'New Style',
+          p.feeding_time_min ?? 0,
+          p.start_date,
+          p.projected_end,
+          ord?.ex_factory ?? '',
+          p.utilization_pct.toFixed(2),
+        ];
+      }),
+    ]);
   };
 
   return (
@@ -86,18 +150,26 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
           <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">Visual Schedule</div>
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">Line Loading Gantt Chart</h2>
           <p className="text-xs text-slate-500">
-            8h base + 2h OT shift model · Friday &amp; holiday skip · Hatched amber COT blocks · Approved-SMV gate enforced.
+            Peak Eff% (65/55/50) · New vs Repeat Style Ladder (≤6 wks) · 75% WIP 1st-Day Rule · Feeding Time (SMV×20 + 20% Critical) · Friday skip.
           </p>
         </div>
 
-        {canWrite && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setShowModal(true)}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white shadow-sm hover:bg-[#06636D]"
+            onClick={handleExportSchedule}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
-            <Plus className="h-4 w-4" /> Allocate Approved Style
+            <Download className="h-4 w-4" /> Export Schedule
           </button>
-        )}
+          {canWrite && (
+            <button
+              onClick={() => setShowModal(true)}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white shadow-sm hover:bg-[#06636D]"
+            >
+              <Plus className="h-4 w-4" /> Allocate Approved Style
+            </button>
+          )}
+        </div>
       </div>
 
       {blockedDraftCount > 0 && (
@@ -113,7 +185,7 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
       <div className="flex flex-wrap items-center gap-4 text-[11px] font-medium text-slate-600">
         <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-[#087F8C]" /> Planned / High Load</span>
         <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-emerald-500" /> Open Capacity (&lt;85%)</span>
-        <span className="flex items-center gap-1.5"><span className="cot-hatch inline-block h-2.5 w-4 rounded border border-amber-500" /> COT Block</span>
+        <span className="flex items-center gap-1.5"><span className="cot-hatch inline-block h-2.5 w-4 rounded border border-amber-500" /> Line Feeding / COT</span>
         <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-red-600" /> Overbooked (&gt;100%) / Late</span>
         <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-slate-200" /> Friday / Holiday Off</span>
       </div>
@@ -167,7 +239,6 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
                   );
                 })}
 
-                {/* Today red marker line */}
                 {todayCol >= 0 && todayCol < totalDays && (
                   <div
                     className="pointer-events-none absolute inset-y-0 w-0.5 bg-red-500/80"
@@ -175,7 +246,6 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
                   />
                 )}
 
-                {/* Allocation Bars */}
                 {linePlans.map((plan) => {
                   const startIdx = Math.max(0, daysDiffIso(startHorizon, plan.start_date));
                   const endIdx = Math.min(totalDays - 1, daysDiffIso(startHorizon, plan.projected_end));
@@ -187,7 +257,7 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
                   return (
                     <div
                       key={plan.id}
-                      title={`${order?.style_id} · ${plan.start_date} → ${plan.projected_end} · Util ${fmtPct(plan.utilization_pct)}`}
+                      title={`${order?.style_id} · ${plan.start_date} → ${plan.projected_end} · Feed ${plan.feeding_time_min ?? 0}m · Util ${fmtPct(plan.utilization_pct)}`}
                       className={`absolute top-3.5 flex h-9 items-center overflow-hidden rounded-lg text-[11px] font-bold text-white shadow ${
                         isLate || isOver ? 'ring-2 ring-red-600 ring-offset-1' : ''
                       }`}
@@ -198,7 +268,7 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
                     >
                       <div className="cot-hatch h-full w-3.5 shrink-0 border-r border-amber-500" />
                       <div className={`flex h-full flex-1 items-center truncate px-2 ${barBg}`}>
-                        {order?.style_id} · {fmtPct(plan.utilization_pct, 0)}
+                        {order?.style_id} {plan.is_repeat_style ? '(R)' : ''} · {fmtPct(plan.utilization_pct, 0)}
                       </div>
                     </div>
                   );
@@ -216,9 +286,9 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
             <tr>
               <th className="px-4 py-3">Line</th>
               <th className="px-4 py-3">Style / PO</th>
+              <th className="px-4 py-3">Ladder &amp; Feeding</th>
               <th className="px-4 py-3">Shift</th>
-              <th className="px-4 py-3">Start</th>
-              <th className="px-4 py-3">Projected End</th>
+              <th className="px-4 py-3">Start → End</th>
               <th className="px-4 py-3">Ex-Factory</th>
               <th className="px-4 py-3">Utilization</th>
               <th className="px-4 py-3">Status</th>
@@ -235,10 +305,27 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
               return (
                 <tr key={p.id} className="hover:bg-slate-50">
                   <td className="px-4 py-3 font-bold text-slate-900">Line {line?.code}</td>
-                  <td className="px-4 py-3">{ord?.style_id} <span className="font-mono text-[11px] text-teal-700">{ord?.po_no}</span></td>
+                  <td className="px-4 py-3">
+                    <span className="font-bold text-slate-900">{ord?.style_id}</span>{' '}
+                    <span className="font-mono text-[11px] text-teal-700">{ord?.po_no}</span>
+                    {p.prev_balance_shifted && (
+                      <div className="text-[10px] font-semibold text-amber-700">75% WIP Rule: Day 1 Shifted</div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-[11px]">
+                    <div className="font-semibold text-slate-800">
+                      {p.is_repeat_style ? 'Repeat (≤6 wks)' : 'New Style'}
+                    </div>
+                    <div className="tnum text-slate-500">
+                      Feed: <strong>{p.feeding_time_min ?? 0}m</strong>
+                      {p.changeover_type === 'EASY_TO_CRITICAL' ? ' (+20% Crit)' : ''}
+                    </div>
+                  </td>
                   <td className="px-4 py-3">{shift?.name}</td>
-                  <td className="tnum px-4 py-3">{p.start_date}</td>
-                  <td className="tnum px-4 py-3 font-semibold">{p.projected_end}</td>
+                  <td className="tnum px-4 py-3">
+                    <div>{p.start_date}</div>
+                    <div className="font-semibold text-slate-900">→ {p.projected_end}</div>
+                  </td>
                   <td className={`tnum px-4 py-3 ${isLate ? 'font-bold text-red-600' : ''}`}>{ord?.ex_factory}</td>
                   <td className="tnum px-4 py-3 font-bold">{fmtPct(p.utilization_pct)}</td>
                   <td className="px-4 py-3">
@@ -261,16 +348,18 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
         </table>
       </div>
 
-      {/* Allocate Modal */}
+      {/* Allocate Modal with Production & Planning Dept Standards */}
       {showModal && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/50 p-4">
-          <form onSubmit={handleAllocate} className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl">
-            <h3 className="text-base font-bold text-slate-900">Allocate Approved Style</h3>
+          <form onSubmit={handleAllocate} className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+            <h3 className="text-base font-bold text-slate-900">Allocate Approved Style (Planning SOP Engine)</h3>
+
             {selectedShift && selectedShift.net_hours > 10 && (
               <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
                 <strong>Compliance Warning:</strong> {selectedShift.net_hours}h/day exceeds Bangladesh Labour Act standard 10h/day (8h base + 2h OT).
               </div>
             )}
+
             <div className="grid grid-cols-2 gap-3 text-xs">
               <label className="block">
                 <span className="font-semibold text-slate-700">Sewing Line</span>
@@ -291,14 +380,61 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
                 </select>
               </label>
               <label className="block">
-                <span className="font-semibold text-slate-700">Start Date</span>
+                <span className="font-semibold text-slate-700">Planned Start Date</span>
                 <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" required />
               </label>
               <label className="block">
-                <span className="font-semibold text-slate-700">Qty (pcs)</span>
+                <span className="font-semibold text-slate-700">Order Qty (pcs)</span>
                 <input type="number" min={1} value={qty} onChange={(e) => setQty(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" required />
               </label>
+
+              {/* 75% WIP First-Day Rule inputs */}
+              <label className="block">
+                <span className="font-semibold text-slate-700">Prev. Order WIP Balance</span>
+                <input type="number" min={0} value={prevBalanceQty} onChange={(e) => setPrevBalanceQty(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
+              </label>
+              <label className="block">
+                <span className="font-semibold text-slate-700">Prev. Order Daily Output</span>
+                <input type="number" min={1} value={prevDailyOutput} onChange={(e) => setPrevDailyOutput(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
+              </label>
+
+              <label className="col-span-2 flex cursor-pointer items-center gap-2 pt-1 font-semibold text-slate-700">
+                <input type="checkbox" checked={effectiveRepeat} onChange={(e) => setIsRepeatStyle(e.target.checked)} className="h-4 w-4 accent-[#087F8C]" />
+                Repeat Style on same line within 6 weeks {autoRepeatDetected && <span className="text-teal-700">(Auto-detected!)</span>}
+              </label>
+
+              <label className="col-span-2 block">
+                <span className="font-semibold text-slate-700">Changeover Complexity (Feeding Time)</span>
+                <select value={changeoverType} onChange={(e) => setChangeoverType(e.target.value as ChangeoverType)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
+                  <option value="STANDARD">Standard Changeover — SMV × 20 ({Math.round(activeSmv * 20)} min)</option>
+                  <option value="EASY_TO_CRITICAL">Easy → Critical (+20% setup) — SMV × 24 ({Math.round(activeSmv * 24)} min)</option>
+                </select>
+              </label>
             </div>
+
+            {/* Live SOP Engine Summary */}
+            <div className="rounded-xl bg-[#162238] p-3.5 text-[11px] text-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>Peak Plan Eff (SMV {activeSmv}m): <strong className="text-cyan-300">{peakEff}%</strong></span>
+                <span>Ladder: <strong className="text-cyan-300">[{activeLadder.join('/')}]%</strong></span>
+                <span>Feeding: <strong className="text-amber-300">{feedingMin} min</strong></span>
+              </div>
+              <div className="mt-1.5 border-t border-white/10 pt-1.5">
+                {firstDayInfo.shiftedToNextDay ? (
+                  <span className="text-amber-300">
+                    <strong>75% WIP Rule Triggered:</strong> Day 1 shifted from {startDate} → <strong>{firstDayInfo.effectiveStartIso}</strong>
+                  </span>
+                ) : (
+                  <span>Effective Day 1: <strong>{firstDayInfo.effectiveStartIso}</strong></span>
+                )}
+                {previewRamp && (
+                  <span className="ml-2 text-emerald-300">
+                    · {previewRamp.workingDaysRequired} wd (Ends {previewRamp.projectedEndDate}, Day 1: {fmtInt(previewRamp.schedule[0]?.plannedPcs ?? 0)} pcs)
+                  </span>
+                )}
+              </div>
+            </div>
+
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowModal(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
               <button type="submit" className="rounded-lg bg-[#087F8C] px-4 py-2 text-xs font-bold text-white hover:bg-[#06636D]">Create Plan</button>

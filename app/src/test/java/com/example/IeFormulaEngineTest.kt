@@ -124,4 +124,33 @@ class IeFormulaEngineTest {
         assertTrue(RbacPolicy.canViewAudit(UserRole.ADMIN))
         assertFalse(RbacPolicy.canViewAudit(UserRole.PLANNER))
     }
+
+    @Test
+    fun testPlanningDepartmentStandards() {
+        assertEquals(65.0, IeFormulaEngine.standardPeakPlanEffPct(12.0), 1e-6)
+        assertEquals(55.0, IeFormulaEngine.standardPeakPlanEffPct(18.0), 1e-6)
+        assertEquals(50.0, IeFormulaEngine.standardPeakPlanEffPct(24.0), 1e-6)
+
+        assertEquals(listOf(60, 80, 100), IeFormulaEngine.newStylePlanningLadder(6.0))
+        assertEquals(listOf(50, 80, 100), IeFormulaEngine.newStylePlanningLadder(9.0))
+        assertEquals(listOf(50, 70, 80, 100), IeFormulaEngine.newStylePlanningLadder(18.0))
+        assertEquals(listOf(40, 60, 80, 100), IeFormulaEngine.newStylePlanningLadder(25.0))
+
+        assertEquals(listOf(80, 100), IeFormulaEngine.repeatStylePlanningLadder(6.0))
+        assertEquals(listOf(70, 100), IeFormulaEngine.repeatStylePlanningLadder(9.0))
+        assertEquals(listOf(70, 80, 100), IeFormulaEngine.repeatStylePlanningLadder(18.0))
+        assertEquals(listOf(60, 80, 100), IeFormulaEngine.repeatStylePlanningLadder(25.0))
+
+        assertEquals(360.0, IeFormulaEngine.lineFeedingTimeMinutes(18.0, false), 1e-6)
+        assertEquals(432.0, IeFormulaEngine.lineFeedingTimeMinutes(18.0, true), 1e-6)
+
+        // 75% WIP Rule: 800 balance > 75% of 1000 daily output -> shifts Thursday 2026-12-24 -> Saturday 2026-12-26 (skips Friday!)
+        val shifted = IeFormulaEngine.resolveNewStyleFirstDay("2026-12-24", 800, 1000)
+        assertEquals("2026-12-26", shifted)
+        val unshifted = IeFormulaEngine.resolveNewStyleFirstDay("2026-12-24", 700, 1000)
+        assertEquals("2026-12-24", unshifted)
+
+        // Excel monthly capacity budget: 165,480 * (1 - 5%) * 50% = 78,603
+        assertEquals(78_603.0, IeFormulaEngine.monthlyBudgetCapacityHours(165_480.0, 5.0, 50.0), 1e-6)
+    }
 }

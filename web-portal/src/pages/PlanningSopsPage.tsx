@@ -1,0 +1,437 @@
+import React, { useMemo, useState } from 'react';
+import { CalendarCheck, CheckCircle2, ClipboardList, Plus, ShieldAlert } from 'lucide-react';
+import type { ErpDataset, GateStatus, SamplePlanItem, TaMilestone, UserRole } from '../types/erp';
+import { StatusBadge } from '../components/StatusBadge';
+import { TODAY_ISO } from '../data/seedData';
+
+interface Props {
+  data: ErpDataset;
+  role: UserRole;
+  onAddTa: (item: Omit<TaMilestone, 'id'>) => void;
+  onToggleTaStatus: (id: string) => void;
+  onCycleRiskGate: (id: string, field: keyof Pick<
+    ErpDataset['riskAnalysis'][number],
+    | 'pattern_status'
+    | 'sample_status'
+    | 'fabrics_status'
+    | 'accessories_status'
+    | 'machines_folders_status'
+    | 'special_ops_status'
+    | 'emb_print_status'
+  >) => void;
+  onAddSample: (item: Omit<SamplePlanItem, 'id'>) => void;
+}
+
+const GATE_ORDER: GateStatus[] = ['PENDING', 'OK', 'WATCH', 'RISK'];
+
+export const PlanningSopsPage: React.FC<Props> = ({
+  data,
+  role,
+  onAddTa,
+  onToggleTaStatus,
+  onCycleRiskGate,
+  onAddSample,
+}) => {
+  const canEdit = role === 'admin' || role === 'planner';
+  const [tab, setTab] = useState<'ta' | 'risk' | 'sample'>('risk');
+
+  // T&A state
+  const [selectedOrderId, setSelectedOrderId] = useState(data.orders[0]?.id ?? '');
+  const [activity, setActivity] = useState('');
+  const [deps, setDeps] = useState('');
+  const [offsetDays, setOffsetDays] = useState(-10);
+  const [calDate, setCalDate] = useState(TODAY_ISO);
+  const [responsible, setResponsible] = useState('Merchandising');
+
+  // Sample Room Plan state
+  const [sampleCapacity, setSampleCapacity] = useState(30);
+  const [sampleOps, setSampleOps] = useState(12);
+  const [sampleHelpers, setSampleHelpers] = useState(4);
+  const [smpBuyer, setSmpBuyer] = useState('H&M Studio');
+  const [smpStyle, setSmpStyle] = useState('');
+  const [smpItem, setSmpItem] = useState('Pant');
+  const [smpType, setSmpType] = useState<SamplePlanItem['sample_type']>('FIT');
+  const [smpQty, setSmpQty] = useState(6);
+
+  const selectedOrder = data.orders.find((o) => o.id === selectedOrderId);
+  const orderMilestones = useMemo(
+    () => data.taMilestones.filter((m) => m.order_style_id === selectedOrderId).sort((a, b) => a.seq - b.seq),
+    [data.taMilestones, selectedOrderId],
+  );
+
+  const sampleTotals = useMemo(() => {
+    const dev = data.samplePlan.filter((s) => s.sample_type === 'DEVELOPMENT').reduce((sum, s) => sum + s.qty, 0);
+    const fit = data.samplePlan.filter((s) => s.sample_type === 'FIT').reduce((sum, s) => sum + s.qty, 0);
+    const pp = data.samplePlan.filter((s) => s.sample_type === 'PP').reduce((sum, s) => sum + s.qty, 0);
+    const sizeSet = data.samplePlan.filter((s) => s.sample_type === 'SIZE_SET').reduce((sum, s) => sum + s.qty, 0);
+    const grand = dev + fit + pp + sizeSet;
+    return { dev, fit, pp, sizeSet, grand, variance: sampleCapacity - grand };
+  }, [data.samplePlan, sampleCapacity]);
+
+  const handleAddTaSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activity.trim() || !selectedOrderId) return;
+    onAddTa({
+      order_style_id: selectedOrderId,
+      seq: orderMilestones.length + 1,
+      activity: activity.trim(),
+      dependencies: deps.trim() || '—',
+      offset_days: offsetDays,
+      calendar_date: calDate,
+      revised_date: null,
+      status: 'PENDING',
+      remarks: '',
+      responsible: responsible.trim() || 'Planner',
+    });
+    setActivity('');
+    setDeps('');
+  };
+
+  const handleAddSampleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!smpStyle.trim()) return;
+    onAddSample({
+      buyer: smpBuyer.trim() || 'Buyer',
+      style_id: smpStyle.trim().toUpperCase(),
+      item: smpItem.trim() || 'Garment',
+      sample_type: smpType,
+      plan_date: TODAY_ISO,
+      qty: Math.max(1, smpQty),
+      status: 'PLANNED',
+      remarks: '',
+    });
+    setSmpStyle('');
+  };
+
+  const gatePill = (status: GateStatus) => {
+    const map: Record<GateStatus, string> = {
+      OK: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+      WATCH: 'bg-amber-100 text-amber-800 border-amber-200',
+      RISK: 'bg-red-100 text-red-800 border-red-200',
+      PENDING: 'bg-slate-100 text-slate-600 border-slate-200',
+    };
+    return map[status];
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">
+            Factory Planning SOPs
+          </div>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900">
+            Risk Analysis, T&amp;A Calendar &amp; Sample Plan
+          </h2>
+          <p className="text-xs text-slate-500">
+            Digitized Planning Department SOPs: Weekly Risk Meeting (Running / Next 1 / Next 2), Time &amp; Action follow-up, and Sample Room capacity.
+          </p>
+        </div>
+
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-xs font-semibold shadow-sm">
+          <button
+            onClick={() => setTab('risk')}
+            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 ${tab === 'risk' ? 'bg-[#087F8C] text-white' : 'text-slate-600 hover:bg-slate-50'}`}
+          >
+            <ShieldAlert className="h-3.5 w-3.5" /> Weekly Risk Analysis
+          </button>
+          <button
+            onClick={() => setTab('ta')}
+            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 ${tab === 'ta' ? 'bg-[#087F8C] text-white' : 'text-slate-600 hover:bg-slate-50'}`}
+          >
+            <CalendarCheck className="h-3.5 w-3.5" /> T&amp;A Calendar
+          </button>
+          <button
+            onClick={() => setTab('sample')}
+            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 ${tab === 'sample' ? 'bg-[#087F8C] text-white' : 'text-slate-600 hover:bg-slate-50'}`}
+          >
+            <ClipboardList className="h-3.5 w-3.5" /> Sample Plan
+          </button>
+        </div>
+      </div>
+
+      {/* TAB 1: WEEKLY PLANNING RISK ANALYSIS MEETING */}
+      {tab === 'risk' && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+            <strong>Weekly Risk Meeting Matrix:</strong> Click any readiness badge (Pattern, Sample, Fabrics, Accessories, M/Cs &amp; Folders, Special Oprns, Emb/Print) to cycle status ({GATE_ORDER.join(' → ')}).
+          </div>
+
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <table className="w-full text-left text-[11px]">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-3 py-3">Line / Slot</th>
+                  <th className="px-3 py-3">Style</th>
+                  <th className="px-3 py-3">BPCD / PCD</th>
+                  <th className="px-3 py-3">Sew Start → End</th>
+                  <th className="px-3 py-3">Ship Date</th>
+                  <th className="px-2 py-3 text-center">Pattern</th>
+                  <th className="px-2 py-3 text-center">Sample</th>
+                  <th className="px-2 py-3 text-center">Fabrics</th>
+                  <th className="px-2 py-3 text-center">Access.</th>
+                  <th className="px-2 py-3 text-center">M/C Fldr</th>
+                  <th className="px-2 py-3 text-center">Sp. Ops</th>
+                  <th className="px-2 py-3 text-center">Emb/Prt</th>
+                  <th className="px-3 py-3">Remarks</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {data.riskAnalysis.map((rk) => {
+                  const line = data.lines.find((l) => l.id === rk.line_id);
+                  const ord = data.orders.find((o) => o.id === rk.order_style_id);
+                  const gates: Array<{
+                    key: keyof Pick<
+                      typeof rk,
+                      | 'pattern_status'
+                      | 'sample_status'
+                      | 'fabrics_status'
+                      | 'accessories_status'
+                      | 'machines_folders_status'
+                      | 'special_ops_status'
+                      | 'emb_print_status'
+                    >;
+                    val: GateStatus;
+                  }> = [
+                    { key: 'pattern_status', val: rk.pattern_status },
+                    { key: 'sample_status', val: rk.sample_status },
+                    { key: 'fabrics_status', val: rk.fabrics_status },
+                    { key: 'accessories_status', val: rk.accessories_status },
+                    { key: 'machines_folders_status', val: rk.machines_folders_status },
+                    { key: 'special_ops_status', val: rk.special_ops_status },
+                    { key: 'emb_print_status', val: rk.emb_print_status },
+                  ];
+                  return (
+                    <tr key={rk.id} className="hover:bg-slate-50">
+                      <td className="whitespace-nowrap px-3 py-3">
+                        <div className="font-bold text-slate-900">Line {line?.code}</div>
+                        <StatusBadge
+                          label={rk.slot_type === 'RUNNING' ? 'Running' : rk.slot_type === 'NEXT_1' ? 'Next 1' : 'Next 2'}
+                          tone={rk.slot_type === 'RUNNING' ? 'success' : 'info'}
+                        />
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 font-bold text-slate-900">{ord?.style_id ?? '—'}</td>
+                      <td className="tnum whitespace-nowrap px-3 py-3 text-slate-600">
+                        <div>{rk.bpcd}</div>
+                        <div className="text-[10px] text-slate-400">{rk.pcd}</div>
+                      </td>
+                      <td className="tnum whitespace-nowrap px-3 py-3 text-slate-700">
+                        <div>{rk.sew_start}</div>
+                        <div className="text-[10px] text-slate-500">→ {rk.sew_complete}</div>
+                      </td>
+                      <td className="tnum whitespace-nowrap px-3 py-3 font-semibold text-slate-800">{rk.ship_date}</td>
+                      {gates.map((g) => (
+                        <td key={g.key} className="px-1.5 py-3 text-center">
+                          <button
+                            disabled={!canEdit}
+                            onClick={() => onCycleRiskGate(rk.id, g.key)}
+                            className={`rounded-md border px-2 py-1 text-[10px] font-bold transition ${gatePill(g.val)} ${canEdit ? 'cursor-pointer hover:opacity-80' : 'cursor-default'}`}
+                          >
+                            {g.val}
+                          </button>
+                        </td>
+                      ))}
+                      <td className="max-w-[210px] px-3 py-3 text-slate-600">{rk.remarks}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: TIME & ACTION (T&A) CALENDAR */}
+      {tab === 'ta' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap gap-2">
+            {data.orders.map((o) => (
+              <button
+                key={o.id}
+                onClick={() => setSelectedOrderId(o.id)}
+                className={`rounded-lg border px-3.5 py-2 text-xs font-semibold ${
+                  o.id === selectedOrderId ? 'border-[#087F8C] bg-teal-50 text-teal-800' : 'border-slate-200 bg-white text-slate-700'
+                }`}
+              >
+                {o.style_id} · {o.buyer}
+              </button>
+            ))}
+          </div>
+
+          {selectedOrder && (
+            <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-sm sm:grid-cols-6">
+              <div><span className="text-[10px] uppercase text-slate-400">Style</span><div className="font-bold">{selectedOrder.style_id}</div></div>
+              <div><span className="text-[10px] uppercase text-slate-400">Buyer</span><div className="font-bold">{selectedOrder.buyer}</div></div>
+              <div><span className="text-[10px] uppercase text-slate-400">PO</span><div className="font-mono font-bold text-teal-700">{selectedOrder.po_no}</div></div>
+              <div><span className="text-[10px] uppercase text-slate-400">Item</span><div className="font-semibold">{selectedOrder.item_category}</div></div>
+              <div><span className="text-[10px] uppercase text-slate-400">Colors</span><div className="font-semibold">{selectedOrder.colors}</div></div>
+              <div><span className="text-[10px] uppercase text-slate-400">Qty / Ship</span><div className="tnum font-bold">{selectedOrder.qty.toLocaleString()} · {selectedOrder.ex_factory}</div></div>
+            </div>
+          )}
+
+          <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+            {canEdit && (
+              <form onSubmit={handleAddTaSubmit} className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-3 text-xs">
+                <input value={activity} onChange={(e) => setActivity(e.target.value)} placeholder="Milestone activity..." required className="min-w-[180px] flex-1 rounded-lg border border-slate-200 px-3 py-1.5" />
+                <input value={deps} onChange={(e) => setDeps(e.target.value)} placeholder="Dependency" className="w-32 rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                <input type="number" value={offsetDays} onChange={(e) => setOffsetDays(Number(e.target.value))} className="w-20 rounded-lg border border-slate-200 px-2 py-1.5" title="Offset days from ship" />
+                <input type="date" value={calDate} onChange={(e) => setCalDate(e.target.value)} className="rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                <input value={responsible} onChange={(e) => setResponsible(e.target.value)} placeholder="Owner" className="w-32 rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                <button type="submit" className="inline-flex items-center gap-1 rounded-lg bg-[#087F8C] px-3 py-1.5 font-bold text-white hover:bg-[#06636D]">
+                  <Plus className="h-3.5 w-3.5" /> Add T&amp;A
+                </button>
+              </form>
+            )}
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">SL</th>
+                    <th className="px-4 py-3">Activity</th>
+                    <th className="px-4 py-3">Dependencies</th>
+                    <th className="px-4 py-3">Offset</th>
+                    <th className="px-4 py-3">Calendar Date</th>
+                    <th className="px-4 py-3">Revised Date</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Responsible</th>
+                    <th className="px-4 py-3">Remarks</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {orderMilestones.map((m) => (
+                    <tr key={m.id} className="hover:bg-slate-50">
+                      <td className="tnum px-4 py-3 font-mono text-slate-500">{m.seq}</td>
+                      <td className="px-4 py-3 font-semibold text-slate-900">{m.activity}</td>
+                      <td className="px-4 py-3 text-slate-600">{m.dependencies}</td>
+                      <td className="tnum px-4 py-3 font-mono">{m.offset_days}d</td>
+                      <td className="tnum px-4 py-3">{m.calendar_date}</td>
+                      <td className="tnum px-4 py-3 text-amber-700">{m.revised_date ?? '—'}</td>
+                      <td className="px-4 py-3">
+                        <button
+                          disabled={!canEdit}
+                          onClick={() => onToggleTaStatus(m.id)}
+                          className={canEdit ? 'cursor-pointer' : 'cursor-default'}
+                        >
+                          <StatusBadge
+                            label={m.status}
+                            tone={m.status === 'DONE' ? 'success' : m.status === 'DELAYED' ? 'danger' : m.status === 'IN_PROGRESS' ? 'info' : 'neutral'}
+                          />
+                        </button>
+                      </td>
+                      <td className="px-4 py-3 font-medium text-slate-700">{m.responsible}</td>
+                      <td className="px-4 py-3 text-slate-600">{m.remarks || '—'}</td>
+                    </tr>
+                  ))}
+                  {orderMilestones.length === 0 && (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
+                        No T&amp;A milestones logged for this style yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: SAMPLE ROOM PLAN */}
+      {tab === 'sample' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-6">
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-sm">
+              <div className="text-[10px] font-bold uppercase text-slate-400">Sample Staff</div>
+              <div className="tnum mt-1 flex items-center gap-2 font-bold text-slate-900">
+                <input type="number" min={1} value={sampleOps} onChange={(e) => setSampleOps(Number(e.target.value))} className="w-12 rounded border border-slate-200 px-1.5 py-0.5 text-center" /> op +
+                <input type="number" min={0} value={sampleHelpers} onChange={(e) => setSampleHelpers(Number(e.target.value))} className="w-12 rounded border border-slate-200 px-1.5 py-0.5 text-center" /> hlp
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-sm">
+              <div className="text-[10px] font-bold uppercase text-slate-400">Daily Capacity</div>
+              <div className="mt-1 flex items-center gap-1.5">
+                <input type="number" min={1} value={sampleCapacity} onChange={(e) => setSampleCapacity(Number(e.target.value))} className="tnum w-16 rounded border border-slate-200 px-2 py-0.5 font-extrabold text-teal-700" />
+                <span className="text-[11px] text-slate-500">pcs/day</span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-sm">
+              <div className="text-[10px] font-bold uppercase text-slate-400">Dev / Fit</div>
+              <div className="tnum mt-1 text-lg font-extrabold text-slate-900">{sampleTotals.dev} / {sampleTotals.fit}</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-sm">
+              <div className="text-[10px] font-bold uppercase text-slate-400">PP / Size Set</div>
+              <div className="tnum mt-1 text-lg font-extrabold text-slate-900">{sampleTotals.pp} / {sampleTotals.sizeSet}</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-sm">
+              <div className="text-[10px] font-bold uppercase text-slate-400">Grand Total</div>
+              <div className="tnum mt-1 text-lg font-extrabold text-teal-700">{sampleTotals.grand} pcs</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-sm">
+              <div className="text-[10px] font-bold uppercase text-slate-400">Capacity (+/-)</div>
+              <div className={`tnum mt-1 text-lg font-extrabold ${sampleTotals.variance < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                {sampleTotals.variance >= 0 ? `+${sampleTotals.variance}` : sampleTotals.variance}
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+            {canEdit && (
+              <form onSubmit={handleAddSampleSubmit} className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-3 text-xs">
+                <input value={smpBuyer} onChange={(e) => setSmpBuyer(e.target.value)} placeholder="Buyer" className="w-32 rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                <input value={smpStyle} onChange={(e) => setSmpStyle(e.target.value)} placeholder="Style ID" required className="w-28 rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                <input value={smpItem} onChange={(e) => setSmpItem(e.target.value)} placeholder="Item" className="w-28 rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                <select value={smpType} onChange={(e) => setSmpType(e.target.value as SamplePlanItem['sample_type'])} className="rounded-lg border border-slate-200 px-2.5 py-1.5">
+                  <option value="DEVELOPMENT">Development</option>
+                  <option value="FIT">Fit Sample</option>
+                  <option value="PP">PP Sample</option>
+                  <option value="SIZE_SET">Size Set</option>
+                </select>
+                <input type="number" min={1} value={smpQty} onChange={(e) => setSmpQty(Number(e.target.value))} className="w-20 rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                <button type="submit" className="inline-flex items-center gap-1 rounded-lg bg-[#087F8C] px-3 py-1.5 font-bold text-white hover:bg-[#06636D]">
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Add Sample
+                </button>
+              </form>
+            )}
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Buyer</th>
+                    <th className="px-4 py-3">Style</th>
+                    <th className="px-4 py-3">Item</th>
+                    <th className="px-4 py-3">Sample Stage</th>
+                    <th className="px-4 py-3">Plan Date</th>
+                    <th className="px-4 py-3">Qty</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Remarks</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {data.samplePlan.map((sp) => (
+                    <tr key={sp.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-3 font-semibold text-slate-900">{sp.buyer}</td>
+                      <td className="px-4 py-3 font-bold text-teal-700">{sp.style_id}</td>
+                      <td className="px-4 py-3">{sp.item}</td>
+                      <td className="px-4 py-3"><StatusBadge label={sp.sample_type.replace('_', ' ')} tone="info" /></td>
+                      <td className="tnum px-4 py-3">{sp.plan_date}</td>
+                      <td className="tnum px-4 py-3 font-bold">{sp.qty}</td>
+                      <td className="px-4 py-3">
+                        <StatusBadge
+                          label={sp.status}
+                          tone={sp.status === 'APPROVED' ? 'success' : sp.status === 'SEWING' ? 'warning' : 'neutral'}
+                        />
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">{sp.remarks || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

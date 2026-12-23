@@ -1,14 +1,49 @@
-import { addDaysIso, calculateRampUp } from '../lib/ieFormulas';
-import type { ErpDataset, Profile, QcInspection } from '../types/erp';
+import {
+  addDaysIso,
+  calculateRampUp,
+  lineFeedingTimeMinutes,
+  standardPeakPlanEffPct,
+  standardPlanningLadder,
+} from '../lib/ieFormulas';
+import type {
+  ErpDataset,
+  Profile,
+  QcInspection,
+  RiskAnalysisItem,
+  SamplePlanItem,
+  TaMilestone,
+} from '../types/erp';
 
 export const TODAY_ISO = new Date().toISOString().slice(0, 10);
 
 export const SEEDED_PROFILES: Profile[] = [
-  { user_id: 'usr-admin', email: 'admin@factory.com', full_name: 'Rahim Uddin', role: 'admin', active: true },
+  { user_id: 'usr-admin', email: 'admin@factory.com', full_name: 'Rahim Uddin (DGM)', role: 'admin', active: true },
   { user_id: 'usr-planner', email: 'planner@factory.com', full_name: 'Nusrat Jahan', role: 'planner', active: true },
   { user_id: 'usr-ie', email: 'ie@factory.com', full_name: 'Tanvir Ahmed', role: 'ie', active: true },
+  { user_id: 'usr-sup', email: 'supervisor@factory.com', full_name: 'Kamrul Hasan (Line A)', role: 'supervisor', active: true },
+  { user_id: 'usr-qc', email: 'qc@factory.com', full_name: 'Farhana Akter (QC)', role: 'qc', active: true },
   { user_id: 'usr-viewer', email: 'viewer@factory.com', full_name: 'Board Viewer', role: 'viewer', active: true },
   { user_id: 'usr-pending', email: 'new.user@factory.com', full_name: 'Sadia Islam', role: 'viewer', active: false },
+];
+
+export const DEFECT_CATALOG = [
+  'Broken Stitch',
+  'Skip Stitch',
+  'Open Seam',
+  'Puckering',
+  'Oil Stain',
+  'Uneven Hem',
+  'Needle Cut',
+  'Shade Variation',
+];
+
+export const NPT_REASON_CATALOG = [
+  'Machine Breakdown',
+  'Bundle Waiting',
+  'Thread Breakage',
+  'Style Changeover / Feeding',
+  'Power Interruption',
+  'Quality Rework',
 ];
 
 export function buildSeedDataset(): ErpDataset {
@@ -33,45 +68,46 @@ export function buildSeedDataset(): ErpDataset {
   ];
 
   const orders = [
-    { id: 'ord-1', buyer: 'Northstar Apparel', style_id: 'ST-1045', po_no: 'PO-7788', item_category: 'Woven Shirt', commodity: 'WOVEN' as const, qty: 10000, ex_factory: addDaysIso(TODAY_ISO, 14), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'Running' as const },
-    { id: 'ord-2', buyer: 'Zara Ltd', style_id: 'ST-1046', po_no: 'PO-7789', item_category: 'Chino Trousers', commodity: 'WOVEN' as const, qty: 12500, ex_factory: addDaysIso(TODAY_ISO, 18), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'Planned' as const },
-    { id: 'ord-3', buyer: 'H&M Studio', style_id: 'ST-1047', po_no: 'PO-7790', item_category: 'Oxford Shirt', commodity: 'WOVEN' as const, qty: 14000, ex_factory: addDaysIso(TODAY_ISO, 12), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'In Planning' as const },
-    { id: 'ord-4', buyer: 'Next Wear', style_id: 'ST-1048', po_no: 'PO-7791', item_category: 'Pique Polo', commodity: 'KNIT' as const, qty: 8500, ex_factory: addDaysIso(TODAY_ISO, 25), gsm: 220, dia: 36, loss_pct: 6, body_area_m2: 0.88, status: 'Planned' as const },
-    { id: 'ord-5', buyer: 'Uniqlo Basic', style_id: 'ST-1049', po_no: 'PO-7792', item_category: 'Poplin Shirt', commodity: 'WOVEN' as const, qty: 9000, ex_factory: addDaysIso(TODAY_ISO, 30), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'Open' as const },
+    { id: 'ord-1', buyer: 'Northstar Apparel', style_id: 'ST-1045', po_no: 'PO-7788', item_category: 'Woven Shirt', commodity: 'WOVEN' as const, complexity: 'SEMI_CRITICAL' as const, colors: 'Navy / White / Sky', qty: 10000, ex_factory: addDaysIso(TODAY_ISO, 16), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'Running' as const },
+    { id: 'ord-2', buyer: 'Zara Ltd', style_id: 'ST-1046', po_no: 'PO-7789', item_category: 'Cargo Trousers', commodity: 'WOVEN' as const, complexity: 'CRITICAL' as const, colors: 'Olive / Khaki', qty: 12500, ex_factory: addDaysIso(TODAY_ISO, 18), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'Planned' as const },
+    { id: 'ord-3', buyer: 'H&M Studio', style_id: 'ST-1047', po_no: 'PO-7790', item_category: '5-Pkt Basic Pant', commodity: 'WOVEN' as const, complexity: 'BASIC' as const, colors: 'Indigo / Black', qty: 14000, ex_factory: addDaysIso(TODAY_ISO, 15), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'In Planning' as const },
+    { id: 'ord-4', buyer: 'Next Wear', style_id: 'ST-1048', po_no: 'PO-7791', item_category: 'Pique Polo', commodity: 'KNIT' as const, complexity: 'BASIC' as const, colors: 'Maroon / Charcoal', qty: 8500, ex_factory: addDaysIso(TODAY_ISO, 25), gsm: 220, dia: 36, loss_pct: 6, body_area_m2: 0.88, status: 'Planned' as const },
+    { id: 'ord-5', buyer: 'Uniqlo Basic', style_id: 'ST-1049', po_no: 'PO-7792', item_category: 'Poplin Shirt', commodity: 'WOVEN' as const, complexity: 'SEMI_CRITICAL' as const, colors: 'White / Ice Blue', qty: 9000, ex_factory: addDaysIso(TODAY_ISO, 30), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'Open' as const },
   ];
 
+  // Auto-aligned with Production & Planning Dept Standards: Peak Plan Eff% (65% / 55% / 50%) & New Style Ladders
   const standards = [
-    { id: 'std-1', order_style_id: 'ord-1', version: 1, smv: 18.0, target_eff: 70, learning_curve: [40, 60, 80, 100], cot_min: 120, status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:15:00` },
-    { id: 'std-2', order_style_id: 'ord-2', version: 1, smv: 22.0, target_eff: 70, learning_curve: [40, 60, 80, 100], cot_min: 150, status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:20:00` },
-    { id: 'std-3', order_style_id: 'ord-3', version: 1, smv: 16.5, target_eff: 72, learning_curve: [45, 65, 85, 100], cot_min: 120, status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:25:00` },
-    { id: 'std-4', order_style_id: 'ord-4', version: 1, smv: 12.0, target_eff: 75, learning_curve: [50, 70, 85, 100], cot_min: 90, status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:30:00` },
-    { id: 'std-5', order_style_id: 'ord-5', version: 1, smv: 17.5, target_eff: 70, learning_curve: [40, 60, 80, 100], cot_min: 120, status: 'DRAFT' as const, approved_by: null, approved_at: null },
+    { id: 'std-1', order_style_id: 'ord-1', version: 1, smv: 18.0, target_eff: standardPeakPlanEffPct(18.0), learning_curve: standardPlanningLadder(18.0, false), cot_min: Math.round(lineFeedingTimeMinutes(18.0, false)), status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:15:00` },
+    { id: 'std-2', order_style_id: 'ord-2', version: 1, smv: 22.0, target_eff: standardPeakPlanEffPct(22.0), learning_curve: standardPlanningLadder(22.0, false), cot_min: Math.round(lineFeedingTimeMinutes(22.0, true)), status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:20:00` },
+    { id: 'std-3', order_style_id: 'ord-3', version: 1, smv: 12.0, target_eff: standardPeakPlanEffPct(12.0), learning_curve: standardPlanningLadder(12.0, true), cot_min: Math.round(lineFeedingTimeMinutes(12.0, false)), status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:25:00` },
+    { id: 'std-4', order_style_id: 'ord-4', version: 1, smv: 9.5, target_eff: standardPeakPlanEffPct(9.5), learning_curve: standardPlanningLadder(9.5, false), cot_min: Math.round(lineFeedingTimeMinutes(9.5, false)), status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:30:00` },
+    { id: 'std-5', order_style_id: 'ord-5', version: 1, smv: 17.5, target_eff: standardPeakPlanEffPct(17.5), learning_curve: standardPlanningLadder(17.5, false), cot_min: Math.round(lineFeedingTimeMinutes(17.5, false)), status: 'DRAFT' as const, approved_by: null, approved_at: null },
   ];
 
-  // Exact sum = 18.00 min across 35 direct manpower (30 op + 5 helper)
+  // Exact sum = 18.00 min across 35 direct manpower (30 op + 5 helper), with Critical Operations flagged
   const operations = [
-    { id: 'ob-1', standard_id: 'std-1', seq: 1, name: 'Collar Join & Topstitch', machine: 'SNLS', smv: 2.15, workers: 4 },
-    { id: 'ob-2', standard_id: 'std-1', seq: 2, name: 'Cuff Making & Hem', machine: 'SNLS', smv: 1.85, workers: 4 },
-    { id: 'ob-3', standard_id: 'std-1', seq: 3, name: 'Front Placket Attach', machine: 'DNLS', smv: 1.95, workers: 3 },
-    { id: 'ob-4', standard_id: 'std-1', seq: 4, name: 'Pocket Set & Bartack', machine: 'SNLS', smv: 1.60, workers: 3 },
-    { id: 'ob-5', standard_id: 'std-1', seq: 5, name: 'Shoulder Join & Topstitch', machine: '4T OL', smv: 1.45, workers: 3 },
-    { id: 'ob-6', standard_id: 'std-1', seq: 6, name: 'Sleeve Attach', machine: '5T OL', smv: 2.20, workers: 4 },
-    { id: 'ob-7', standard_id: 'std-1', seq: 7, name: 'Side Seam Close', machine: 'FOFA', smv: 2.10, workers: 4 },
-    { id: 'ob-8', standard_id: 'std-1', seq: 8, name: 'Bottom Hem', machine: 'SNLS', smv: 1.35, workers: 3 },
-    { id: 'ob-9', standard_id: 'std-1', seq: 9, name: 'Buttonhole & Attach', machine: 'BH/BA', smv: 1.85, workers: 3 },
-    { id: 'ob-10', standard_id: 'std-1', seq: 10, name: 'Thread Trim & Check (Helper)', machine: 'Manual', smv: 1.50, workers: 4 },
+    { id: 'ob-1', standard_id: 'std-1', seq: 1, name: 'Collar Join & Topstitch', machine: 'SNLS', smv: 2.15, workers: 4, is_critical: true },
+    { id: 'ob-2', standard_id: 'std-1', seq: 2, name: 'Cuff Making & Hem', machine: 'SNLS', smv: 1.85, workers: 4, is_critical: false },
+    { id: 'ob-3', standard_id: 'std-1', seq: 3, name: 'Front Placket Attach', machine: 'DNLS', smv: 1.95, workers: 3, is_critical: true },
+    { id: 'ob-4', standard_id: 'std-1', seq: 4, name: 'Pocket Set & Bartack', machine: 'SNLS', smv: 1.60, workers: 3, is_critical: false },
+    { id: 'ob-5', standard_id: 'std-1', seq: 5, name: 'Shoulder Join & Topstitch', machine: '4T OL', smv: 1.45, workers: 3, is_critical: false },
+    { id: 'ob-6', standard_id: 'std-1', seq: 6, name: 'Sleeve Attach', machine: '5T OL', smv: 2.20, workers: 4, is_critical: true },
+    { id: 'ob-7', standard_id: 'std-1', seq: 7, name: 'Side Seam Close', machine: 'FOFA', smv: 2.10, workers: 4, is_critical: false },
+    { id: 'ob-8', standard_id: 'std-1', seq: 8, name: 'Bottom Hem', machine: 'SNLS', smv: 1.35, workers: 3, is_critical: false },
+    { id: 'ob-9', standard_id: 'std-1', seq: 9, name: 'Buttonhole & Attach', machine: 'BH/BA', smv: 1.85, workers: 3, is_critical: false },
+    { id: 'ob-10', standard_id: 'std-1', seq: 10, name: 'Thread Trim & Check (Helper)', machine: 'Manual', smv: 1.50, workers: 4, is_critical: false },
   ];
 
-  const r1 = calculateRampUp({ orderQty: 10000, manpower: 35, workingHours: 10, targetEffPct: 70, smvMin: 18, learningCurve: [40, 60, 80, 100], startDate: addDaysIso(TODAY_ISO, -3), holidays: holidaySet });
-  const r2 = calculateRampUp({ orderQty: 12500, manpower: 40, workingHours: 10, targetEffPct: 70, smvMin: 22, learningCurve: [40, 60, 80, 100], startDate: TODAY_ISO, holidays: holidaySet });
-  const r3 = calculateRampUp({ orderQty: 14000, manpower: 42, workingHours: 10, targetEffPct: 72, smvMin: 16.5, learningCurve: [45, 65, 85, 100], startDate: addDaysIso(TODAY_ISO, -2), holidays: holidaySet });
-  const r4 = calculateRampUp({ orderQty: 8500, manpower: 38, workingHours: 8, targetEffPct: 75, smvMin: 12, learningCurve: [50, 70, 85, 100], startDate: addDaysIso(TODAY_ISO, 2), holidays: holidaySet });
+  const r1 = calculateRampUp({ orderQty: 10000, manpower: 35, workingHours: 10, targetEffPct: standards[0].target_eff, smvMin: 18, learningCurve: standards[0].learning_curve, startDate: addDaysIso(TODAY_ISO, -3), holidays: holidaySet });
+  const r2 = calculateRampUp({ orderQty: 12500, manpower: 40, workingHours: 10, targetEffPct: standards[1].target_eff, smvMin: 22, learningCurve: standards[1].learning_curve, startDate: TODAY_ISO, holidays: holidaySet });
+  const r3 = calculateRampUp({ orderQty: 14000, manpower: 42, workingHours: 10, targetEffPct: standards[2].target_eff, smvMin: 12, learningCurve: standards[2].learning_curve, startDate: addDaysIso(TODAY_ISO, -2), holidays: holidaySet });
+  const r4 = calculateRampUp({ orderQty: 8500, manpower: 38, workingHours: 8, targetEffPct: standards[3].target_eff, smvMin: 9.5, learningCurve: standards[3].learning_curve, startDate: addDaysIso(TODAY_ISO, 2), holidays: holidaySet });
 
   const plans = [
-    { id: 'plan-1', line_id: 'line-a', order_style_id: 'ord-1', standard_id: 'std-1', shift_id: 'shift-ot', start_date: addDaysIso(TODAY_ISO, -3), qty: 10000, projected_end: r1.projectedEndDate, utilization_pct: 87.5 },
-    { id: 'plan-2', line_id: 'line-b', order_style_id: 'ord-2', standard_id: 'std-2', shift_id: 'shift-ot', start_date: TODAY_ISO, qty: 12500, projected_end: r2.projectedEndDate, utilization_pct: 102.04 },
-    { id: 'plan-3', line_id: 'line-c', order_style_id: 'ord-3', standard_id: 'std-3', shift_id: 'shift-ot', start_date: addDaysIso(TODAY_ISO, -2), qty: 14000, projected_end: r3.projectedEndDate, utilization_pct: 91.4 },
-    { id: 'plan-4', line_id: 'line-d', order_style_id: 'ord-4', standard_id: 'std-4', shift_id: 'shift-day', start_date: addDaysIso(TODAY_ISO, 2), qty: 8500, projected_end: r4.projectedEndDate, utilization_pct: 78.2 },
+    { id: 'plan-1', line_id: 'line-a', order_style_id: 'ord-1', standard_id: 'std-1', shift_id: 'shift-ot', start_date: addDaysIso(TODAY_ISO, -3), qty: 10000, projected_end: r1.projectedEndDate, utilization_pct: 87.5, is_repeat_style: false, changeover_type: 'STANDARD' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(18, false)), prev_balance_shifted: false },
+    { id: 'plan-2', line_id: 'line-b', order_style_id: 'ord-2', standard_id: 'std-2', shift_id: 'shift-ot', start_date: TODAY_ISO, qty: 12500, projected_end: r2.projectedEndDate, utilization_pct: 102.04, is_repeat_style: false, changeover_type: 'EASY_TO_CRITICAL' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(22, true)), prev_balance_shifted: true },
+    { id: 'plan-3', line_id: 'line-c', order_style_id: 'ord-3', standard_id: 'std-3', shift_id: 'shift-ot', start_date: addDaysIso(TODAY_ISO, -2), qty: 14000, projected_end: r3.projectedEndDate, utilization_pct: 91.4, is_repeat_style: true, changeover_type: 'STANDARD' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(12, false)), prev_balance_shifted: false },
+    { id: 'plan-4', line_id: 'line-d', order_style_id: 'ord-4', standard_id: 'std-4', shift_id: 'shift-day', start_date: addDaysIso(TODAY_ISO, 2), qty: 8500, projected_end: r4.projectedEndDate, utilization_pct: 78.2, is_repeat_style: false, changeover_type: 'STANDARD' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(9.5, false)), prev_balance_shifted: false },
   ];
 
   const slots = ['08:00-09:00', '09:00-10:00', '10:00-11:00', '11:00-12:00', '13:00-14:00', '14:00-15:00'];
@@ -98,6 +134,7 @@ export function buildSeedDataset(): ErpDataset {
       npt_reason_name: m.npts[si] > 0 ? reasons[(li + si) % reasons.length] : null,
       remarks: m.npts[si] >= 80 ? 'Mechanic resolved' : '',
       version: 1,
+      sync_status: 'SYNCED' as const,
     })),
   );
 
@@ -107,9 +144,36 @@ export function buildSeedDataset(): ErpDataset {
     { id: 'qc-3', client_sync_id: 'qc-sync-3', line_id: 'line-c', order_style_id: 'ord-3', date: TODAY_ISO, hour_slot: '11:00-12:00', checked: 320, pass_qty: 306, alter_qty: 10, reject_qty: 4, defects: { 'Skip Stitch': 6, 'Broken Stitch': 5, 'Oil Stain': 4 }, version: 1 },
   ];
 
+  const taMilestones: TaMilestone[] = [
+    { id: 'ta-1', order_style_id: 'ord-1', seq: 1, activity: 'Order Confirmation & BOM Freeze', dependencies: 'Buyer PO', offset_days: -30, calendar_date: addDaysIso(TODAY_ISO, -14), revised_date: null, status: 'DONE', remarks: 'Signed off by Merchandising', responsible: 'Merchandising' },
+    { id: 'ta-2', order_style_id: 'ord-1', seq: 2, activity: 'PP Sample Submission & Approval', dependencies: 'Fit Approval', offset_days: -21, calendar_date: addDaysIso(TODAY_ISO, -8), revised_date: addDaysIso(TODAY_ISO, -7), status: 'DONE', remarks: 'Approved with collar stitch comment', responsible: 'Sample Room' },
+    { id: 'ta-3', order_style_id: 'ord-1', seq: 3, activity: 'Bulk Fabric & Trims In-House', dependencies: 'Fabric Inspection', offset_days: -14, calendar_date: addDaysIso(TODAY_ISO, -5), revised_date: null, status: 'DONE', remarks: '4-point inspection passed', responsible: 'Store / Fabric' },
+    { id: 'ta-4', order_style_id: 'ord-1', seq: 4, activity: 'Cutting Input & Size-Set Check', dependencies: 'PP Approval + Fabric', offset_days: -7, calendar_date: addDaysIso(TODAY_ISO, -4), revised_date: null, status: 'DONE', remarks: '100% bundles numbered', responsible: 'Cutting Manager' },
+    { id: 'ta-5', order_style_id: 'ord-1', seq: 5, activity: 'Sewing Line Feeding & Critical Ops Setup', dependencies: 'OB & Folder Ready', offset_days: -3, calendar_date: addDaysIso(TODAY_ISO, -3), revised_date: null, status: 'IN_PROGRESS', remarks: '360 min feeding target tracked', responsible: 'IE & Production' },
+    { id: 'ta-6', order_style_id: 'ord-1', seq: 6, activity: 'Final Buyer Inspection & Ex-Factory', dependencies: 'Finishing & Packing', offset_days: 0, calendar_date: addDaysIso(TODAY_ISO, 16), revised_date: null, status: 'PENDING', remarks: 'AQL 2.5 final audit scheduled', responsible: 'QA / Logistics' },
+    { id: 'ta-7', order_style_id: 'ord-2', seq: 1, activity: 'Cargo Pocket Folder & Template Prep', dependencies: 'OB Critical Flag', offset_days: -10, calendar_date: addDaysIso(TODAY_ISO, -1), revised_date: addDaysIso(TODAY_ISO, 1), status: 'DELAYED', remarks: 'Special welt folder +20% setup needed', responsible: 'Maintenance / IE' },
+    { id: 'ta-8', order_style_id: 'ord-2', seq: 2, activity: 'Bulk Trims (Metal Snap & Zipper) In-House', dependencies: 'Trim Card', offset_days: -7, calendar_date: TODAY_ISO, revised_date: null, status: 'IN_PROGRESS', remarks: '85% arrived, balance tomorrow AM', responsible: 'Procurement' },
+  ];
+
+  const riskAnalysis: RiskAnalysisItem[] = [
+    { id: 'rk-1', line_id: 'line-a', slot_type: 'RUNNING', order_style_id: 'ord-1', bpcd: addDaysIso(TODAY_ISO, -5), pcd: addDaysIso(TODAY_ISO, -4), sew_start: addDaysIso(TODAY_ISO, -3), sew_complete: r1.projectedEndDate, ship_date: orders[0].ex_factory, pattern_status: 'OK', sample_status: 'OK', fabrics_status: 'OK', accessories_status: 'OK', machines_folders_status: 'OK', special_ops_status: 'OK', emb_print_status: 'OK', remarks: 'Running smoothly on Day 4 (100% ladder)' },
+    { id: 'rk-2', line_id: 'line-a', slot_type: 'NEXT_1', order_style_id: 'ord-5', bpcd: addDaysIso(TODAY_ISO, 10), pcd: addDaysIso(TODAY_ISO, 12), sew_start: addDaysIso(TODAY_ISO, 14), sew_complete: addDaysIso(TODAY_ISO, 27), ship_date: orders[4].ex_factory, pattern_status: 'OK', sample_status: 'WATCH', fabrics_status: 'OK', accessories_status: 'WATCH', machines_folders_status: 'PENDING', special_ops_status: 'PENDING', emb_print_status: 'OK', remarks: 'IE SMV still DRAFT; button shade approval pending' },
+    { id: 'rk-3', line_id: 'line-b', slot_type: 'RUNNING', order_style_id: 'ord-2', bpcd: addDaysIso(TODAY_ISO, -2), pcd: addDaysIso(TODAY_ISO, -1), sew_start: TODAY_ISO, sew_complete: r2.projectedEndDate, ship_date: orders[1].ex_factory, pattern_status: 'OK', sample_status: 'OK', fabrics_status: 'OK', accessories_status: 'WATCH', machines_folders_status: 'RISK', special_ops_status: 'RISK', emb_print_status: 'OK', remarks: 'Easy->Critical changeover (+20% feeding = 528m); cargo welt folder under setup' },
+    { id: 'rk-4', line_id: 'line-c', slot_type: 'RUNNING', order_style_id: 'ord-3', bpcd: addDaysIso(TODAY_ISO, -4), pcd: addDaysIso(TODAY_ISO, -3), sew_start: addDaysIso(TODAY_ISO, -2), sew_complete: r3.projectedEndDate, ship_date: orders[2].ex_factory, pattern_status: 'OK', sample_status: 'OK', fabrics_status: 'OK', accessories_status: 'OK', machines_folders_status: 'OK', special_ops_status: 'OK', emb_print_status: 'OK', remarks: 'Repeat style within 6 weeks -> accelerated 70/80/100 ladder' },
+    { id: 'rk-5', line_id: 'line-d', slot_type: 'NEXT_1', order_style_id: 'ord-4', bpcd: TODAY_ISO, pcd: addDaysIso(TODAY_ISO, 1), sew_start: addDaysIso(TODAY_ISO, 2), sew_complete: r4.projectedEndDate, ship_date: orders[3].ex_factory, pattern_status: 'OK', sample_status: 'OK', fabrics_status: 'OK', accessories_status: 'OK', machines_folders_status: 'WATCH', special_ops_status: 'OK', emb_print_status: 'WATCH', remarks: 'Chest embroidery lot arriving 09:00 tomorrow' },
+  ];
+
+  const samplePlan: SamplePlanItem[] = [
+    { id: 'smp-1', buyer: 'H&M Studio', style_id: 'ST-1047', item: '5-Pkt Basic Pant', sample_type: 'PP', plan_date: TODAY_ISO, qty: 8, status: 'APPROVED', remarks: 'Approved for bulk cutting' },
+    { id: 'smp-2', buyer: 'Zara Ltd', style_id: 'ST-1046', item: 'Cargo Trousers', sample_type: 'SIZE_SET', plan_date: TODAY_ISO, qty: 12, status: 'SEWING', remarks: 'S-XXL shrinkage verification' },
+    { id: 'smp-3', buyer: 'Uniqlo Basic', style_id: 'ST-1049', item: 'Poplin Shirt', sample_type: 'FIT', plan_date: addDaysIso(TODAY_ISO, 1), qty: 6, status: 'SUBMITTED', remarks: 'Awaiting buyer fit comment' },
+    { id: 'smp-4', buyer: 'Next Wear', style_id: 'ST-1048', item: 'Pique Polo', sample_type: 'DEVELOPMENT', plan_date: addDaysIso(TODAY_ISO, 1), qty: 9, status: 'PLANNED', remarks: '220 GSM fabric trial' },
+    { id: 'smp-5', buyer: 'Northstar Apparel', style_id: 'ST-1052', item: 'Twill Overshirt', sample_type: 'DEVELOPMENT', plan_date: addDaysIso(TODAY_ISO, 2), qty: 10, status: 'PLANNED', remarks: 'New SS27 proto sample' },
+  ];
+
   const auditLogs = [
-    { id: 'aud-1', table_name: 'ie_style_standards', record_id: 'std-1', action: 'APPROVE', old_value: { status: 'DRAFT', smv: 18.0 }, new_value: { status: 'APPROVED', smv: 18.0 }, changed_by: 'Tanvir Ahmed', occurred_at: `${TODAY_ISO} 08:15:00` },
-    { id: 'aud-2', table_name: 'line_loading_plans', record_id: 'plan-2', action: 'INSERT', old_value: null, new_value: { line: 'B', style: 'ST-1046', utilization_pct: 102.04 }, changed_by: 'Nusrat Jahan', occurred_at: `${TODAY_ISO} 08:42:18` },
+    { id: 'aud-1', table_name: 'ie_style_standards', record_id: 'std-1', action: 'APPROVE', old_value: { status: 'DRAFT', smv: 18.0 }, new_value: { status: 'APPROVED', smv: 18.0, peak_eff: 55 }, changed_by: 'Tanvir Ahmed', occurred_at: `${TODAY_ISO} 08:15:00` },
+    { id: 'aud-2', table_name: 'line_loading_plans', record_id: 'plan-2', action: 'INSERT', old_value: null, new_value: { line: 'B', style: 'ST-1046', feeding_min: 528, changeover: 'EASY_TO_CRITICAL' }, changed_by: 'Nusrat Jahan', occurred_at: `${TODAY_ISO} 08:42:18` },
     { id: 'aud-3', table_name: 'hourly_production', record_id: 'prod-0-3', action: 'UPSERT_OFFLINE', old_value: null, new_value: { line: 'A', slot: '11:00-12:00', good_qty: 74, npt_min: 120 }, changed_by: 'sup.a@factory.com', occurred_at: `${TODAY_ISO} 12:03:45` },
     { id: 'aud-4', table_name: 'qc_inspections', record_id: 'qc-1', action: 'UPSERT_OFFLINE', old_value: null, new_value: { line: 'A', checked: 400, pass: 372, alter: 20, reject: 8 }, changed_by: 'qc.a@factory.com', occurred_at: `${TODAY_ISO} 10:08:12` },
   ];
@@ -128,6 +192,9 @@ export function buildSeedDataset(): ErpDataset {
     plans,
     production,
     qc,
+    taMilestones,
+    riskAnalysis,
+    samplePlan,
     auditLogs,
   };
 }

@@ -1,6 +1,13 @@
 /**
- * Pure Industrial Engineering & Planning Formula Engine (TRD v1.1 Section 3).
- * Identical logic to Kotlin IeFormulaEngine.kt.
+ * Pure Industrial Engineering & Planning Department Formula Engine
+ * Implements TRD v1.1 Section 3 + Production & Planning Department Standards:
+ *  - Peak Plan Efficiency by SMV range (4.5-14: 65%, 14.01-20: 55%, >20: 50%)
+ *  - New Style Planning Ladder (SMV-tiered % of Peak Plan Target)
+ *  - Repeat Style Planning Ladder (same line within 6 weeks / 42 days)
+ *  - First Day of New Style 75% WIP Rule (prev balance > 75% daily output -> next working day)
+ *  - Line Feeding Time = Total SMV * 20 (+20% machine setup for Easy -> Critical changeover)
+ *  - Monthly Capacity Budget with Absenteeism %: MO Hrs * (1 - Ab%) * Eff%
+ *
  * Returns 0 when a denominator is 0; uses 1e-9 tolerance before Math.floor()
  * so floating-point precision never drops exact integers (e.g., 490.0 -> 489).
  */
@@ -8,6 +15,7 @@
 const EPS = 1e-9;
 
 export const DEFAULT_LEARNING_CURVE = [40, 60, 80, 100];
+export const REPEAT_STYLE_WINDOW_DAYS = 42; // 6 weeks
 
 export function basicTime(observed: number, ratingPct: number): number {
   return observed < 0 || ratingPct < 0 ? 0 : observed * (ratingPct / 100);
@@ -37,6 +45,127 @@ export function netDailyCapacity(manpower: number, workingHours: number, targetE
   return manpower <= 0 || workingHours <= 0 || targetEffPct <= 0
     ? 0
     : (grossAvailableMinutes(manpower, workingHours) * targetEffPct) / 100;
+}
+
+/**
+ * Production & Planning Dept Standard: Peak Production Plan Efficiency by SMV Range
+ *  - SMV <= 14.00 (4.5 - 14): 65%
+ *  - SMV 14.01 - 20.00:       55%
+ *  - SMV > 20.00:             50%
+ */
+export function standardPeakPlanEffPct(smvMin: number): number {
+  if (smvMin <= 0) return 0;
+  if (smvMin <= 14.0) return 65;
+  if (smvMin <= 20.0) return 55;
+  return 50;
+}
+
+/**
+ * Production & Planning Dept Standard: New Style Planning Ladder
+ * Applied as % of Peak Plan Target (NOT 100% target):
+ *  - SMV < 7.0 (4.5-6.5):     [60, 80, 100]
+ *  - SMV 7.0 - 10.99:         [50, 80, 100]
+ *  - SMV 11.0 - 20.00:        [50, 70, 80, 100]
+ *  - SMV > 20.00:             [40, 60, 80, 100]
+ */
+export function newStylePlanningLadder(smvMin: number): number[] {
+  if (smvMin < 7.0) return [60, 80, 100];
+  if (smvMin < 11.0) return [50, 80, 100];
+  if (smvMin <= 20.0) return [50, 70, 80, 100];
+  return [40, 60, 80, 100];
+}
+
+/**
+ * Production & Planning Dept Standard: Repeat Style Planning Ladder
+ * Applies if same style repeats on the same line within 6 weeks (42 days):
+ *  - SMV < 7.0 (4.5-6.5):     [80, 100]
+ *  - SMV 7.0 - 10.99:         [70, 100]
+ *  - SMV 11.0 - 20.00:        [70, 80, 100]
+ *  - SMV > 20.00:             [60, 80, 100]
+ */
+export function repeatStylePlanningLadder(smvMin: number): number[] {
+  if (smvMin < 7.0) return [80, 100];
+  if (smvMin < 11.0) return [70, 100];
+  if (smvMin <= 20.0) return [70, 80, 100];
+  return [60, 80, 100];
+}
+
+export function standardPlanningLadder(smvMin: number, isRepeatWithin6Weeks: boolean): number[] {
+  return isRepeatWithin6Weeks ? repeatStylePlanningLadder(smvMin) : newStylePlanningLadder(smvMin);
+}
+
+/** Checks if a prior run of the same style on the same line ended within 6 weeks (42 calendar days). */
+export function isRepeatStyleWithin6Weeks(
+  previousEndIso: string | null | undefined,
+  newStartIso: string,
+): boolean {
+  if (!previousEndIso) return false;
+  const gap = daysDiffIso(previousEndIso, newStartIso);
+  return gap >= 0 && gap <= REPEAT_STYLE_WINDOW_DAYS;
+}
+
+/**
+ * Production & Planning Dept Standard: Line Feeding Time (minutes)
+ *  - Base: Total SMV * 20
+ *  - Easy -> Critical changeover: +20% machine setup time (Total SMV * 20 * 1.20)
+ */
+export function lineFeedingTimeMinutes(
+  totalSmvMin: number,
+  isEasyToCriticalChangeover = false,
+): number {
+  if (totalSmvMin <= 0) return 0;
+  const base = totalSmvMin * 20;
+  return isEasyToCriticalChangeover ? base * 1.2 : base;
+}
+
+/**
+ * Production & Planning Dept Standard: The First Day of New Style (75% WIP Rule)
+ * If previous order balance quantity in the line is > 75% of a day's output,
+ * the new style's Day 1 shifts to the next working day (skipping Friday & holidays).
+ */
+export function resolveNewStyleFirstDay(params: {
+  plannedStartIso: string;
+  previousOrderBalanceQty: number;
+  previousOrderDailyOutput: number;
+  holidays: Set<string>;
+}): { effectiveStartIso: string; shiftedToNextDay: boolean; balancePctOfDay: number } {
+  const { plannedStartIso, previousOrderBalanceQty, previousOrderDailyOutput, holidays } = params;
+  const balancePct =
+    previousOrderDailyOutput > 0 ? (previousOrderBalanceQty / previousOrderDailyOutput) * 100 : 0;
+
+  let start = plannedStartIso;
+  let guard = 0;
+  while (!isWorkingDayIso(start, holidays) && guard < 60) {
+    start = addDaysIso(start, 1);
+    guard++;
+  }
+
+  if (previousOrderDailyOutput > 0 && previousOrderBalanceQty > previousOrderDailyOutput * 0.75 + EPS) {
+    let next = addDaysIso(start, 1);
+    let g2 = 0;
+    while (!isWorkingDayIso(next, holidays) && g2 < 60) {
+      next = addDaysIso(next, 1);
+      g2++;
+    }
+    return { effectiveStartIso: next, shiftedToNextDay: true, balancePctOfDay: balancePct };
+  }
+
+  return { effectiveStartIso: start, shiftedToNextDay: false, balancePctOfDay: balancePct };
+}
+
+/**
+ * Monthly Capacity Budget Hours (matches factory capacity budget & plan.xls):
+ * Net Capacity Hours = MO Hours * (1 - Absenteeism% / 100) * (Eff% / 100)
+ * Example from Excel: 165,480 * (1 - 0.05) * 0.50 = 78,603 hrs
+ */
+export function monthlyBudgetCapacityHours(
+  moHours: number,
+  absenteeismPct: number,
+  efficiencyPct: number,
+): number {
+  if (moHours <= 0 || efficiencyPct <= 0) return 0;
+  const attendanceFactor = Math.max(0, 1 - Math.max(0, absenteeismPct) / 100);
+  return (moHours * attendanceFactor * efficiencyPct) / 100;
 }
 
 export function dailyTarget(
@@ -217,7 +346,7 @@ export function calculateRampUp(params: {
       const planned = dailyTarget(manpower, workingHours, targetEffPct, curvePct, smvMin);
       if (planned <= 0) break;
       cumulative += Math.min(planned, orderQty - cumulative);
-      totalCapMin += baseCap * (curvePct / 100);
+      totalCapMin += (baseCap * curvePct) / 100;
       schedule.push({ day: workDay, date: current, curvePct, plannedPcs: planned, cumulative });
     }
     if (cumulative < orderQty) current = addDaysIso(current, 1);

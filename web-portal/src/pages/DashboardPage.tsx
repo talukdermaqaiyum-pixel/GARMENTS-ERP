@@ -8,8 +8,8 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { AlertTriangle, CheckCircle2, Factory, Gauge, Layers } from 'lucide-react';
-import type { ErpDataset } from '../types/erp';
+import { AlertTriangle, CheckCircle2, Factory, Gauge, Layers, Plus, CalendarRange, FileBarChart2 } from 'lucide-react';
+import type { ErpDataset, WebRoute } from '../types/erp';
 import {
   capacityStatus,
   directManpower,
@@ -26,7 +26,12 @@ import {
 import { StatusBadge } from '../components/StatusBadge';
 import { TODAY_ISO } from '../data/seedData';
 
-export const DashboardPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
+interface Props {
+  data: ErpDataset;
+  onNavigate?: (route: WebRoute) => void;
+}
+
+export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
   const [floorFilter, setFloorFilter] = useState('ALL');
 
   const filteredLines = useMemo(
@@ -94,6 +99,16 @@ export const DashboardPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
 
   const capLevel = capacityStatus(totals.avgUtil);
   const draftCount = data.standards.filter((s) => s.status === 'DRAFT').length;
+  const riskAlerts = data.riskAnalysis.filter(
+    (r) =>
+      r.pattern_status === 'RISK' ||
+      r.sample_status === 'RISK' ||
+      r.fabrics_status === 'RISK' ||
+      r.accessories_status === 'RISK' ||
+      r.machines_folders_status === 'RISK' ||
+      r.special_ops_status === 'RISK' ||
+      r.emb_print_status === 'RISK',
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -102,24 +117,48 @@ export const DashboardPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">
             Management Overview
           </div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Executive Dashboard</h2>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Factory Performance Dashboard</h2>
           <p className="text-xs text-slate-500">
-            Helper-inclusive manpower (M = operators + helpers) · Net efficiency is always ≥ Gross when NPT &gt; 0.
+            Helper-inclusive manpower (M = operators + helpers) · Peak Plan Eff% (65/55/50) · Net efficiency ≥ Gross when NPT &gt; 0.
           </p>
         </div>
 
-        <select
-          value={floorFilter}
-          onChange={(e) => setFloorFilter(e.target.value)}
-          className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
-        >
-          <option value="ALL">All Floors</option>
-          {data.floors.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.name}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={floorFilter}
+            onChange={(e) => setFloorFilter(e.target.value)}
+            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+          >
+            <option value="ALL">All Floors</option>
+            {data.floors.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+          {onNavigate && (
+            <>
+              <button
+                onClick={() => onNavigate('orders')}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-3.5 text-xs font-bold text-white hover:bg-[#06636D]"
+              >
+                <Plus className="h-3.5 w-3.5" /> New Order
+              </button>
+              <button
+                onClick={() => onNavigate('loading')}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <CalendarRange className="h-3.5 w-3.5" /> Line Gantt
+              </button>
+              <button
+                onClick={() => onNavigate('reports')}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <FileBarChart2 className="h-3.5 w-3.5" /> Reports
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* KPI Cards */}
@@ -137,7 +176,7 @@ export const DashboardPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           sub={`Gross ${fmtPct(totals.grossEff)} · NPT ${fmtPct(totals.nptPctVal)}`}
           icon={Gauge}
           iconClass="bg-emerald-50 text-emerald-700"
-          badge={<StatusBadge label={totals.netEff >= 70 ? 'On Target' : 'Watch'} tone={totals.netEff >= 70 ? 'success' : 'warning'} />}
+          badge={<StatusBadge label={totals.netEff >= 65 ? 'On Target' : 'Watch'} tone={totals.netEff >= 65 ? 'success' : 'warning'} />}
         />
         <KpiCard
           label="Quality (DHU %)"
@@ -150,7 +189,7 @@ export const DashboardPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
         <KpiCard
           label="Capacity Utilization"
           value={fmtPct(totals.avgUtil)}
-          sub={`${data.plans.filter((p) => lineIds.has(p.line_id)).length} active allocations`}
+          sub={`${data.orders.length} orders · ${data.plans.filter((p) => lineIds.has(p.line_id)).length} loaded`}
           icon={Layers}
           iconClass={capLevel === 'OVERBOOKED' ? 'bg-red-50 text-red-700' : 'bg-blue-50 text-blue-700'}
           badge={
@@ -191,7 +230,7 @@ export const DashboardPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h3 className="text-sm font-bold text-slate-900">Operational Alerts</h3>
-          <p className="mb-4 text-xs text-slate-500">Computed from plans &amp; SMV approval gate</p>
+          <p className="mb-4 text-xs text-slate-500">Computed from plans, Risk Matrix &amp; SMV gate</p>
           <div className="space-y-3">
             {totals.overbookedPlans.map((p) => {
               const line = data.lines.find((l) => l.id === p.line_id);
@@ -216,6 +255,13 @@ export const DashboardPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
                 />
               );
             })}
+            {riskAlerts > 0 && (
+              <AlertItem
+                tone="danger"
+                title={`${riskAlerts} Readiness Gate Risk(s)`}
+                body="Flagged in Weekly Planning Risk Analysis (M/C folders / Special ops)."
+              />
+            )}
             {draftCount > 0 && (
               <AlertItem
                 tone="warning"
@@ -227,37 +273,79 @@ export const DashboardPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
         </div>
       </div>
 
-      {/* Line Efficiency Breakdown */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="text-sm font-bold text-slate-900">Line Net Efficiency Summary</h3>
-        <p className="mb-4 text-xs text-slate-500">Lines A–D active manpower (operators + helpers)</p>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {filteredLines.map((line) => {
-            const lp = todayProd.filter((p) => p.line_id === line.id);
-            const good = lp.reduce((s, e) => s + e.good_qty, 0);
-            const earned = lp.reduce((s, e) => s + earnedMinutes(e.good_qty, getSmv(e.order_style_id)), 0);
-            const gross = lp.reduce((s, e) => s + grossAvailableMinutes(directManpower(e.operators, e.helpers), 1), 0);
-            const npt = lp.reduce((s, e) => s + e.npt_min, 0);
-            const eff = netEfficiencyPct(earned, netAvailableMinutes(gross, npt));
-            return (
-              <div key={line.id} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-                <div className="mb-2 flex items-center justify-between text-xs font-semibold">
-                  <span className="text-slate-900">
-                    Line {line.code} · {line.std_operators} op + {line.std_helpers} hlp ({directManpower(line.std_operators, line.std_helpers)} M)
-                  </span>
-                  <span className="tnum text-slate-700">
-                    {fmtInt(good)} pcs · {fmtPct(eff)}
-                  </span>
+      {/* Line Efficiency + Order Snapshot */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h3 className="text-sm font-bold text-slate-900">Line Performance (Net Efficiency)</h3>
+          <p className="mb-4 text-xs text-slate-500">Active manpower (operators + helpers)</p>
+          <div className="space-y-3">
+            {filteredLines.map((line) => {
+              const lp = todayProd.filter((p) => p.line_id === line.id);
+              const good = lp.reduce((s, e) => s + e.good_qty, 0);
+              const earned = lp.reduce((s, e) => s + earnedMinutes(e.good_qty, getSmv(e.order_style_id)), 0);
+              const gross = lp.reduce((s, e) => s + grossAvailableMinutes(directManpower(e.operators, e.helpers), 1), 0);
+              const npt = lp.reduce((s, e) => s + e.npt_min, 0);
+              const eff = netEfficiencyPct(earned, netAvailableMinutes(gross, npt));
+              return (
+                <div key={line.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                  <div className="mb-2 flex items-center justify-between text-xs font-semibold">
+                    <span className="text-slate-900">
+                      Line {line.code} · {line.std_operators}+{line.std_helpers} ({directManpower(line.std_operators, line.std_helpers)}M)
+                    </span>
+                    <span className="tnum text-slate-700">
+                      {fmtInt(good)} pcs · {fmtPct(eff)}
+                    </span>
+                  </div>
+                  <div className="h-2.5 overflow-hidden rounded-full bg-slate-200">
+                    <div
+                      className={`h-full rounded-full ${eff >= 65 ? 'bg-emerald-500' : eff >= 55 ? 'bg-amber-500' : 'bg-red-500'}`}
+                      style={{ width: `${Math.min(100, Math.max(4, eff))}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="h-2.5 overflow-hidden rounded-full bg-slate-200">
-                  <div
-                    className={`h-full rounded-full ${eff >= 70 ? 'bg-emerald-500' : eff >= 60 ? 'bg-amber-500' : 'bg-red-500'}`}
-                    style={{ width: `${Math.min(100, Math.max(4, eff))}%` }}
-                  />
-                </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="mb-4 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Order Snapshot</h3>
+              <p className="text-xs text-slate-500">Critical buyer orders &amp; ex-factory schedule</p>
+            </div>
+            {onNavigate && (
+              <button onClick={() => onNavigate('orders')} className="text-xs font-bold text-[#087F8C] hover:underline">
+                View all →
+              </button>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
+                <tr>
+                  <th className="pb-2">Style</th>
+                  <th className="pb-2">Buyer</th>
+                  <th className="pb-2 text-right">Qty</th>
+                  <th className="pb-2 text-right">Ex-Factory</th>
+                  <th className="pb-2 text-right">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {data.orders.slice(0, 5).map((o) => (
+                  <tr key={o.id} className="hover:bg-slate-50">
+                    <td className="py-2.5 font-bold text-slate-900">{o.style_id}</td>
+                    <td className="py-2.5 text-slate-600">{o.buyer}</td>
+                    <td className="tnum py-2.5 text-right font-semibold">{fmtInt(o.qty)}</td>
+                    <td className="tnum py-2.5 text-right text-slate-600">{o.ex_factory}</td>
+                    <td className="py-2.5 text-right">
+                      <StatusBadge label={o.status} tone={o.status === 'Running' ? 'success' : o.status === 'Planned' ? 'info' : 'neutral'} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>

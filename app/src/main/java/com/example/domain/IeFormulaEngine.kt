@@ -269,4 +269,73 @@ object IeFormulaEngine {
         utilizationPct >= 85.0 -> CapacityStatus.HIGH_LOADING
         else -> CapacityStatus.OPEN
     }
+
+    // -------------------------------------------------------------------------
+    // Production & Planning Department Standards
+    // -------------------------------------------------------------------------
+
+    const val REPEAT_STYLE_WINDOW_DAYS = 42 // 6 weeks
+
+    /** Peak Production Plan Efficiency by SMV: <=14 -> 65%, 14.01..20 -> 55%, >20 -> 50% */
+    fun standardPeakPlanEffPct(smvMin: Double): Double = when {
+        smvMin <= 0.0 -> 0.0
+        smvMin <= 14.0 -> 65.0
+        smvMin <= 20.0 -> 55.0
+        else -> 50.0
+    }
+
+    /** New Style Planning Ladder (% of Peak Plan Target) by SMV range */
+    fun newStylePlanningLadder(smvMin: Double): List<Int> = when {
+        smvMin < 7.0 -> listOf(60, 80, 100)
+        smvMin < 11.0 -> listOf(50, 80, 100)
+        smvMin <= 20.0 -> listOf(50, 70, 80, 100)
+        else -> listOf(40, 60, 80, 100)
+    }
+
+    /** Repeat Style Planning Ladder (same line within 6 weeks / 42 days) by SMV range */
+    fun repeatStylePlanningLadder(smvMin: Double): List<Int> = when {
+        smvMin < 7.0 -> listOf(80, 100)
+        smvMin < 11.0 -> listOf(70, 100)
+        smvMin <= 20.0 -> listOf(70, 80, 100)
+        else -> listOf(60, 80, 100)
+    }
+
+    /** Line Feeding Time (min) = Total SMV * 20; +20% setup for Easy -> Critical changeover */
+    fun lineFeedingTimeMinutes(totalSmvMin: Double, isEasyToCriticalChangeover: Boolean = false): Double {
+        if (totalSmvMin <= 0.0) return 0.0
+        val base = totalSmvMin * 20.0
+        return if (isEasyToCriticalChangeover) base * 1.2 else base
+    }
+
+    /** 75% WIP Rule: if previous order balance > 75% of daily output, shift new style Day 1 to next working day */
+    fun resolveNewStyleFirstDay(
+        plannedStartIso: String,
+        previousOrderBalanceQty: Int,
+        previousOrderDailyOutput: Int,
+        holidays: Set<String> = emptySet(),
+    ): String {
+        var start = plannedStartIso
+        var guard = 0
+        while (!ErpDate.isWorkingDay(start, holidays) && guard < 60) {
+            start = ErpDate.addDays(start, 1)
+            guard++
+        }
+        if (previousOrderDailyOutput > 0 && previousOrderBalanceQty > previousOrderDailyOutput * 0.75 + EPSILON) {
+            var next = ErpDate.addDays(start, 1)
+            var g2 = 0
+            while (!ErpDate.isWorkingDay(next, holidays) && g2 < 60) {
+                next = ErpDate.addDays(next, 1)
+                g2++
+            }
+            return next
+        }
+        return start
+    }
+
+    /** Monthly Budget Capacity Hours = MO Hours * (1 - Absenteeism%/100) * (Eff%/100) */
+    fun monthlyBudgetCapacityHours(moHours: Double, absenteeismPct: Double, efficiencyPct: Double): Double {
+        if (moHours <= 0.0 || efficiencyPct <= 0.0) return 0.0
+        val attendance = (1.0 - absenteeismPct.coerceAtLeast(0.0) / 100.0).coerceAtLeast(0.0)
+        return (moHours * attendance * efficiencyPct) / 100.0
+    }
 }
