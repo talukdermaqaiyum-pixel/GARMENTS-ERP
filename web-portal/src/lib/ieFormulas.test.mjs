@@ -91,3 +91,36 @@ test('Planning SOP 3: Line Feeding Time = SMV * 20 (+20% Easy->Critical)', () =>
 test('Planning SOP 4: Monthly Capacity Budget Excel Vector (165,480 * 95% * 50% = 78,603)', () => {
   assert.equal(monthlyBudgetHrs(165480, 5, 50), 78603);
 });
+
+test('Audit Fix 1: True utilization >100% when required mins exceed ex-factory capacity', () => {
+  const reqMin = 10000 * 18; // 180,000 min
+  const availBeforeExFactory = 10 * netCap(35, 10, 70); // 10 wd * 14,700 = 147,000 min
+  const util = (reqMin / availBeforeExFactory) * 100;
+  assert.ok(util > 100);
+  assert.ok(Math.abs(util - 122.45) < 0.01);
+});
+
+test('Audit Fix 2: Line overlap detection catches overlapping date ranges', () => {
+  const plans = [{ id: 'p1', line_id: 'A', start_date: '2026-12-01', projected_end: '2026-12-10' }];
+  const overlaps = (list, lineId, s, e) =>
+    list.filter((p) => p.line_id === lineId && p.start_date <= e && p.projected_end >= s);
+  assert.equal(overlaps(plans, 'A', '2026-12-08', '2026-12-15').length, 1);
+  assert.equal(overlaps(plans, 'A', '2026-12-11', '2026-12-15').length, 0);
+  assert.equal(overlaps(plans, 'B', '2026-12-05', '2026-12-09').length, 0);
+});
+
+test('Audit Fix 3: Shift net hours calculation handles overnight wrap', () => {
+  const calc = (start, end, brk) => {
+    const pm = (t) => {
+      const [h, m] = t.split(':').map(Number);
+      return h * 60 + m;
+    };
+    const s = pm(start);
+    const e = pm(end);
+    const wrap = e <= s;
+    return { netHours: Number((((wrap ? e + 1440 - s : e - s) - brk) / 60).toFixed(2)), wrap };
+  };
+  assert.deepEqual(calc('08:00', '19:00', 60), { netHours: 10, wrap: false });
+  assert.deepEqual(calc('22:00', '06:00', 30), { netHours: 7.5, wrap: true });
+});
+

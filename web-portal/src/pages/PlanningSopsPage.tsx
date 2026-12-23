@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { CalendarCheck, CheckCircle2, ClipboardList, Plus, ShieldAlert } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { CalendarCheck, CheckCircle2, ClipboardList, Plus, ShieldAlert, Trash2 } from 'lucide-react';
 import type { ErpDataset, GateStatus, SamplePlanItem, TaMilestone, UserRole } from '../types/erp';
 import { StatusBadge } from '../components/StatusBadge';
 import { TODAY_ISO } from '../data/seedData';
@@ -9,6 +9,7 @@ interface Props {
   role: UserRole;
   onAddTa: (item: Omit<TaMilestone, 'id'>) => void;
   onToggleTaStatus: (id: string) => void;
+  onDeleteTa: (id: string) => void;
   onCycleRiskGate: (id: string, field: keyof Pick<
     ErpDataset['riskAnalysis'][number],
     | 'pattern_status'
@@ -20,17 +21,24 @@ interface Props {
     | 'emb_print_status'
   >) => void;
   onAddSample: (item: Omit<SamplePlanItem, 'id'>) => void;
+  onCycleSampleStatus: (id: string) => void;
+  onDeleteSample: (id: string) => void;
 }
 
 const GATE_ORDER: GateStatus[] = ['PENDING', 'OK', 'WATCH', 'RISK'];
+const calcSampleCapacity = (ops: number, helpers: number) =>
+  Math.max(1, Math.round(((Math.max(0, ops) + Math.max(0, helpers)) * 8 * 60 * 0.45) / 25));
 
 export const PlanningSopsPage: React.FC<Props> = ({
   data,
   role,
   onAddTa,
   onToggleTaStatus,
+  onDeleteTa,
   onCycleRiskGate,
   onAddSample,
+  onCycleSampleStatus,
+  onDeleteSample,
 }) => {
   const canEdit = role === 'admin' || role === 'planner';
   const [tab, setTab] = useState<'ta' | 'risk' | 'sample'>('risk');
@@ -44,14 +52,34 @@ export const PlanningSopsPage: React.FC<Props> = ({
   const [responsible, setResponsible] = useState('Merchandising');
 
   // Sample Room Plan state
-  const [sampleCapacity, setSampleCapacity] = useState(30);
   const [sampleOps, setSampleOps] = useState(12);
   const [sampleHelpers, setSampleHelpers] = useState(4);
+  const [sampleCapacity, setSampleCapacity] = useState(() => calcSampleCapacity(12, 4));
   const [smpBuyer, setSmpBuyer] = useState('H&M Studio');
   const [smpStyle, setSmpStyle] = useState('');
   const [smpItem, setSmpItem] = useState('Pant');
   const [smpType, setSmpType] = useState<SamplePlanItem['sample_type']>('FIT');
+  const [smpPlanDate, setSmpPlanDate] = useState(TODAY_ISO);
   const [smpQty, setSmpQty] = useState(6);
+
+  // Guard against currently selected order being deleted
+  useEffect(() => {
+    if (!data.orders.some((o) => o.id === selectedOrderId)) {
+      setSelectedOrderId(data.orders[0]?.id ?? '');
+    }
+  }, [data.orders, selectedOrderId]);
+
+  const handleSampleOpsChange = (nextOps: number) => {
+    const safeOps = Math.max(1, nextOps);
+    setSampleOps(safeOps);
+    setSampleCapacity(calcSampleCapacity(safeOps, sampleHelpers));
+  };
+
+  const handleSampleHelpersChange = (nextHelpers: number) => {
+    const safeHelpers = Math.max(0, nextHelpers);
+    setSampleHelpers(safeHelpers);
+    setSampleCapacity(calcSampleCapacity(sampleOps, safeHelpers));
+  };
 
   const selectedOrder = data.orders.find((o) => o.id === selectedOrderId);
   const orderMilestones = useMemo(
@@ -95,7 +123,7 @@ export const PlanningSopsPage: React.FC<Props> = ({
       style_id: smpStyle.trim().toUpperCase(),
       item: smpItem.trim() || 'Garment',
       sample_type: smpType,
-      plan_date: TODAY_ISO,
+      plan_date: smpPlanDate || TODAY_ISO,
       qty: Math.max(1, smpQty),
       status: 'PLANNED',
       remarks: '',
@@ -296,6 +324,7 @@ export const PlanningSopsPage: React.FC<Props> = ({
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Responsible</th>
                     <th className="px-4 py-3">Remarks</th>
+                    {canEdit && <th className="px-4 py-3 text-right">Action</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -321,11 +350,24 @@ export const PlanningSopsPage: React.FC<Props> = ({
                       </td>
                       <td className="px-4 py-3 font-medium text-slate-700">{m.responsible}</td>
                       <td className="px-4 py-3 text-slate-600">{m.remarks || '—'}</td>
+                      {canEdit && (
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => onDeleteTa(m.id)}
+                            className="rounded-lg border border-red-200 p-1.5 text-red-600 hover:bg-red-50"
+                            aria-label="Delete milestone"
+                            title="Delete milestone"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                   {orderMilestones.length === 0 && (
                     <tr>
-                      <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
+                      <td colSpan={canEdit ? 10 : 9} className="px-4 py-8 text-center text-slate-500">
                         No T&amp;A milestones logged for this style yet.
                       </td>
                     </tr>
@@ -344,8 +386,8 @@ export const PlanningSopsPage: React.FC<Props> = ({
             <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-sm">
               <div className="text-[10px] font-bold uppercase text-slate-400">Sample Staff</div>
               <div className="tnum mt-1 flex items-center gap-2 font-bold text-slate-900">
-                <input type="number" min={1} value={sampleOps} onChange={(e) => setSampleOps(Number(e.target.value))} className="w-12 rounded border border-slate-200 px-1.5 py-0.5 text-center" /> op +
-                <input type="number" min={0} value={sampleHelpers} onChange={(e) => setSampleHelpers(Number(e.target.value))} className="w-12 rounded border border-slate-200 px-1.5 py-0.5 text-center" /> hlp
+                <input type="number" min={1} value={sampleOps} onChange={(e) => handleSampleOpsChange(Number(e.target.value))} className="w-12 rounded border border-slate-200 px-1.5 py-0.5 text-center" /> op +
+                <input type="number" min={0} value={sampleHelpers} onChange={(e) => handleSampleHelpersChange(Number(e.target.value))} className="w-12 rounded border border-slate-200 px-1.5 py-0.5 text-center" /> hlp
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-sm">
@@ -354,6 +396,7 @@ export const PlanningSopsPage: React.FC<Props> = ({
                 <input type="number" min={1} value={sampleCapacity} onChange={(e) => setSampleCapacity(Number(e.target.value))} className="tnum w-16 rounded border border-slate-200 px-2 py-0.5 font-extrabold text-teal-700" />
                 <span className="text-[11px] text-slate-500">pcs/day</span>
               </div>
+              <div className="mt-0.5 text-[10px] text-slate-400">Auto from staff (8h·45%·25m)</div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-sm">
               <div className="text-[10px] font-bold uppercase text-slate-400">Dev / Fit</div>
@@ -387,6 +430,7 @@ export const PlanningSopsPage: React.FC<Props> = ({
                   <option value="PP">PP Sample</option>
                   <option value="SIZE_SET">Size Set</option>
                 </select>
+                <input type="date" value={smpPlanDate} onChange={(e) => setSmpPlanDate(e.target.value)} className="rounded-lg border border-slate-200 px-2.5 py-1.5" title="Plan Date" />
                 <input type="number" min={1} value={smpQty} onChange={(e) => setSmpQty(Number(e.target.value))} className="w-20 rounded-lg border border-slate-200 px-2.5 py-1.5" />
                 <button type="submit" className="inline-flex items-center gap-1 rounded-lg bg-[#087F8C] px-3 py-1.5 font-bold text-white hover:bg-[#06636D]">
                   <CheckCircle2 className="h-3.5 w-3.5" /> Add Sample
@@ -406,6 +450,7 @@ export const PlanningSopsPage: React.FC<Props> = ({
                     <th className="px-4 py-3">Qty</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Remarks</th>
+                    {canEdit && <th className="px-4 py-3 text-right">Action</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -418,14 +463,42 @@ export const PlanningSopsPage: React.FC<Props> = ({
                       <td className="tnum px-4 py-3">{sp.plan_date}</td>
                       <td className="tnum px-4 py-3 font-bold">{sp.qty}</td>
                       <td className="px-4 py-3">
-                        <StatusBadge
-                          label={sp.status}
-                          tone={sp.status === 'APPROVED' ? 'success' : sp.status === 'SEWING' ? 'warning' : 'neutral'}
-                        />
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          onClick={() => onCycleSampleStatus(sp.id)}
+                          className={canEdit ? 'cursor-pointer hover:opacity-80' : 'cursor-default'}
+                          title={canEdit ? 'Click to cycle status (PLANNED → SEWING → SUBMITTED → APPROVED)' : undefined}
+                        >
+                          <StatusBadge
+                            label={sp.status}
+                            tone={sp.status === 'APPROVED' ? 'success' : sp.status === 'SEWING' ? 'warning' : sp.status === 'SUBMITTED' ? 'info' : 'neutral'}
+                          />
+                        </button>
                       </td>
                       <td className="px-4 py-3 text-slate-600">{sp.remarks || '—'}</td>
+                      {canEdit && (
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => onDeleteSample(sp.id)}
+                            className="rounded-lg border border-red-200 p-1.5 text-red-600 hover:bg-red-50"
+                            aria-label="Delete sample item"
+                            title="Delete sample item"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
+                  {data.samplePlan.length === 0 && (
+                    <tr>
+                      <td colSpan={canEdit ? 9 : 8} className="px-4 py-8 text-center text-slate-500">
+                        No samples scheduled yet.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>

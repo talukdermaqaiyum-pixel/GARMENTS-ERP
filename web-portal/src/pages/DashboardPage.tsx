@@ -11,17 +11,25 @@ import {
 import { AlertTriangle, CheckCircle2, Factory, Gauge, Layers, Plus, CalendarRange, FileBarChart2 } from 'lucide-react';
 import type { ErpDataset, WebRoute } from '../types/erp';
 import {
+  addDaysIso,
+  calculateRampUp,
   capacityStatus,
+  capacityUtilizationPct,
+  dhuPct,
   directManpower,
   earnedMinutes,
   fmtInt,
   fmtPct,
   grossAvailableMinutes,
   grossEfficiencyPct,
+  isWorkingDayIso,
   netAvailableMinutes,
   netEfficiencyPct,
   nptPct,
-  dhuPct,
+  planCapacityBeforeExFactoryMin,
+  requiredMinutes,
+  standardPeakPlanEffPct,
+  standardPlanningLadder,
 } from '../lib/ieFormulas';
 import { StatusBadge } from '../components/StatusBadge';
 import { TODAY_ISO } from '../data/seedData';
@@ -52,6 +60,21 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
   const getSmv = (orderId: string) =>
     data.standards.find((s) => s.order_style_id === orderId)?.smv ?? 18;
 
+  const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
+
+  const activePlans = useMemo(
+    () => data.plans.filter((p) => lineIds.has(p.line_id)),
+    [data.plans, lineIds],
+  );
+
+  const floorOrders = useMemo(() => {
+    if (floorFilter === 'ALL') return data.orders;
+    const assignedOrderIds = new Set(activePlans.map((p) => p.order_style_id));
+    return data.orders.filter((o) => assignedOrderIds.has(o.id));
+  }, [data.orders, activePlans, floorFilter]);
+
+  const floorOrderIds = useMemo(() => new Set(floorOrders.map((o) => o.id)), [floorOrders]);
+
   const totals = useMemo(() => {
     const good = todayProd.reduce((s, e) => s + e.good_qty, 0);
     const earned = todayProd.reduce((s, e) => s + earnedMinutes(e.good_qty, getSmv(e.order_style_id)), 0);
@@ -66,10 +89,31 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
       (s, q) => s + Object.values(q.defects).reduce((a, b) => a + b, 0),
       0,
     );
-    const activePlans = data.plans.filter((p) => lineIds.has(p.line_id));
-    const avgUtil = activePlans.length
-      ? activePlans.reduce((s, p) => s + p.utilization_pct, 0) / activePlans.length
-      : 0;
+
+    // Weighted utilization: sum(required minutes) / sum(capacity minutes before Ex-Factory)
+    let totalReqMin = 0;
+    let totalCapMin = 0;
+    activePlans.forEach((p) => {
+      const line = data.lines.find((l) => l.id === p.line_id);
+      const shift = data.shifts.find((sh) => sh.id === p.shift_id);
+      const ord = data.orders.find((o) => o.id === p.order_style_id);
+      if (!line || !shift || !ord) return;
+      const smv = getSmv(p.order_style_id);
+      const req = requiredMinutes(p.qty, smv);
+      const ladder = standardPlanningLadder(smv, Boolean(p.is_repeat_style));
+      const cap = planCapacityBeforeExFactoryMin({
+        startDate: p.start_date,
+        exFactory: ord.ex_factory,
+        manpower: directManpower(line.std_operators, line.std_helpers),
+        workingHours: shift.net_hours,
+        targetEffPct: standardPeakPlanEffPct(smv),
+        learningCurve: ladder,
+        holidays: holidaySet,
+      });
+      totalReqMin += req;
+      totalCapMin += cap > 0 ? cap : (p.utilization_pct > 0 ? req / (p.utilization_pct / 100) : 0);
+    });
+    const avgUtil = capacityUtilizationPct(totalReqMin, totalCapMin);
 
     return {
       good,
@@ -86,29 +130,85 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
       }),
       overbookedPlans: activePlans.filter((p) => p.utilization_pct > 100),
     };
-  }, [todayProd, todayQc, data.plans, data.orders, lineIds]);
+  }, [todayProd, todayQc, activePlans, data.lines, data.shifts, data.orders, holidaySet]);
 
-  const trendData = [
-    { day: 'Mon', actual: 2890, target: 3100 },
-    { day: 'Tue', actual: 3040, target: 3100 },
-    { day: 'Wed', actual: 2970, target: 3150 },
-    { day: 'Thu', actual: 3160, target: 3200 },
-    { day: 'Sat', actual: 3120, target: 3200 },
-    { day: 'Today', actual: totals.good, target: 3264 },
-  ];
+  // Real last-6-working-days trend computed from active plans ramp-up schedules + logged production
+  const trendData = useMemo(() => {
+    const workingDates: string[] = [];
+    let cursor = TODAY_ISO;
+    let guard = 0;
+    while (workingDates.length < 6 && guard < 30) {
+      if (isWorkingDayIso(cursor, holidaySet)) workingDates.unshift(cursor);
+      cursor = addDaysIso(cursor, -1);
+      guard++;
+    }
+
+    const targetByDate: Record<string, number> = {};
+    activePlans.forEach((p) => {
+      const line = data.lines.find((l) => l.id === p.line_id);
+      const shift = data.shifts.find((sh) => sh.id === p.shift_id);
+      if (!line || !shift) return;
+      const smv = getSmv(p.order_style_id);
+      const ramp = calculateRampUp({
+        orderQty: p.qty,
+        manpower: directManpower(line.std_operators, line.std_helpers),
+        workingHours: shift.net_hours,
+        targetEffPct: standardPeakPlanEffPct(smv),
+        smvMin: smv,
+        learningCurve: standardPlanningLadder(smv, Boolean(p.is_repeat_style)),
+        startDate: p.start_date,
+        holidays: holidaySet,
+      });
+      ramp.schedule.forEach((row) => {
+        targetByDate[row.date] = (targetByDate[row.date] ?? 0) + row.plannedPcs;
+      });
+    });
+
+    const actualByDate: Record<string, number> = {};
+    data.production
+      .filter((pr) => lineIds.has(pr.line_id))
+      .forEach((pr) => {
+        actualByDate[pr.date] = (actualByDate[pr.date] ?? 0) + pr.good_qty;
+      });
+
+    const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    return workingDates.map((iso) => {
+      const label = iso === TODAY_ISO
+        ? 'Today'
+        : dayNames[new Date(`${iso}T12:00:00Z`).getUTCDay()] + ' ' + iso.slice(8);
+      return {
+        day: label,
+        actual: actualByDate[iso] ?? 0,
+        target: targetByDate[iso] ?? 0,
+      };
+    });
+  }, [activePlans, data.lines, data.shifts, data.production, lineIds, holidaySet]);
 
   const capLevel = capacityStatus(totals.avgUtil);
-  const draftCount = data.standards.filter((s) => s.status === 'DRAFT').length;
+  const draftCount = data.standards.filter(
+    (s) => s.status === 'DRAFT' && (floorFilter === 'ALL' || floorOrderIds.has(s.order_style_id)),
+  ).length;
   const riskAlerts = data.riskAnalysis.filter(
     (r) =>
-      r.pattern_status === 'RISK' ||
-      r.sample_status === 'RISK' ||
-      r.fabrics_status === 'RISK' ||
-      r.accessories_status === 'RISK' ||
-      r.machines_folders_status === 'RISK' ||
-      r.special_ops_status === 'RISK' ||
-      r.emb_print_status === 'RISK',
+      lineIds.has(r.line_id) &&
+      (r.pattern_status === 'RISK' ||
+        r.sample_status === 'RISK' ||
+        r.fabrics_status === 'RISK' ||
+        r.accessories_status === 'RISK' ||
+        r.machines_folders_status === 'RISK' ||
+        r.special_ops_status === 'RISK' ||
+        r.emb_print_status === 'RISK'),
   ).length;
+
+  const sortedSnapshot = useMemo(() => {
+    return [...floorOrders]
+      .sort((a, b) => {
+        if (a.status === 'Completed' && b.status !== 'Completed') return 1;
+        if (b.status === 'Completed' && a.status !== 'Completed') return -1;
+        return a.ex_factory.localeCompare(b.ex_factory);
+      })
+      .slice(0, 5);
+  }, [floorOrders]);
 
   return (
     <div className="space-y-6">
@@ -189,7 +289,7 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
         <KpiCard
           label="Capacity Utilization"
           value={fmtPct(totals.avgUtil)}
-          sub={`${data.orders.length} orders · ${data.plans.filter((p) => lineIds.has(p.line_id)).length} loaded`}
+          sub={`${floorOrders.length} orders · ${activePlans.length} loaded`}
           icon={Layers}
           iconClass={capLevel === 'OVERBOOKED' ? 'bg-red-50 text-red-700' : 'bg-blue-50 text-blue-700'}
           badge={
@@ -206,8 +306,8 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
           <div className="mb-4 flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Production Output vs Target (Mon–Sat)</h3>
-              <p className="text-xs text-slate-500">Friday automatically excluded as weekly factory holiday</p>
+              <h3 className="text-sm font-bold text-slate-900">Production Output vs Target (Last 6 Working Days)</h3>
+              <p className="text-xs text-slate-500">Live from active ramp-up plans &amp; floor logs (Fridays/holidays excluded)</p>
             </div>
             <div className="flex items-center gap-3 text-[11px] text-slate-500">
               <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#087F8C]" /> Actual</span>
@@ -332,17 +432,34 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {data.orders.slice(0, 5).map((o) => (
-                  <tr key={o.id} className="hover:bg-slate-50">
-                    <td className="py-2.5 font-bold text-slate-900">{o.style_id}</td>
-                    <td className="py-2.5 text-slate-600">{o.buyer}</td>
-                    <td className="tnum py-2.5 text-right font-semibold">{fmtInt(o.qty)}</td>
-                    <td className="tnum py-2.5 text-right text-slate-600">{o.ex_factory}</td>
-                    <td className="py-2.5 text-right">
-                      <StatusBadge label={o.status} tone={o.status === 'Running' ? 'success' : o.status === 'Planned' ? 'info' : 'neutral'} />
+                {sortedSnapshot.map((o) => {
+                  const statusTone =
+                    o.status === 'Running' || o.status === 'Completed'
+                      ? 'success'
+                      : o.status === 'Planned'
+                        ? 'info'
+                        : o.status === 'In Planning'
+                          ? 'warning'
+                          : 'neutral';
+                  return (
+                    <tr key={o.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 font-bold text-slate-900">{o.style_id}</td>
+                      <td className="py-2.5 text-slate-600">{o.buyer}</td>
+                      <td className="tnum py-2.5 text-right font-semibold">{fmtInt(o.qty)}</td>
+                      <td className="tnum py-2.5 text-right text-slate-600">{o.ex_factory}</td>
+                      <td className="py-2.5 text-right">
+                        <StatusBadge label={o.status} tone={statusTone} />
+                      </td>
+                    </tr>
+                  );
+                })}
+                {sortedSnapshot.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-400">
+                      No orders loaded on this floor yet.
                     </td>
                   </tr>
-                ))}
+                )}
               </tbody>
             </table>
           </div>

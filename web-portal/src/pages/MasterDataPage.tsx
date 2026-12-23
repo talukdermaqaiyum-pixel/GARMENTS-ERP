@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { BookOpen, Plus } from 'lucide-react';
+import { BookOpen, CalendarOff, Plus, Trash2 } from 'lucide-react';
 import type { ErpDataset, SewingLine, Shift, UserRole } from '../types/erp';
-import { directManpower } from '../lib/ieFormulas';
+import { computeShiftNetHours, directManpower } from '../lib/ieFormulas';
 import { StatusBadge } from '../components/StatusBadge';
 
 interface Props {
@@ -9,9 +9,18 @@ interface Props {
   role: UserRole;
   onAddLine: (line: Omit<SewingLine, 'id'>) => void;
   onAddShift: (shift: Omit<Shift, 'id'>) => void;
+  onAddHoliday: (date: string, name: string) => void;
+  onDeleteHoliday: (id: string) => void;
 }
 
-export const MasterDataPage: React.FC<Props> = ({ data, role, onAddLine, onAddShift }) => {
+export const MasterDataPage: React.FC<Props> = ({
+  data,
+  role,
+  onAddLine,
+  onAddShift,
+  onAddHoliday,
+  onDeleteHoliday,
+}) => {
   const isAdmin = role === 'admin';
   const [lineCode, setLineCode] = useState('');
   const [floorId, setFloorId] = useState(data.floors[0]?.id ?? '');
@@ -20,7 +29,14 @@ export const MasterDataPage: React.FC<Props> = ({ data, role, onAddLine, onAddSh
   const [stdHlp, setStdHlp] = useState(6);
 
   const [shiftName, setShiftName] = useState('');
-  const [shiftHours, setShiftHours] = useState(8);
+  const [shiftStart, setShiftStart] = useState('08:00');
+  const [shiftEnd, setShiftEnd] = useState('19:00');
+  const [shiftBreak, setShiftBreak] = useState(60);
+
+  const [holidayDate, setHolidayDate] = useState('');
+  const [holidayName, setHolidayName] = useState('');
+
+  const computedShift = computeShiftNetHours(shiftStart, shiftEnd, shiftBreak);
 
   const handleAddLine = (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,17 +54,25 @@ export const MasterDataPage: React.FC<Props> = ({ data, role, onAddLine, onAddSh
 
   const handleAddShift = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || !shiftName.trim()) return;
+    if (!isAdmin || !shiftName.trim() || computedShift.netHours <= 0) return;
     onAddShift({
       name: shiftName.trim(),
-      start_time: '08:00',
-      end_time: '17:00',
-      break_min: 60,
-      net_hours: shiftHours,
-      crosses_midnight: false,
+      start_time: shiftStart,
+      end_time: shiftEnd,
+      break_min: Math.max(0, shiftBreak),
+      net_hours: computedShift.netHours,
+      crosses_midnight: computedShift.crossesMidnight,
       active: true,
     });
     setShiftName('');
+  };
+
+  const handleAddHolidaySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !holidayDate || !holidayName.trim()) return;
+    onAddHoliday(holidayDate, holidayName.trim());
+    setHolidayDate('');
+    setHolidayName('');
   };
 
   return (
@@ -121,12 +145,20 @@ export const MasterDataPage: React.FC<Props> = ({ data, role, onAddLine, onAddSh
           </div>
 
           {isAdmin && (
-            <form onSubmit={handleAddShift} className="mb-3 flex flex-wrap items-center gap-2 text-xs">
-              <input value={shiftName} onChange={(e) => setShiftName(e.target.value)} placeholder="Shift Name" required className="flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5" />
-              <input type="number" step="0.5" min={1} max={14} value={shiftHours} onChange={(e) => setShiftHours(Number(e.target.value))} className="w-20 rounded-lg border border-slate-200 px-2 py-1.5" />
-              <button type="submit" className="inline-flex items-center gap-1 rounded-lg bg-[#087F8C] px-3 py-1.5 font-bold text-white">
-                <Plus className="h-3.5 w-3.5" /> Add
-              </button>
+            <form onSubmit={handleAddShift} className="mb-3 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <input value={shiftName} onChange={(e) => setShiftName(e.target.value)} placeholder="Shift Name (e.g. Night)" required className="min-w-[140px] flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                <input type="time" value={shiftStart} onChange={(e) => setShiftStart(e.target.value)} className="rounded-lg border border-slate-200 px-2 py-1.5" title="Start time" />
+                <input type="time" value={shiftEnd} onChange={(e) => setShiftEnd(e.target.value)} className="rounded-lg border border-slate-200 px-2 py-1.5" title="End time" />
+                <input type="number" min={0} max={240} value={shiftBreak} onChange={(e) => setShiftBreak(Number(e.target.value))} className="w-16 rounded-lg border border-slate-200 px-2 py-1.5" title="Break minutes" />
+                <button type="submit" disabled={computedShift.netHours <= 0} className="inline-flex items-center gap-1 rounded-lg bg-[#087F8C] px-3 py-1.5 font-bold text-white disabled:opacity-50">
+                  <Plus className="h-3.5 w-3.5" /> Add
+                </button>
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Computed Net Hours: <strong className="tnum text-slate-800">{computedShift.netHours}h</strong>
+                {computedShift.crossesMidnight && <span className="ml-2 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">Overnight (+1d)</span>}
+              </div>
             </form>
           )}
 
@@ -143,7 +175,10 @@ export const MasterDataPage: React.FC<Props> = ({ data, role, onAddLine, onAddSh
               {data.shifts.map((s) => (
                 <tr key={s.id}>
                   <td className="px-3 py-2.5 font-semibold text-slate-900">{s.name}</td>
-                  <td className="tnum px-3 py-2.5 text-slate-600">{s.start_time}–{s.end_time}</td>
+                  <td className="tnum px-3 py-2.5 text-slate-600">
+                    {s.start_time}–{s.end_time}
+                    {s.crosses_midnight && <span className="ml-1 text-[10px] font-bold text-indigo-600">(+1d)</span>}
+                  </td>
                   <td className="tnum px-3 py-2.5">{s.break_min}m</td>
                   <td className="tnum px-3 py-2.5 font-bold">
                     {s.net_hours}h {s.net_hours > 10 && <span className="text-[10px] text-amber-600">(OT Warn)</span>}
@@ -153,6 +188,72 @@ export const MasterDataPage: React.FC<Props> = ({ data, role, onAddLine, onAddSh
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* Factory Holidays */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CalendarOff className="h-4 w-4 text-rose-600" />
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Factory Holidays</h3>
+              <p className="text-xs text-slate-500">
+                Fridays are automatically excluded every week. Add public/festival holidays here to skip them in Ramp-Up &amp; Gantt schedules.
+              </p>
+            </div>
+          </div>
+          <StatusBadge label={`${data.holidays.length} Holidays`} tone="warning" />
+        </div>
+
+        {isAdmin && (
+          <form onSubmit={handleAddHolidaySubmit} className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+            <input type="date" value={holidayDate} onChange={(e) => setHolidayDate(e.target.value)} required className="rounded-lg border border-slate-200 px-2.5 py-1.5" />
+            <input value={holidayName} onChange={(e) => setHolidayName(e.target.value)} placeholder="Holiday name (e.g. Victory Day)" required className="min-w-[200px] flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5" />
+            <button type="submit" className="inline-flex items-center gap-1 rounded-lg bg-[#087F8C] px-3 py-1.5 font-bold text-white">
+              <Plus className="h-3.5 w-3.5" /> Add Holiday
+            </button>
+          </form>
+        )}
+
+        <table className="w-full text-left text-xs">
+          <thead className="border-y border-slate-200 bg-slate-50 text-[10px] font-bold uppercase text-slate-500">
+            <tr>
+              <th className="px-3 py-2">Date</th>
+              <th className="px-3 py-2">Holiday Name</th>
+              {isAdmin && <th className="px-3 py-2 text-right">Action</th>}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {[...data.holidays]
+              .sort((a, b) => a.date.localeCompare(b.date))
+              .map((h) => (
+                <tr key={h.id}>
+                  <td className="tnum px-3 py-2.5 font-mono font-semibold text-slate-800">{h.date}</td>
+                  <td className="px-3 py-2.5 text-slate-700">{h.name}</td>
+                  {isAdmin && (
+                    <td className="px-3 py-2.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => onDeleteHoliday(h.id)}
+                        className="rounded-lg border border-red-200 p-1.5 text-red-600 hover:bg-red-50"
+                        aria-label="Delete holiday"
+                        title="Delete holiday"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            {data.holidays.length === 0 && (
+              <tr>
+                <td colSpan={isAdmin ? 3 : 2} className="px-3 py-6 text-center text-slate-400">
+                  No additional holidays configured (Fridays still excluded automatically).
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
       </div>
 
       {/* Active Production & Planning Department Standards Reference */}

@@ -15,7 +15,12 @@ import { MasterDataPage } from './pages/MasterDataPage';
 import { AuditLogPage } from './pages/AuditLogPage';
 import { buildSeedDataset, TODAY_ISO } from './data/seedData';
 import {
+  calculateRampUp,
+  capacityUtilizationPct,
+  directManpower,
   lineFeedingTimeMinutes,
+  planCapacityBeforeExFactoryMin,
+  requiredMinutes,
   standardPeakPlanEffPct,
   standardPlanningLadder,
 } from './lib/ieFormulas';
@@ -42,6 +47,7 @@ import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
 
 const GATE_CYCLE: GateStatus[] = ['PENDING', 'OK', 'WATCH', 'RISK'];
 const TA_CYCLE: TaMilestone['status'][] = ['PENDING', 'IN_PROGRESS', 'DONE', 'DELAYED'];
+const SAMPLE_CYCLE: SamplePlanItem['status'][] = ['PLANNED', 'SEWING', 'SUBMITTED', 'APPROVED'];
 
 export default function App() {
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -50,6 +56,8 @@ export default function App() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [pendingAssignOrderId, setPendingAssignOrderId] = useState<string | null>(null);
   const [pendingIeOrderId, setPendingIeOrderId] = useState<string | null>(null);
+  const [nptReasonIdByName, setNptReasonIdByName] = useState<Record<string, string>>({});
+  const [defectTypeIdByName, setDefectTypeIdByName] = useState<Record<string, string>>({});
 
   const loadFromSupabase = useCallback(async (activeProfile: Profile) => {
     if (!isSupabaseConfigured || !supabase || !activeProfile.active) return;
@@ -102,6 +110,12 @@ export default function App() {
 
     const nptReasonById = new Map((nptReasonsRes.data ?? []).map((r) => [r.id as string, r.name as string]));
     const defectTypeById = new Map((defectTypesRes.data ?? []).map((d) => [d.id as string, d.name as string]));
+    setNptReasonIdByName(
+      Object.fromEntries((nptReasonsRes.data ?? []).map((r) => [String(r.name).toLowerCase(), r.id as string])),
+    );
+    setDefectTypeIdByName(
+      Object.fromEntries((defectTypesRes.data ?? []).map((d) => [String(d.name).toLowerCase(), d.id as string])),
+    );
 
     const defectsByInspection = new Map<string, Record<string, number>>();
     for (const row of qcDefectsRes.data ?? []) {
@@ -476,6 +490,7 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       orders: prev.orders.map((o) => (o.id === orderId ? { ...updates, id: orderId, status: nextStatus } : o)),
+      plans: recomputeOrderPlansLocal(prev, orderId, undefined, updates.qty, updates.ex_factory),
       auditLogs: appendAudit(
         prev,
         'orders_styles',
@@ -638,6 +653,60 @@ export default function App() {
     }));
   };
 
+  const recomputeOrderPlansLocal = (
+    prev: ErpDataset,
+    orderId: string,
+    overrideSmv?: number,
+    overrideOrderQty?: number,
+    overrideExFactory?: string,
+  ): LineLoadingPlan[] => {
+    const order = prev.orders.find((o) => o.id === orderId);
+    if (!order) return prev.plans;
+    const holidaySet = new Set(prev.holidays.map((h) => h.date));
+    const exFact = overrideExFactory ?? order.ex_factory;
+    return prev.plans.map((pl) => {
+      if (pl.order_style_id !== orderId) return pl;
+      const line = prev.lines.find((l) => l.id === pl.line_id);
+      const shift = prev.shifts.find((s) => s.id === pl.shift_id);
+      const std = prev.standards.find((s) => s.id === pl.standard_id);
+      if (!line || !shift || !std) return pl;
+      const smv = overrideSmv ?? std.smv;
+      const eff = standardPeakPlanEffPct(smv);
+      const ladder = standardPlanningLadder(smv, Boolean(pl.is_repeat_style));
+      const manpower = directManpower(line.std_operators, line.std_helpers);
+      const qty = overrideOrderQty !== undefined && prev.plans.filter((x) => x.order_style_id === orderId).length === 1
+        ? overrideOrderQty
+        : pl.qty;
+      const ramp = calculateRampUp({
+        orderQty: qty,
+        manpower,
+        workingHours: shift.net_hours,
+        targetEffPct: eff,
+        smvMin: smv,
+        learningCurve: ladder,
+        startDate: pl.start_date,
+        holidays: holidaySet,
+      });
+      const availBeforeEx = planCapacityBeforeExFactoryMin({
+        startDate: pl.start_date,
+        exFactory: exFact,
+        manpower,
+        workingHours: shift.net_hours,
+        targetEffPct: eff,
+        learningCurve: ladder,
+        holidays: holidaySet,
+      });
+      const denom = availBeforeEx > 0 ? availBeforeEx : ramp.effectiveNetCapacityMin;
+      return {
+        ...pl,
+        qty,
+        projected_end: ramp.projectedEndDate,
+        utilization_pct: capacityUtilizationPct(requiredMinutes(qty, smv), denom),
+        feeding_time_min: Math.round(lineFeedingTimeMinutes(smv, pl.changeover_type === 'EASY_TO_CRITICAL')),
+      };
+    });
+  };
+
   const handleAddOp = async (standardId: string, op: Omit<ObOperation, 'id' | 'standard_id' | 'seq'>) => {
     const existing = data.operations.filter((o) => o.standard_id === standardId);
     const nextSeq = existing.reduce((m, o) => Math.max(m, o.seq), 0) + 1;
@@ -692,6 +761,7 @@ export default function App() {
             ? { ...s, smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null }
             : s,
         ),
+        plans: linkedOrder ? recomputeOrderPlansLocal(prev, linkedOrder.id, newSum) : prev.plans,
         orders:
           linkedOrder && shouldMoveInPlanning
             ? prev.orders.map((o) => (o.id === linkedOrder.id ? { ...o, status: 'In Planning' } : o))
@@ -702,8 +772,12 @@ export default function App() {
   };
 
   const handleDeleteOp = async (standardId: string, opId: string) => {
+    const targetStd = data.standards.find((s) => s.id === standardId);
     const remainingOps = data.operations.filter((o) => o.id !== opId && o.standard_id === standardId);
-    const newSum = Math.max(0.5, remainingOps.reduce((s, o) => s + o.smv, 0));
+    // Preserve header SMV if the very last OB operation is deleted instead of forcing 0.5
+    const newSum = remainingOps.length > 0
+      ? remainingOps.reduce((s, o) => s + o.smv, 0)
+      : Math.max(0.5, targetStd?.smv ?? 0.5);
 
     if (isSupabaseConfigured && supabase) {
       const { error: delErr } = await supabase.from('ob_operations').delete().eq('id', opId);
@@ -727,7 +801,8 @@ export default function App() {
           ? { ...s, smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null }
           : s,
       ),
-      auditLogs: appendAudit(prev, 'ob_operations', opId, 'DELETE', { id: opId }, null),
+      plans: targetStd ? recomputeOrderPlansLocal(prev, targetStd.order_style_id, newSum) : prev.plans,
+      auditLogs: appendAudit(prev, 'ob_operations', opId, 'DELETE', { id: opId }, { smv_after: newSum }),
     }));
   };
 
@@ -792,21 +867,31 @@ export default function App() {
   };
 
   const handleAddProduction = async (entry: Omit<HourlyProduction, 'id' | 'version'>) => {
+    const existingSlot = data.production.find(
+      (p) =>
+        p.line_id === entry.line_id &&
+        p.order_style_id === entry.order_style_id &&
+        p.date === entry.date &&
+        p.hour_slot === entry.hour_slot,
+    );
     const targetOrder = data.orders.find((o) => o.id === entry.order_style_id);
-    const prevGoodQty = data.production
-      .filter((p) => p.order_style_id === entry.order_style_id)
+    const prevGoodQtyWithoutSlot = data.production
+      .filter((p) => p.order_style_id === entry.order_style_id && p.id !== existingSlot?.id)
       .reduce((sum, p) => sum + p.good_qty, 0);
-    const totalGoodQty = prevGoodQty + entry.good_qty;
+    const totalGoodQty = prevGoodQtyWithoutSlot + entry.good_qty;
     const nextStatus: OrderStyle['status'] | null =
-      targetOrder && entry.good_qty > 0
+      targetOrder && totalGoodQty > 0
         ? totalGoodQty >= targetOrder.qty
           ? 'Completed'
           : 'Running'
         : targetOrder?.status ?? null;
+    const nptReasonId = entry.npt_reason_name
+      ? nptReasonIdByName[entry.npt_reason_name.toLowerCase()] ?? null
+      : null;
 
     if (isSupabaseConfigured && supabase && entry.sync_status !== 'PENDING') {
       const { error } = await supabase.rpc('upsert_offline_production_log', {
-        p_client_sync_id: entry.client_sync_id,
+        p_client_sync_id: existingSlot?.client_sync_id ?? entry.client_sync_id,
         p_line_id: entry.line_id,
         p_order_style_id: entry.order_style_id,
         p_date: entry.date,
@@ -815,9 +900,9 @@ export default function App() {
         p_operators: entry.operators,
         p_helpers: entry.helpers,
         p_npt_min: entry.npt_min,
-        p_npt_reason_id: null,
+        p_npt_reason_id: nptReasonId,
         p_remarks: entry.remarks,
-        p_base_version: 1,
+        p_base_version: existingSlot?.version ?? 1,
       });
       if (error) {
         alert(error.message);
@@ -830,24 +915,73 @@ export default function App() {
       return;
     }
 
-    const id = `prod-${Date.now()}`;
+    const id = existingSlot?.id ?? `prod-${Date.now()}`;
+    const nextEntry: HourlyProduction = {
+      ...entry,
+      id,
+      client_sync_id: existingSlot?.client_sync_id ?? entry.client_sync_id,
+      version: existingSlot ? existingSlot.version + 1 : 1,
+    };
     setData((prev) => ({
       ...prev,
-      production: [...prev.production, { ...entry, id, version: 1 }],
+      production: existingSlot
+        ? prev.production.map((p) => (p.id === existingSlot.id ? nextEntry : p))
+        : [...prev.production, nextEntry],
       orders:
         targetOrder && nextStatus
           ? prev.orders.map((o) => (o.id === targetOrder.id ? { ...o, status: nextStatus } : o))
           : prev.orders,
-      auditLogs: appendAudit(prev, 'hourly_production', id, 'UPSERT_OFFLINE', null, {
-        line_id: entry.line_id,
-        good_qty: entry.good_qty,
-        slot: entry.hour_slot,
-        order_status_after: nextStatus,
-      }),
+      auditLogs: appendAudit(
+        prev,
+        'hourly_production',
+        id,
+        existingSlot ? 'UPDATE_SLOT' : 'UPSERT_OFFLINE',
+        existingSlot ? { good_qty: existingSlot.good_qty, npt_min: existingSlot.npt_min } : null,
+        {
+          line_id: entry.line_id,
+          good_qty: entry.good_qty,
+          slot: entry.hour_slot,
+          order_status_after: nextStatus,
+        },
+      ),
     }));
   };
 
-  const handleSyncPending = () => {
+  const handleSyncPending = async () => {
+    const pendingEntries = data.production.filter((p) => p.sync_status === 'PENDING');
+    if (!pendingEntries.length) return;
+
+    if (isSupabaseConfigured && supabase) {
+      let failed = 0;
+      for (const entry of pendingEntries) {
+        const nptReasonId = entry.npt_reason_name
+          ? nptReasonIdByName[entry.npt_reason_name.toLowerCase()] ?? null
+          : null;
+        const { error } = await supabase.rpc('upsert_offline_production_log', {
+          p_client_sync_id: entry.client_sync_id,
+          p_line_id: entry.line_id,
+          p_order_style_id: entry.order_style_id,
+          p_date: entry.date,
+          p_hour_slot: entry.hour_slot,
+          p_good_qty: entry.good_qty,
+          p_operators: entry.operators,
+          p_helpers: entry.helpers,
+          p_npt_min: entry.npt_min,
+          p_npt_reason_id: nptReasonId,
+          p_remarks: entry.remarks,
+          p_base_version: entry.version,
+        });
+        if (error) {
+          failed++;
+          setSyncError(`Pending sync error (${entry.hour_slot}): ${error.message}`);
+        }
+      }
+      if (failed === 0) {
+        await loadFromSupabase(profile);
+      }
+      return;
+    }
+
     setData((prev) => ({
       ...prev,
       production: prev.production.map((p) => (p.sync_status === 'PENDING' ? { ...p, sync_status: 'SYNCED' } : p)),
@@ -856,21 +990,54 @@ export default function App() {
 
   const handleAddQc = async (entry: Omit<QcInspection, 'id' | 'version'>) => {
     if (isSupabaseConfigured && supabase) {
-      const { error } = await supabase.from('qc_inspections').insert({
-        client_sync_id: entry.client_sync_id,
-        line_id: entry.line_id,
-        order_style_id: entry.order_style_id,
-        date: entry.date,
-        hour_slot: entry.hour_slot,
-        checked: entry.checked,
-        pass_qty: entry.pass_qty,
-        alter_qty: entry.alter_qty,
-        reject_qty: entry.reject_qty,
-        version: 1,
-      });
+      const { data: qcRow, error } = await supabase
+        .from('qc_inspections')
+        .insert({
+          client_sync_id: entry.client_sync_id,
+          line_id: entry.line_id,
+          order_style_id: entry.order_style_id,
+          date: entry.date,
+          hour_slot: entry.hour_slot,
+          checked: entry.checked,
+          pass_qty: entry.pass_qty,
+          alter_qty: entry.alter_qty,
+          reject_qty: entry.reject_qty,
+          version: 1,
+        })
+        .select('id')
+        .single();
       if (error) {
         alert(error.message);
         return;
+      }
+
+      if (qcRow && Object.keys(entry.defects).length > 0) {
+        const defectMap = { ...defectTypeIdByName };
+        const rowsToInsert: Array<{ inspection_id: string; defect_type_id: string; qty: number }> = [];
+        for (const [name, qtyVal] of Object.entries(entry.defects)) {
+          if (qtyVal <= 0) continue;
+          let typeId = defectMap[name.toLowerCase()];
+          if (!typeId) {
+            const { data: createdType } = await supabase
+              .from('defect_types')
+              .insert({ name })
+              .select('id')
+              .single();
+            if (createdType?.id) {
+              typeId = createdType.id as string;
+              defectMap[name.toLowerCase()] = typeId;
+            }
+          }
+          if (typeId) {
+            rowsToInsert.push({ inspection_id: qcRow.id as string, defect_type_id: typeId, qty: qtyVal });
+          }
+        }
+        if (rowsToInsert.length > 0) {
+          const { error: defErr } = await supabase.from('qc_defects').insert(rowsToInsert);
+          if (defErr) {
+            setSyncError(`QC defect rows notice: ${defErr.message}`);
+          }
+        }
       }
       await loadFromSupabase(profile);
       return;
@@ -880,29 +1047,65 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       qc: [...prev.qc, { ...entry, id, version: 1 }],
-      auditLogs: appendAudit(prev, 'qc_inspections', id, 'INSERT', null, { checked: entry.checked, pass: entry.pass_qty }),
+      auditLogs: appendAudit(prev, 'qc_inspections', id, 'INSERT', null, {
+        checked: entry.checked,
+        pass: entry.pass_qty,
+        defects: Object.values(entry.defects).reduce((a, b) => a + b, 0),
+      }),
     }));
   };
 
-  const handleAddTa = (item: Omit<TaMilestone, 'id'>) => {
+  const handleAddTa = async (item: Omit<TaMilestone, 'id'>) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('ta_milestones').insert(item);
+      if (error && !isMissingColumnError(error) && error.code !== '42P01' && error.code !== 'PGRST205') {
+        alert(error.message);
+        return;
+      }
+      if (!error) {
+        await loadFromSupabase(profile);
+        return;
+      }
+    }
     setData((prev) => ({
       ...prev,
       taMilestones: [...prev.taMilestones, { ...item, id: `ta-${Date.now()}` }],
     }));
   };
 
-  const handleToggleTaStatus = (id: string) => {
+  const handleToggleTaStatus = async (id: string) => {
+    const current = data.taMilestones.find((m) => m.id === id);
+    if (!current) return;
+    const next = TA_CYCLE[(TA_CYCLE.indexOf(current.status) + 1) % TA_CYCLE.length];
+
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('ta_milestones').update({ status: next }).eq('id', id);
+      if (!error) {
+        await loadFromSupabase(profile);
+        return;
+      }
+    }
     setData((prev) => ({
       ...prev,
-      taMilestones: prev.taMilestones.map((m) => {
-        if (m.id !== id) return m;
-        const next = TA_CYCLE[(TA_CYCLE.indexOf(m.status) + 1) % TA_CYCLE.length];
-        return { ...m, status: next };
-      }),
+      taMilestones: prev.taMilestones.map((m) => (m.id === id ? { ...m, status: next } : m)),
     }));
   };
 
-  const handleCycleRiskGate = (
+  const handleDeleteTa = async (id: string) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('ta_milestones').delete().eq('id', id);
+      if (!error) {
+        await loadFromSupabase(profile);
+        return;
+      }
+    }
+    setData((prev) => ({
+      ...prev,
+      taMilestones: prev.taMilestones.filter((m) => m.id !== id),
+    }));
+  };
+
+  const handleCycleRiskGate = async (
     id: string,
     field: keyof Pick<
       RiskAnalysisItem,
@@ -915,24 +1118,79 @@ export default function App() {
       | 'emb_print_status'
     >,
   ) => {
+    const current = data.riskAnalysis.find((r) => r.id === id);
+    if (!current) return;
+    const next = GATE_CYCLE[(GATE_CYCLE.indexOf(current[field]) + 1) % GATE_CYCLE.length];
+
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('risk_analysis_items').update({ [field]: next }).eq('id', id);
+      if (!error) {
+        await loadFromSupabase(profile);
+        return;
+      }
+    }
     setData((prev) => ({
       ...prev,
-      riskAnalysis: prev.riskAnalysis.map((r) => {
-        if (r.id !== id) return r;
-        const next = GATE_CYCLE[(GATE_CYCLE.indexOf(r[field]) + 1) % GATE_CYCLE.length];
-        return { ...r, [field]: next };
-      }),
+      riskAnalysis: prev.riskAnalysis.map((r) => (r.id === id ? { ...r, [field]: next } : r)),
     }));
   };
 
-  const handleAddSample = (item: Omit<SamplePlanItem, 'id'>) => {
+  const handleAddSample = async (item: Omit<SamplePlanItem, 'id'>) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('sample_plan_items').insert(item);
+      if (error && error.code !== '42P01' && error.code !== 'PGRST205') {
+        alert(error.message);
+        return;
+      }
+      if (!error) {
+        await loadFromSupabase(profile);
+        return;
+      }
+    }
     setData((prev) => ({
       ...prev,
       samplePlan: [{ ...item, id: `smp-${Date.now()}` }, ...prev.samplePlan],
     }));
   };
 
+  const handleCycleSampleStatus = async (id: string) => {
+    const current = data.samplePlan.find((s) => s.id === id);
+    if (!current) return;
+    const next = SAMPLE_CYCLE[(SAMPLE_CYCLE.indexOf(current.status) + 1) % SAMPLE_CYCLE.length];
+
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('sample_plan_items').update({ status: next }).eq('id', id);
+      if (!error) {
+        await loadFromSupabase(profile);
+        return;
+      }
+    }
+    setData((prev) => ({
+      ...prev,
+      samplePlan: prev.samplePlan.map((s) => (s.id === id ? { ...s, status: next } : s)),
+    }));
+  };
+
+  const handleDeleteSample = async (id: string) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('sample_plan_items').delete().eq('id', id);
+      if (!error) {
+        await loadFromSupabase(profile);
+        return;
+      }
+    }
+    setData((prev) => ({
+      ...prev,
+      samplePlan: prev.samplePlan.filter((s) => s.id !== id),
+    }));
+  };
+
   const handleAddLine = async (line: Omit<SewingLine, 'id'>) => {
+    const duplicate = data.lines.some((l) => l.code.trim().toUpperCase() === line.code.trim().toUpperCase());
+    if (duplicate) {
+      alert(`Line ${line.code.toUpperCase()} already exists.`);
+      return;
+    }
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase.from('sewing_lines').insert(line);
       if (error) {
@@ -958,11 +1216,47 @@ export default function App() {
     setData((prev) => ({ ...prev, shifts: [...prev.shifts, { ...shift, id: `shift-${Date.now()}` }] }));
   };
 
+  const handleAddHoliday = async (date: string, name: string) => {
+    if (data.holidays.some((h) => h.date === date)) {
+      alert(`Holiday on ${date} already exists.`);
+      return;
+    }
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('holidays').insert({ date, name });
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+    setData((prev) => ({
+      ...prev,
+      holidays: [...prev.holidays, { id: `hol-${Date.now()}`, date, name }].sort((a, b) => a.date.localeCompare(b.date)),
+    }));
+  };
+
+  const handleDeleteHoliday = async (id: string) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('holidays').delete().eq('id', id);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+    setData((prev) => ({
+      ...prev,
+      holidays: prev.holidays.filter((h) => h.id !== id),
+    }));
+  };
+
   return (
     <Layout profile={profile} activeRoute={route} onNavigate={setRoute} onSignOut={handleSignOut}>
       {syncError && (
         <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-          Supabase load notice: {syncError}
+          Supabase notice: {syncError}
         </div>
       )}
       {route === 'dashboard' && <DashboardPage data={data} onNavigate={setRoute} />}
@@ -1007,8 +1301,11 @@ export default function App() {
           role={profile.role}
           onAddTa={handleAddTa}
           onToggleTaStatus={handleToggleTaStatus}
+          onDeleteTa={handleDeleteTa}
           onCycleRiskGate={handleCycleRiskGate}
           onAddSample={handleAddSample}
+          onCycleSampleStatus={handleCycleSampleStatus}
+          onDeleteSample={handleDeleteSample}
         />
       )}
       {route === 'floor' && (
@@ -1027,6 +1324,8 @@ export default function App() {
           role={profile.role}
           onAddLine={handleAddLine}
           onAddShift={handleAddShift}
+          onAddHoliday={handleAddHoliday}
+          onDeleteHoliday={handleDeleteHoliday}
         />
       )}
       {route === 'audit' && <AuditLogPage data={data} role={profile.role} />}

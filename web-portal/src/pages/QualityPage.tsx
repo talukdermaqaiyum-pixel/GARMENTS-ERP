@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Save } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Plus, Save, Trash2 } from 'lucide-react';
 import type { ErpDataset, QcInspection, UserRole } from '../types/erp';
 import { alterPct, dhuPct, fmtPct, rejectPct, rftPct } from '../lib/ieFormulas';
 import { DEFECT_CATALOG, TODAY_ISO } from '../data/seedData';
@@ -11,6 +11,12 @@ interface Props {
   onAddQc: (entry: Omit<QcInspection, 'id' | 'version'>) => void;
 }
 
+interface DefectRow {
+  id: string;
+  type: string;
+  count: number;
+}
+
 export const QualityPage: React.FC<Props> = ({ data, role, onAddQc }) => {
   const canWrite = role === 'admin' || role === 'qc';
   const [lineId, setLineId] = useState(data.lines[0]?.id ?? '');
@@ -19,32 +25,58 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc }) => {
   const [checked, setChecked] = useState(200);
   const [alterQty, setAlterQty] = useState(8);
   const [rejectQty, setRejectQty] = useState(2);
-  const [defectType, setDefectType] = useState(DEFECT_CATALOG[0]);
-  const [defectCount, setDefectCount] = useState(12);
+  const [defectRows, setDefectRows] = useState<DefectRow[]>([
+    { id: 'def-1', type: DEFECT_CATALOG[0], count: 12 },
+  ]);
 
-  const passQty = Math.max(0, checked - alterQty - rejectQty);
-  const liveDhu = dhuPct(defectCount, checked);
+  const safeLineId = data.lines.some((l) => l.id === lineId) ? lineId : (data.lines[0]?.id ?? '');
+  const safeOrderId = data.orders.some((o) => o.id === orderId) ? orderId : (data.orders[0]?.id ?? '');
+
+  const totalDefectCount = defectRows.reduce((s, r) => s + Math.max(0, r.count), 0);
+  const splitSum = Math.max(0, alterQty) + Math.max(0, rejectQty);
+  const splitOverflow = checked > 0 && splitSum > checked;
+  const passQty = Math.max(0, checked - splitSum);
+  const liveDhu = dhuPct(totalDefectCount, checked);
   const liveAltRej = alterPct(alterQty, checked) + rejectPct(rejectQty, checked);
   const liveRft = rftPct(passQty, checked);
-  const validSplit = passQty + alterQty + rejectQty === checked && checked > 0;
+  const validSplit = checked > 0 && alterQty >= 0 && rejectQty >= 0 && splitSum <= checked;
+
+  const addDefectRow = () => {
+    const unused = DEFECT_CATALOG.find((d) => !defectRows.some((r) => r.type === d)) ?? DEFECT_CATALOG[0];
+    setDefectRows((prev) => [...prev, { id: `def-${Date.now()}-${prev.length}`, type: unused, count: 1 }]);
+  };
+
+  const updateDefectRow = (id: string, patch: Partial<DefectRow>) => {
+    setDefectRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  };
+
+  const removeDefectRow = (id: string) => {
+    setDefectRows((prev) => (prev.length > 1 ? prev.filter((r) => r.id !== id) : prev));
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite || !validSplit) return;
+    const mergedDefects: Record<string, number> = {};
+    for (const row of defectRows) {
+      if (row.count > 0 && row.type) {
+        mergedDefects[row.type] = (mergedDefects[row.type] ?? 0) + Math.round(row.count);
+      }
+    }
     const syncId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID()
       : `qc-sync-${Date.now()}`;
     onAddQc({
       client_sync_id: syncId,
-      line_id: lineId,
-      order_style_id: orderId,
+      line_id: safeLineId,
+      order_style_id: safeOrderId,
       date: TODAY_ISO,
       hour_slot: hourSlot,
       checked,
       pass_qty: passQty,
       alter_qty: alterQty,
       reject_qty: rejectQty,
-      defects: defectCount > 0 ? { [defectType]: defectCount } : {},
+      defects: mergedDefects,
     });
   };
 
@@ -54,7 +86,7 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc }) => {
         <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">Quality Control</div>
         <h2 className="text-2xl font-bold tracking-tight text-slate-900">QC Inspection Entry</h2>
         <p className="text-xs text-slate-500">
-          Capture end-line inspected garments, defect counts, alter/reject pieces, and Right-First-Time (RFT) metrics.
+          Capture end-line inspected garments, multi-defect counts, alter/reject pieces, and Right-First-Time (RFT) metrics.
         </p>
       </div>
 
@@ -68,13 +100,13 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc }) => {
           <div className="grid grid-cols-2 gap-3 text-xs">
             <label className="block">
               <span className="font-semibold text-slate-700">Sewing Line</span>
-              <select value={lineId} onChange={(e) => setLineId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
+              <select value={safeLineId} onChange={(e) => setLineId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
                 {data.lines.map((l) => <option key={l.id} value={l.id}>Line {l.code}</option>)}
               </select>
             </label>
             <label className="block">
               <span className="font-semibold text-slate-700">Style</span>
-              <select value={orderId} onChange={(e) => setOrderId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
+              <select value={safeOrderId} onChange={(e) => setOrderId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
                 {data.orders.map((o) => <option key={o.id} value={o.id}>{o.style_id} ({o.po_no})</option>)}
               </select>
             </label>
@@ -94,17 +126,72 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc }) => {
               <span className="font-semibold text-slate-700">Reject Pcs</span>
               <input type="number" min={0} value={rejectQty} onChange={(e) => setRejectQty(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
             </label>
-            <label className="block">
-              <span className="font-semibold text-slate-700">Primary Defect Type</span>
-              <select value={defectType} onChange={(e) => setDefectType(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
-                {DEFECT_CATALOG.map((d) => <option key={d} value={d}>{d}</option>)}
-              </select>
-            </label>
-            <label className="block">
-              <span className="font-semibold text-slate-700">Total Defect Points</span>
-              <input type="number" min={0} value={defectCount} onChange={(e) => setDefectCount(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
-            </label>
           </div>
+
+          {/* Multi-defect breakdown rows */}
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-slate-700">
+                Defect Breakdown ({totalDefectCount} total points)
+              </span>
+              {canWrite && (
+                <button
+                  type="button"
+                  onClick={addDefectRow}
+                  className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-white px-2.5 py-1 text-[11px] font-bold text-[#087F8C] hover:bg-teal-50"
+                >
+                  <Plus className="h-3 w-3" /> Add Defect
+                </button>
+              )}
+            </div>
+            <div className="space-y-2">
+              {defectRows.map((row) => (
+                <div key={row.id} className="flex items-center gap-2">
+                  <select
+                    value={row.type}
+                    onChange={(e) => updateDefectRow(row.id, { type: e.target.value })}
+                    className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5"
+                  >
+                    {DEFECT_CATALOG.map((d) => <option key={d} value={d}>{d}</option>)}
+                  </select>
+                  <input
+                    type="number"
+                    min={0}
+                    value={row.count}
+                    onChange={(e) => updateDefectRow(row.id, { count: Number(e.target.value) })}
+                    className="tnum w-20 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-center font-semibold"
+                    title="Defect points"
+                  />
+                  {canWrite && defectRows.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => removeDefectRow(row.id)}
+                      className="rounded-lg border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50"
+                      aria-label="Remove defect row"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {splitOverflow && (
+            <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>
+                Alter ({alterQty}) + Reject ({rejectQty}) = {splitSum} pcs exceeds Total Inspected ({checked} pcs). Reduce Alter/Reject or increase Checked to save.
+              </span>
+            </div>
+          )}
+
+          {checked <= 0 && (
+            <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>Total Inspected quantity must be greater than 0.</span>
+            </div>
+          )}
 
           <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
             <span className="flex items-center gap-1.5 font-semibold">

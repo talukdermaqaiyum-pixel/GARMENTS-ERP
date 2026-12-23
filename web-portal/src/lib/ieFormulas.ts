@@ -373,6 +373,85 @@ export function capacityStatus(utilPct: number): 'OPEN' | 'HIGH' | 'OVERBOOKED' 
   return 'OPEN';
 }
 
+/**
+ * Calculates total available net capacity minutes for a plan from its start date
+ * up to (and including) the order's ex-factory date, honoring Friday/holiday exclusions
+ * and the active learning curve ladder. Used to compute true capacity utilization
+ * so late orders properly report >100% (Overbooked).
+ */
+export function planCapacityBeforeExFactoryMin(params: {
+  startDate: string;
+  exFactory: string;
+  manpower: number;
+  workingHours: number;
+  targetEffPct: number;
+  learningCurve?: number[];
+  holidays: Set<string>;
+}): number {
+  const { startDate, exFactory, manpower, workingHours, targetEffPct, holidays } = params;
+  if (exFactory < startDate || manpower <= 0 || workingHours <= 0 || targetEffPct <= 0) return 0;
+  const curve = params.learningCurve?.length ? params.learningCurve : DEFAULT_LEARNING_CURVE;
+  const baseCap = netDailyCapacity(manpower, workingHours, targetEffPct);
+
+  let cur = startDate;
+  let workDay = 0;
+  let totalCapMin = 0;
+  let guard = 0;
+
+  while (cur <= exFactory && guard < 1500) {
+    if (isWorkingDayIso(cur, holidays)) {
+      workDay++;
+      const curvePct = curve[workDay - 1] ?? curve[curve.length - 1];
+      totalCapMin += (baseCap * curvePct) / 100;
+    }
+    cur = addDaysIso(cur, 1);
+    guard++;
+  }
+  return totalCapMin;
+}
+
+/**
+ * Finds plans on the same sewing line whose date range [start_date, projected_end]
+ * overlaps with [startIso, endIso].
+ */
+export function findOverlappingPlans<
+  T extends { id: string; line_id: string; start_date: string; projected_end: string },
+>(
+  plans: T[],
+  lineId: string,
+  startIso: string,
+  endIso: string,
+  excludePlanId?: string,
+): T[] {
+  return plans.filter(
+    (p) =>
+      p.id !== excludePlanId &&
+      p.line_id === lineId &&
+      p.start_date <= endIso &&
+      p.projected_end >= startIso,
+  );
+}
+
+/**
+ * Calculates shift net hours from HH:MM start/end and break minutes (handles midnight wrap).
+ */
+export function computeShiftNetHours(
+  startTime: string,
+  endTime: string,
+  breakMin: number,
+): { netHours: number; crossesMidnight: boolean } {
+  const parseMin = (hhmm: string) => {
+    const [h, m] = hhmm.split(':').map(Number);
+    return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+  };
+  const s = parseMin(startTime);
+  const e = parseMin(endTime);
+  const crossesMidnight = e <= s;
+  const spanMin = crossesMidnight ? e + 1440 - s : e - s;
+  const netMin = Math.max(0, spanMin - Math.max(0, breakMin));
+  return { netHours: Number((netMin / 60).toFixed(2)), crossesMidnight };
+}
+
 export const fmtInt = (n: number) => Math.round(n).toLocaleString('en-US');
 export const fmtNum = (n: number, d = 2) => n.toFixed(d);
 export const fmtPct = (n: number, d = 1) => `${n.toFixed(d)}%`;

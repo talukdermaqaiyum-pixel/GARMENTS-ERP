@@ -69,8 +69,8 @@ export function buildSeedDataset(): ErpDataset {
 
   const orders = [
     { id: 'ord-1', buyer: 'Northstar Apparel', style_id: 'ST-1045', po_no: 'PO-7788', item_category: 'Woven Shirt', commodity: 'WOVEN' as const, complexity: 'SEMI_CRITICAL' as const, colors: 'Navy / White / Sky', qty: 10000, ex_factory: addDaysIso(TODAY_ISO, 16), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'Running' as const },
-    { id: 'ord-2', buyer: 'Zara Ltd', style_id: 'ST-1046', po_no: 'PO-7789', item_category: 'Cargo Trousers', commodity: 'WOVEN' as const, complexity: 'CRITICAL' as const, colors: 'Olive / Khaki', qty: 12500, ex_factory: addDaysIso(TODAY_ISO, 18), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'Planned' as const },
-    { id: 'ord-3', buyer: 'H&M Studio', style_id: 'ST-1047', po_no: 'PO-7790', item_category: '5-Pkt Basic Pant', commodity: 'WOVEN' as const, complexity: 'BASIC' as const, colors: 'Indigo / Black', qty: 14000, ex_factory: addDaysIso(TODAY_ISO, 15), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'In Planning' as const },
+    { id: 'ord-2', buyer: 'Zara Ltd', style_id: 'ST-1046', po_no: 'PO-7789', item_category: 'Cargo Trousers', commodity: 'WOVEN' as const, complexity: 'CRITICAL' as const, colors: 'Olive / Khaki', qty: 12500, ex_factory: addDaysIso(TODAY_ISO, 18), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'Running' as const },
+    { id: 'ord-3', buyer: 'H&M Studio', style_id: 'ST-1047', po_no: 'PO-7790', item_category: '5-Pkt Basic Pant', commodity: 'WOVEN' as const, complexity: 'BASIC' as const, colors: 'Indigo / Black', qty: 14000, ex_factory: addDaysIso(TODAY_ISO, 15), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'Running' as const },
     { id: 'ord-4', buyer: 'Next Wear', style_id: 'ST-1048', po_no: 'PO-7791', item_category: 'Pique Polo', commodity: 'KNIT' as const, complexity: 'BASIC' as const, colors: 'Maroon / Charcoal', qty: 8500, ex_factory: addDaysIso(TODAY_ISO, 25), gsm: 220, dia: 36, loss_pct: 6, body_area_m2: 0.88, status: 'Planned' as const },
     { id: 'ord-5', buyer: 'Uniqlo Basic', style_id: 'ST-1049', po_no: 'PO-7792', item_category: 'Poplin Shirt', commodity: 'WOVEN' as const, complexity: 'SEMI_CRITICAL' as const, colors: 'White / Ice Blue', qty: 9000, ex_factory: addDaysIso(TODAY_ISO, 30), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'Open' as const },
   ];
@@ -116,7 +116,6 @@ export function buildSeedDataset(): ErpDataset {
     { line: lines[0], ord: 'ord-1', qtys: [78, 82, 80, 74, 84, 79], npts: [0, 0, 35, 120, 0, 40] },
     { line: lines[1], ord: 'ord-2', qtys: [66, 70, 68, 72, 65, 69], npts: [60, 0, 50, 0, 80, 20] },
     { line: lines[2], ord: 'ord-3', qtys: [102, 108, 104, 110, 106, 98], npts: [0, 0, 25, 0, 0, 70] },
-    { line: lines[3], ord: 'ord-4', qtys: [115, 122, 118, 124, 120, 116], npts: [30, 0, 0, 0, 20, 0] },
   ];
 
   const production = seedMatrix.flatMap((m, li) =>

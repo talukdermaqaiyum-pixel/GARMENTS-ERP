@@ -7,11 +7,13 @@ import {
   capacityUtilizationPct,
   daysDiffIso,
   directManpower,
+  findOverlappingPlans,
   fmtInt,
   fmtPct,
   isRepeatStyleWithin6Weeks,
   isWorkingDayIso,
   lineFeedingTimeMinutes,
+  planCapacityBeforeExFactoryMin,
   requiredMinutes,
   resolveNewStyleFirstDay,
   standardPeakPlanEffPct,
@@ -60,6 +62,7 @@ export const LineLoadingPage: React.FC<Props> = ({
   const [startDate, setStartDate] = useState(TODAY_ISO);
   const [qty, setQty] = useState(approvedOrders[0]?.qty ?? 10000);
   const [allowOverAllocation, setAllowOverAllocation] = useState(false);
+  const [allowOverlap, setAllowOverlap] = useState(false);
   const [isRepeatStyle, setIsRepeatStyle] = useState(false);
   const [changeoverType, setChangeoverType] = useState<ChangeoverType>('STANDARD');
   const [prevBalanceQty, setPrevBalanceQty] = useState(0);
@@ -139,12 +142,36 @@ export const LineLoadingPage: React.FC<Props> = ({
     });
   }, [selectedLine, selectedShift, selectedStd, qty, peakEff, activeLadder, firstDayInfo.effectiveStartIso, holidaySet]);
 
+  const capacityBeforeExFactory = useMemo(() => {
+    if (!selectedLine || !selectedShift || !selectedStd || !selectedOrder) return 0;
+    return planCapacityBeforeExFactoryMin({
+      startDate: firstDayInfo.effectiveStartIso,
+      exFactory: selectedOrder.ex_factory,
+      manpower: directManpower(selectedLine.std_operators, selectedLine.std_helpers),
+      workingHours: selectedShift.net_hours,
+      targetEffPct: peakEff,
+      learningCurve: activeLadder,
+      holidays: holidaySet,
+    });
+  }, [selectedLine, selectedShift, selectedStd, selectedOrder, firstDayInfo.effectiveStartIso, peakEff, activeLadder, holidaySet]);
+
+  const previewUtil = useMemo(() => {
+    if (!selectedStd || !previewRamp) return 0;
+    const req = requiredMinutes(qty, selectedStd.smv);
+    const denom = capacityBeforeExFactory > 0 ? capacityBeforeExFactory : previewRamp.effectiveNetCapacityMin;
+    return capacityUtilizationPct(req, denom);
+  }, [selectedStd, qty, capacityBeforeExFactory, previewRamp]);
+
+  const overlappingPlans = useMemo(() => {
+    if (!previewRamp) return [];
+    return findOverlappingPlans(data.plans, lineId, firstDayInfo.effectiveStartIso, previewRamp.projectedEndDate);
+  }, [data.plans, lineId, firstDayInfo.effectiveStartIso, previewRamp]);
+
   const handleAllocate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedLine || !selectedStd || !selectedShift || !previewRamp) return;
     if (willOverAllocate && !allowOverAllocation) return;
-
-    const util = capacityUtilizationPct(requiredMinutes(qty, selectedStd.smv), previewRamp.effectiveNetCapacityMin);
+    if (overlappingPlans.length > 0 && !allowOverlap) return;
 
     onAddPlan({
       id: `plan-${Date.now()}`,
@@ -155,13 +182,14 @@ export const LineLoadingPage: React.FC<Props> = ({
       start_date: firstDayInfo.effectiveStartIso,
       qty,
       projected_end: previewRamp.projectedEndDate,
-      utilization_pct: util,
+      utilization_pct: previewUtil,
       is_repeat_style: effectiveRepeat,
       changeover_type: changeoverType,
       feeding_time_min: feedingMin,
       prev_balance_shifted: firstDayInfo.shiftedToNextDay,
     });
     setAllowOverAllocation(false);
+    setAllowOverlap(false);
     setShowModal(false);
   };
 
@@ -259,13 +287,31 @@ export const LineLoadingPage: React.FC<Props> = ({
           </div>
 
           {data.lines.map((line) => {
-            const linePlans = data.plans.filter((p) => p.line_id === line.id);
+            const linePlans = [...data.plans.filter((p) => p.line_id === line.id)].sort((a, b) =>
+              a.start_date.localeCompare(b.start_date),
+            );
+            // Assign non-overlapping vertical tracks so parallel plans stack cleanly
+            const trackEndDates: string[] = [];
+            const placedPlans = linePlans.map((plan) => {
+              let track = trackEndDates.findIndex((end) => end < plan.start_date);
+              if (track === -1) {
+                track = trackEndDates.length;
+                trackEndDates.push(plan.projected_end);
+              } else {
+                trackEndDates[track] = plan.projected_end;
+              }
+              return { plan, track };
+            });
+            const rowHeightPx = Math.max(64, 16 + trackEndDates.length * 42);
             const todayCol = daysDiffIso(startHorizon, TODAY_ISO);
             return (
               <div
                 key={line.id}
-                className="relative grid h-16 border-b border-slate-100 last:border-b-0"
-                style={{ gridTemplateColumns: `110px repeat(${totalDays}, minmax(30px, 1fr))` }}
+                className="relative grid border-b border-slate-100 last:border-b-0"
+                style={{
+                  gridTemplateColumns: `110px repeat(${totalDays}, minmax(30px, 1fr))`,
+                  height: `${rowHeightPx}px`,
+                }}
               >
                 <div className="flex flex-col justify-center border-r border-slate-200 px-3">
                   <span className="text-xs font-bold text-slate-900">Line {line.code}</span>
@@ -291,7 +337,7 @@ export const LineLoadingPage: React.FC<Props> = ({
                   />
                 )}
 
-                {linePlans.map((plan) => {
+                {placedPlans.map(({ plan, track }) => {
                   const startIdx = Math.max(0, daysDiffIso(startHorizon, plan.start_date));
                   const endIdx = Math.min(totalDays - 1, daysDiffIso(startHorizon, plan.projected_end));
                   const span = Math.max(1, endIdx - startIdx + 1);
@@ -303,10 +349,11 @@ export const LineLoadingPage: React.FC<Props> = ({
                     <div
                       key={plan.id}
                       title={`${order?.style_id} · ${plan.start_date} → ${plan.projected_end} · Feed ${plan.feeding_time_min ?? 0}m · Util ${fmtPct(plan.utilization_pct)}`}
-                      className={`absolute top-3.5 flex h-9 items-center overflow-hidden rounded-lg text-[11px] font-bold text-white shadow ${
+                      className={`absolute flex h-8 items-center overflow-hidden rounded-lg text-[11px] font-bold text-white shadow ${
                         isLate || isOver ? 'ring-2 ring-red-600 ring-offset-1' : ''
                       }`}
                       style={{
+                        top: `${12 + track * 40}px`,
                         left: `calc(110px + (100% - 110px) * ${startIdx / totalDays})`,
                         width: `calc((100% - 110px) * ${span / totalDays})`,
                       }}
@@ -501,12 +548,53 @@ export const LineLoadingPage: React.FC<Props> = ({
               </div>
             )}
 
+            {/* Line Date Overlap Conflict Guard */}
+            {overlappingPlans.length > 0 && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-[11px] text-amber-950">
+                <div className="font-bold">
+                  Line Schedule Conflict on Line {selectedLine?.code}:
+                </div>
+                <div className="mt-1 space-y-0.5">
+                  {overlappingPlans.map((op) => {
+                    const confOrd = data.orders.find((o) => o.id === op.order_style_id);
+                    return (
+                      <div key={op.id}>
+                        • <strong>{confOrd?.style_id ?? 'Style'}</strong> ({op.start_date} → {op.projected_end})
+                      </div>
+                    );
+                  })}
+                </div>
+                <label className="mt-2 flex cursor-pointer items-center gap-2 font-semibold text-amber-900">
+                  <input
+                    type="checkbox"
+                    checked={allowOverlap}
+                    onChange={(e) => setAllowOverlap(e.target.checked)}
+                    className="h-4 w-4 accent-amber-600"
+                  />
+                  Allow parallel overlap on this line
+                </label>
+              </div>
+            )}
+
             {/* Live SOP Engine Summary */}
             <div className="rounded-xl bg-[#162238] p-3.5 text-[11px] text-slate-200">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span>Peak Plan Eff (SMV {activeSmv}m): <strong className="text-cyan-300">{peakEff}%</strong></span>
                 <span>Ladder: <strong className="text-cyan-300">[{activeLadder.join('/')}]%</strong></span>
                 <span>Feeding: <strong className="text-amber-300">{feedingMin} min</strong></span>
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-1.5">
+                <span>
+                  True Utilization vs Ex-F ({selectedOrder?.ex_factory ?? '—'}):{' '}
+                  <strong className={previewUtil > 100 ? 'text-red-300' : 'text-emerald-300'}>
+                    {fmtPct(previewUtil)}
+                  </strong>
+                </span>
+                {capacityBeforeExFactory > 0 && (
+                  <span className="text-[10px] text-slate-300">
+                    Req {fmtInt(requiredMinutes(qty, activeSmv))}m / Cap {fmtInt(capacityBeforeExFactory)}m
+                  </span>
+                )}
               </div>
               <div className="mt-1.5 border-t border-white/10 pt-1.5">
                 {firstDayInfo.shiftedToNextDay ? (
@@ -539,7 +627,7 @@ export const LineLoadingPage: React.FC<Props> = ({
               <button type="button" onClick={() => setShowModal(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
               <button
                 type="submit"
-                disabled={approvedOrders.length === 0 || (willOverAllocate && !allowOverAllocation)}
+                disabled={approvedOrders.length === 0 || (willOverAllocate && !allowOverAllocation) || (overlappingPlans.length > 0 && !allowOverlap)}
                 className="rounded-lg bg-[#087F8C] px-4 py-2 text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Create Plan

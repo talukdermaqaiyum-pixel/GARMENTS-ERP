@@ -65,12 +65,24 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
   const isAssignedToLine = assignedOrderIds.has(orderId);
   const isDraftSmv = selectedStd?.status !== 'APPROVED';
 
+  const existingSlot = useMemo(
+    () =>
+      data.production.find(
+        (p) =>
+          p.line_id === lineId &&
+          p.order_style_id === orderId &&
+          p.date === TODAY_ISO &&
+          p.hour_slot === hourSlot,
+      ),
+    [data.production, lineId, orderId, hourSlot],
+  );
+
   const priorGoodQty = useMemo(
     () =>
       data.production
-        .filter((p) => p.order_style_id === orderId)
+        .filter((p) => p.order_style_id === orderId && p.id !== existingSlot?.id)
         .reduce((sum, p) => sum + p.good_qty, 0),
-    [data.production, orderId],
+    [data.production, orderId, existingSlot],
   );
   const projectedStatus =
     selectedOrder && goodQty > 0
@@ -82,6 +94,7 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
   const smv = selectedStd?.smv ?? 18;
   const m = directManpower(operators, helpers);
   const gross = grossAvailableMinutes(m, 1);
+  const nptExceedsGross = nptMin > gross;
   const net = netAvailableMinutes(gross, nptMin);
   const earned = earnedMinutes(goodQty, smv);
   const gEff = grossEfficiencyPct(earned, gross);
@@ -104,7 +117,7 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWrite) return;
+    if (!canWrite || nptExceedsGross) return;
     const syncId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID()
       : `sync-${Date.now()}`;
@@ -235,6 +248,21 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
             </div>
           )}
 
+          {nptExceedsGross && (
+            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-[11px] font-semibold text-red-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                NPT ({nptMin} man-min) exceeds this hour&apos;s Gross Available Time ({gross} man-min = {m}M × 60). Please reduce NPT or check manpower.
+              </span>
+            </div>
+          )}
+
+          {existingSlot && !nptExceedsGross && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-[11px] text-blue-900">
+              <strong>Slot Already Logged:</strong> Saving will <strong>update</strong> the existing {hourSlot} entry (previous good qty: {existingSlot.good_qty} pcs, NPT: {existingSlot.npt_min}m) instead of creating a duplicate.
+            </div>
+          )}
+
           <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3 text-center text-xs">
             <div>
               <div className="text-[10px] font-bold uppercase text-slate-400">Total M</div>
@@ -258,9 +286,17 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
           )}
 
           {canWrite && (
-            <button type="submit" className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#087F8C] text-xs font-bold text-white hover:bg-[#06636D]">
+            <button
+              type="submit"
+              disabled={nptExceedsGross}
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#087F8C] text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
+            >
               <Save className="h-4 w-4" />
-              {offlineMode ? 'Save to Local Pending Queue' : 'Save & Sync Hourly Entry'}
+              {existingSlot
+                ? `Update Existing ${hourSlot} Entry`
+                : offlineMode
+                  ? 'Save to Local Pending Queue'
+                  : 'Save & Sync Hourly Entry'}
             </button>
           )}
         </form>

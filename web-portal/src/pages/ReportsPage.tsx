@@ -19,15 +19,34 @@ import {
   nptPct,
   rejectPct,
   rftPct,
+  standardPeakPlanEffPct,
+  standardPlanningLadder,
+  workingDaysBetweenIso,
 } from '../lib/ieFormulas';
 import { downloadCsv } from '../lib/exportCsv';
 import { TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
 
 export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
-  const slots = ['08:00-09:00', '09:00-10:00', '10:00-11:00', '11:00-12:00', '13:00-14:00', '14:00-15:00'];
+  // All 10 working hour slots (lunch 12:00-13:00 skipped)
+  const slots = [
+    '08:00-09:00',
+    '09:00-10:00',
+    '10:00-11:00',
+    '11:00-12:00',
+    '13:00-14:00',
+    '14:00-15:00',
+    '15:00-16:00',
+    '16:00-17:00',
+    '17:00-18:00',
+    '18:00-19:00',
+  ];
+  const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
   const getSmv = (orderId: string) => data.standards.find((s) => s.order_style_id === orderId)?.smv ?? 18;
-  const getEff = (orderId: string) => data.standards.find((s) => s.order_style_id === orderId)?.target_eff ?? 70;
+  const getEff = (orderId: string) => {
+    const std = data.standards.find((s) => s.order_style_id === orderId);
+    return std ? std.target_eff : standardPeakPlanEffPct(getSmv(orderId));
+  };
 
   const lineSummary = useMemo(
     () =>
@@ -164,12 +183,28 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
                 {slots.map((slot) => {
                   const e = data.production.find((p) => p.line_id === line.id && p.hour_slot === slot && p.date === TODAY_ISO);
                   if (!e) return <td key={slot} className="px-2 py-2 text-slate-300">—</td>;
-                  const tgt = Math.max(1, hourlyTarget(directManpower(e.operators, e.helpers), 10, getEff(e.order_style_id), 100, getSmv(e.order_style_id)));
+                  const smv = getSmv(e.order_style_id);
+                  const plan = data.plans.find((pl) => pl.line_id === line.id && pl.order_style_id === e.order_style_id);
+                  const shiftHours = plan
+                    ? (data.shifts.find((sh) => sh.id === plan.shift_id)?.net_hours ?? 10)
+                    : 10;
+                  let curvePct = 100;
+                  if (plan && plan.start_date <= TODAY_ISO) {
+                    const wd = workingDaysBetweenIso(plan.start_date, TODAY_ISO, holidaySet);
+                    const ladder = standardPlanningLadder(smv, Boolean(plan.is_repeat_style));
+                    if (wd >= 1 && ladder.length > 0) {
+                      curvePct = ladder[Math.min(wd - 1, ladder.length - 1)];
+                    }
+                  }
+                  const tgt = Math.max(
+                    1,
+                    hourlyTarget(directManpower(e.operators, e.helpers), shiftHours, getEff(e.order_style_id), curvePct, smv),
+                  );
                   const pct = (e.good_qty / tgt) * 100;
                   const tone = achievementTone(pct);
                   const cls = tone === 'green' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : tone === 'amber' ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-red-50 text-red-700 border-red-200';
                   return (
-                    <td key={slot} className="px-1.5 py-2">
+                    <td key={slot} className="px-1.5 py-2" title={`Target: ${tgt} pcs (${curvePct}% curve, ${shiftHours}h shift)`}>
                       <div className={`tnum rounded-lg border px-2 py-1.5 ${cls}`}>
                         <div className="font-bold">{e.good_qty}</div>
                         <div className="text-[10px]">{fmtPct(pct, 0)}</div>

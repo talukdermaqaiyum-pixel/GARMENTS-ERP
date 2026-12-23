@@ -23,6 +23,7 @@ import { TODAY_ISO } from '../data/seedData';
 
 export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
   // Monthly Capacity Budget (inspired by factory capacity budget & plan.xls)
+  const [horizonMonths, setHorizonMonths] = useState(1);
   const [workingDays, setWorkingDays] = useState(26);
   const [hoursPerDay, setHoursPerDay] = useState(10);
   const [absenteeismPct, setAbsenteeismPct] = useState(5);
@@ -40,36 +41,46 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
 
   const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
 
+  const producedByOrder = useMemo(() => {
+    const map = new Map<string, number>();
+    data.production.forEach((p) => {
+      map.set(p.order_style_id, (map.get(p.order_style_id) ?? 0) + p.good_qty);
+    });
+    return map;
+  }, [data.production]);
+
   const totalCadreMo = useMemo(
     () => data.lines.filter((l) => l.active).reduce((s, l) => s + directManpower(l.std_operators, l.std_helpers), 0),
     [data.lines],
   );
-  const totalMoHours = totalCadreMo * workingDays * hoursPerDay;
+  const totalMoHours = totalCadreMo * workingDays * hoursPerDay * horizonMonths;
   const budgetNetCapHours = monthlyBudgetCapacityHours(totalMoHours, absenteeismPct, budgetEffPct);
 
   // Product complexity buckets matching factory capacity budget sheet (Basic 12m, Semi-Critical 17m, Critical 25m)
+  // Excludes Completed orders and counts remaining qty (order qty - already produced good qty).
   const complexityBreakdown = useMemo(() => {
     const tiers = [
       { key: 'BASIC' as const, label: 'Basic (5-Pkt / Polo)', refSmv: 12, share: 0.30 },
       { key: 'SEMI_CRITICAL' as const, label: 'Semi-Critical (Shirt / Chino)', refSmv: 17, share: 0.38 },
       { key: 'CRITICAL' as const, label: 'Critical (Cargo / Multi-Op)', refSmv: 25, share: 0.32 },
     ];
+    const activeOrders = data.orders.filter((o) => o.status !== 'Completed');
     return tiers.map((t) => {
       const capHrs = budgetNetCapHours * t.share;
-      const filledHrs = data.orders
-        .filter((o) => o.complexity === t.key)
-        .reduce((s, o) => {
-          const smv = data.standards.find((st) => st.order_style_id === o.id)?.smv ?? t.refSmv;
-          return s + requiredMinutes(o.qty, smv) / 60;
-        }, 0);
+      const tierOrders = activeOrders.filter((o) => o.complexity === t.key);
+      const filledHrs = tierOrders.reduce((s, o) => {
+        const remaining = Math.max(0, o.qty - (producedByOrder.get(o.id) ?? 0));
+        const smv = data.standards.find((st) => st.order_style_id === o.id)?.smv ?? t.refSmv;
+        return s + requiredMinutes(remaining, smv) / 60;
+      }, 0);
       const openHrs = Math.max(0, capHrs - filledHrs);
       const overHrs = Math.max(0, filledHrs - capHrs);
       const capPcs = Math.floor((capHrs * 60) / t.refSmv);
-      const filledPcs = data.orders.filter((o) => o.complexity === t.key).reduce((s, o) => s + o.qty, 0);
+      const filledPcs = tierOrders.reduce((s, o) => s + Math.max(0, o.qty - (producedByOrder.get(o.id) ?? 0)), 0);
       const util = capacityUtilizationPct(filledHrs, capHrs);
       return { ...t, capHrs, filledHrs, openHrs, overHrs, capPcs, filledPcs, util };
     });
-  }, [budgetNetCapHours, data.orders, data.standards]);
+  }, [budgetNetCapHours, data.orders, data.standards, producedByOrder]);
 
   const totalFilledHrs = complexityBreakdown.reduce((s, b) => s + b.filledHrs, 0);
   const overallUtil = capacityUtilizationPct(totalFilledHrs, budgetNetCapHours);
@@ -114,12 +125,12 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Gross MO Hours / Month</span>
+            <span>Gross MO Hours ({horizonMonths}M)</span>
             <Clock className="h-4 w-4 text-teal-600" />
           </div>
           <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">{fmtInt(totalMoHours)} hrs</div>
           <div className="mt-1 text-[11px] text-slate-500">
-            {totalCadreMo} Cadre M × {workingDays}d × {hoursPerDay}h
+            {totalCadreMo} Cadre M × {workingDays}d × {hoursPerDay}h × {horizonMonths}m
           </div>
         </div>
 
@@ -164,14 +175,26 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">Monthly Capacity Budget by Product Complexity</h3>
+            <h3 className="text-sm font-bold text-slate-900">Capacity Budget by Product Complexity</h3>
             <p className="text-xs text-slate-500">
-              Formula: Net Capacity Hours = MO Hours × (1 − Ab%) × Eff% (mirrors factory capacity budget sheet)
+              Remaining demand only (excludes Completed orders &amp; produced qty) · MO Hours × (1 − Ab%) × Eff%
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <label className="flex items-center gap-1.5">
-              <span className="font-semibold text-slate-600">Days</span>
+              <span className="font-semibold text-slate-600">Horizon</span>
+              <select
+                value={horizonMonths}
+                onChange={(e) => setHorizonMonths(Number(e.target.value))}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-semibold"
+              >
+                <option value={1}>1 Month</option>
+                <option value={2}>2 Months</option>
+                <option value={3}>3 Months</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <span className="font-semibold text-slate-600">Days/Mo</span>
               <input type="number" min={1} max={31} value={workingDays} onChange={(e) => setWorkingDays(Number(e.target.value))} className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-center font-semibold" />
             </label>
             <label className="flex items-center gap-1.5">
