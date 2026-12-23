@@ -1,5 +1,5 @@
 import { addDaysIso, calculateRampUp } from '../lib/ieFormulas';
-import type { ErpDataset, Profile } from '../types/erp';
+import type { ErpDataset, Profile, QcInspection } from '../types/erp';
 
 export const TODAY_ISO = new Date().toISOString().slice(0, 10);
 
@@ -101,7 +101,7 @@ export function buildSeedDataset(): ErpDataset {
     })),
   );
 
-  const qc = [
+  const qc: QcInspection[] = [
     { id: 'qc-1', client_sync_id: 'qc-sync-1', line_id: 'line-a', order_style_id: 'ord-1', date: TODAY_ISO, hour_slot: '09:00-10:00', checked: 400, pass_qty: 372, alter_qty: 20, reject_qty: 8, defects: { 'Broken Stitch': 14, 'Skip Stitch': 9, 'Open Seam': 7, 'Oil Stain': 4, Puckering: 2 }, version: 1 },
     { id: 'qc-2', client_sync_id: 'qc-sync-2', line_id: 'line-b', order_style_id: 'ord-2', date: TODAY_ISO, hour_slot: '10:00-11:00', checked: 250, pass_qty: 236, alter_qty: 11, reject_qty: 3, defects: { 'Open Seam': 7, 'Broken Stitch': 6, 'Uneven Hem': 3, Puckering: 2 }, version: 1 },
     { id: 'qc-3', client_sync_id: 'qc-sync-3', line_id: 'line-c', order_style_id: 'ord-3', date: TODAY_ISO, hour_slot: '11:00-12:00', checked: 320, pass_qty: 306, alter_qty: 10, reject_qty: 4, defects: { 'Skip Stitch': 6, 'Broken Stitch': 5, 'Oil Stain': 4 }, version: 1 },

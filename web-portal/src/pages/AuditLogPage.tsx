@@ -8,18 +8,6 @@ export const AuditLogPage: React.FC<{ data: ErpDataset; role: UserRole }> = ({ d
   const [query, setQuery] = useState('');
   const [tableFilter, setTableFilter] = useState('ALL');
 
-  if (role !== 'admin') {
-    return (
-      <div className="mx-auto max-w-md rounded-2xl border border-red-200 bg-red-50 p-8 text-center">
-        <Lock className="mx-auto mb-3 h-8 w-8 text-red-600" />
-        <h2 className="text-base font-bold text-red-900">Access Denied (RLS Policy)</h2>
-        <p className="mt-1 text-xs text-red-800">
-          The append-only audit log is restricted exclusively to the <strong>admin</strong> role.
-        </p>
-      </div>
-    );
-  }
-
   const tables = useMemo(
     () => Array.from(new Set(data.auditLogs.map((a) => a.table_name))),
     [data.auditLogs],
@@ -40,6 +28,18 @@ export const AuditLogPage: React.FC<{ data: ErpDataset; role: UserRole }> = ({ d
       }),
     [data.auditLogs, query, tableFilter],
   );
+
+  if (role !== 'admin') {
+    return (
+      <div className="mx-auto max-w-md rounded-2xl border border-red-200 bg-red-50 p-8 text-center">
+        <Lock className="mx-auto mb-3 h-8 w-8 text-red-600" />
+        <h2 className="text-base font-bold text-red-900">Access Denied (RLS Policy)</h2>
+        <p className="mt-1 text-xs text-red-800">
+          The append-only audit log is restricted exclusively to the <strong>admin</strong> role.
+        </p>
+      </div>
+    );
+  }
 
   const handleExport = () => {
     downloadCsv('garments_mes_audit_log.csv', [

@@ -143,7 +143,7 @@ export const IeStandardsPage: React.FC<Props> = ({ data, role, onAddOp, onDelete
                   <BarChart data={pitchChart}>
                     <XAxis dataKey="name" tick={{ fontSize: 11 }} />
                     <YAxis tick={{ fontSize: 11 }} />
-                    <Tooltip formatter={(val: number) => [`${val} min`, 'Cycle Time']} />
+                    <Tooltip formatter={(val) => [`${val} min`, 'Cycle Time']} />
                     <ReferenceLine y={pitch} stroke="#10B981" strokeDasharray="5 4" strokeWidth={2} />
                     <Bar dataKey="ct" radius={[6, 6, 0, 0]}>
                       {pitchChart.map((entry, idx) => (
