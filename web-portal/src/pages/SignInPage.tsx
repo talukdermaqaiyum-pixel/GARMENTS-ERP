@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, Mail } from 'lucide-react';
+import { Lock, Mail, User } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import { SEEDED_PROFILES } from '../data/seedData';
 import type { Profile } from '../types/erp';
@@ -9,22 +9,57 @@ interface Props {
 }
 
 /**
- * Sign-in page matching UI/UX Spec v1.0 & Audit Fix #7:
+ * Sign-in & registration page matching UI/UX Spec v1.0 & Audit Fix #7:
  * Strictly NO role selector dropdown — roles come from Supabase profiles / RLS!
  */
 export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
-  const [email, setEmail] = useState('admin@factory.com');
-  const [password, setPassword] = useState('demo');
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState(isSupabaseConfigured ? '' : 'admin@factory.com');
+  const [password, setPassword] = useState(isSupabaseConfigured ? '' : 'demo');
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setInfo(null);
     setLoading(true);
     try {
       if (isSupabaseConfigured && supabase) {
-        const { data, error: authErr } = await supabase.auth.signInWithPassword({ email, password });
+        if (mode === 'signup') {
+          const { data, error: signUpErr } = await supabase.auth.signUp({
+            email: email.trim(),
+            password,
+            options: {
+              data: { full_name: fullName.trim() || email.split('@')[0] },
+            },
+          });
+          if (signUpErr) {
+            setError(signUpErr.message);
+            return;
+          }
+          if (data.session && data.user) {
+            const { data: prof } = await supabase
+              .from('profiles')
+              .select('user_id, email, full_name, role, active')
+              .eq('user_id', data.user.id)
+              .single();
+            if (prof) {
+              onSignedIn(prof as Profile);
+              return;
+            }
+          }
+          setInfo('Account created! Ask Admin (or run SQL) to set active=true & your role in profiles, then sign in.');
+          setMode('signin');
+          return;
+        }
+
+        const { data, error: authErr } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
         if (authErr || !data.user) {
           setError(authErr?.message ?? 'Invalid credentials');
           return;
@@ -35,7 +70,7 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
           .eq('user_id', data.user.id)
           .single();
         if (profErr || !prof) {
-          setError('Profile not found. Contact Admin.');
+          setError('Profile not found. Ensure 001_init_garments_mes.sql ran in Supabase.');
           return;
         }
         onSignedIn(prof as Profile);
@@ -45,7 +80,7 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
           onSignedIn({
             user_id: `pending-${Date.now()}`,
             email: email.trim().toLowerCase(),
-            full_name: email.split('@')[0] ?? 'New User',
+            full_name: fullName.trim() || (email.split('@')[0] ?? 'New User'),
             role: 'viewer',
             active: false,
           });
@@ -64,7 +99,11 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
 
   const handleGoogle = async () => {
     if (isSupabaseConfigured && supabase) {
-      await supabase.auth.signInWithOAuth({ provider: 'google' });
+      const { error: oauthErr } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: window.location.origin },
+      });
+      if (oauthErr) setError(oauthErr.message);
     } else {
       onSignedIn(SEEDED_PROFILES[0]);
     }
@@ -86,17 +125,57 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 rounded-2xl bg-white p-7 shadow-2xl">
-          <div>
-            <h1 className="text-lg font-bold text-slate-900">Sign in to workspace</h1>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Role &amp; permissions are strictly resolved from PostgreSQL RLS (no client selector).
-            </p>
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h1 className="text-lg font-bold text-slate-900">
+                {mode === 'signin' ? 'Sign in to workspace' : 'Create factory account'}
+              </h1>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Role &amp; permissions are strictly resolved from PostgreSQL RLS (no client selector).
+              </p>
+            </div>
+            {isSupabaseConfigured && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode(mode === 'signin' ? 'signup' : 'signin');
+                  setError(null);
+                  setInfo(null);
+                }}
+                className="shrink-0 text-xs font-bold text-[#087F8C] hover:underline"
+              >
+                {mode === 'signin' ? 'Sign up' : 'Sign in'}
+              </button>
+            )}
           </div>
 
           {error && (
             <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700">
               {error}
             </div>
+          )}
+
+          {info && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs font-medium text-emerald-800">
+              {info}
+            </div>
+          )}
+
+          {mode === 'signup' && (
+            <label className="block text-xs">
+              <span className="font-semibold text-slate-700">Full name</span>
+              <div className="relative mt-1">
+                <User className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Rahim Uddin"
+                  className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm outline-none focus:border-[#087F8C]"
+                />
+              </div>
+            </label>
           )}
 
           <label className="block text-xs">
@@ -120,6 +199,7 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
               <input
                 type="password"
                 required
+                minLength={mode === 'signup' ? 6 : 3}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm outline-none focus:border-[#087F8C]"
@@ -132,7 +212,7 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
             disabled={loading}
             className="min-h-[44px] w-full rounded-lg bg-[#087F8C] text-sm font-bold text-white transition hover:bg-[#06636D] disabled:opacity-60"
           >
-            {loading ? 'Signing in...' : 'Sign in'}
+            {loading ? 'Please wait...' : mode === 'signin' ? 'Sign in' : 'Create account'}
           </button>
 
           <button
@@ -151,7 +231,10 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
                   <button
                     type="button"
                     key={p.user_id}
-                    onClick={() => { setEmail(p.email); setPassword('demo'); }}
+                    onClick={() => {
+                      setEmail(p.email);
+                      setPassword('demo');
+                    }}
                     className="flex items-center justify-between rounded px-2 py-1 text-left hover:bg-slate-200/70"
                   >
                     <span>{p.email}</span>
