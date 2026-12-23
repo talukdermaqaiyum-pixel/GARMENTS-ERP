@@ -1,0 +1,6 @@
+{
+  "name": "Garments MES",
+  "description": "Garments Planning & IE Mini-ERP with SMV/OB engineering, capacity & Gantt line loading, offline-first floor & QC entry, sync queue, reports, and audit logging.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

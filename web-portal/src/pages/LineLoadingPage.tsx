@@ -1,0 +1,311 @@
+import React, { useMemo, useState } from 'react';
+import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
+import type { ErpDataset, LineLoadingPlan, UserRole } from '../types/erp';
+import {
+  addDaysIso,
+  calculateRampUp,
+  daysDiffIso,
+  directManpower,
+  fmtPct,
+  isWorkingDayIso,
+  requiredMinutes,
+  capacityUtilizationPct,
+} from '../lib/ieFormulas';
+import { StatusBadge } from '../components/StatusBadge';
+import { TODAY_ISO } from '../data/seedData';
+
+interface Props {
+  data: ErpDataset;
+  role: UserRole;
+  onAddPlan: (plan: LineLoadingPlan) => void;
+  onDeletePlan: (id: string) => void;
+}
+
+export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDeletePlan }) => {
+  const canWrite = role === 'admin' || role === 'planner';
+  const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
+  const startHorizon = addDaysIso(TODAY_ISO, -4);
+  const totalDays = 30;
+  const dayDates = useMemo(
+    () => Array.from({ length: totalDays }, (_, i) => addDaysIso(startHorizon, i)),
+    [startHorizon],
+  );
+
+  const approvedOrders = useMemo(
+    () => data.orders.filter((o) => data.standards.some((s) => s.order_style_id === o.id && s.status === 'APPROVED')),
+    [data.orders, data.standards],
+  );
+
+  const [showModal, setShowModal] = useState(false);
+  const [lineId, setLineId] = useState(data.lines[0]?.id ?? '');
+  const [orderId, setOrderId] = useState(approvedOrders[0]?.id ?? '');
+  const [shiftId, setShiftId] = useState(data.shifts[1]?.id ?? data.shifts[0]?.id ?? '');
+  const [startDate, setStartDate] = useState(TODAY_ISO);
+  const [qty, setQty] = useState(approvedOrders[0]?.qty ?? 10000);
+
+  const selectedShift = data.shifts.find((s) => s.id === shiftId);
+  const blockedDraftCount = data.orders.length - approvedOrders.length;
+
+  const handleAllocate = (e: React.FormEvent) => {
+    e.preventDefault();
+    const line = data.lines.find((l) => l.id === lineId);
+    const std = data.standards.find((s) => s.order_style_id === orderId && s.status === 'APPROVED');
+    const shift = data.shifts.find((s) => s.id === shiftId);
+    if (!line || !std || !shift) return;
+
+    const ramp = calculateRampUp({
+      orderQty: qty,
+      manpower: directManpower(line.std_operators, line.std_helpers),
+      workingHours: shift.net_hours,
+      targetEffPct: std.target_eff,
+      smvMin: std.smv,
+      learningCurve: std.learning_curve,
+      startDate,
+      holidays: holidaySet,
+    });
+    const util = capacityUtilizationPct(requiredMinutes(qty, std.smv), ramp.effectiveNetCapacityMin);
+
+    onAddPlan({
+      id: `plan-${Date.now()}`,
+      line_id: line.id,
+      order_style_id: orderId,
+      standard_id: std.id,
+      shift_id: shift.id,
+      start_date: startDate,
+      qty,
+      projected_end: ramp.projectedEndDate,
+      utilization_pct: util,
+    });
+    setShowModal(false);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">Visual Schedule</div>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Line Loading Gantt Chart</h2>
+          <p className="text-xs text-slate-500">
+            8h base + 2h OT shift model · Friday &amp; holiday skip · Hatched amber COT blocks · Approved-SMV gate enforced.
+          </p>
+        </div>
+
+        {canWrite && (
+          <button
+            onClick={() => setShowModal(true)}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white shadow-sm hover:bg-[#06636D]"
+          >
+            <Plus className="h-4 w-4" /> Allocate Approved Style
+          </button>
+        )}
+      </div>
+
+      {blockedDraftCount > 0 && (
+        <div className="flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>
+            <strong>Approved-SMV Gate Active:</strong> {blockedDraftCount} style(s) remain in DRAFT status and cannot be allocated until approved in IE Standards.
+          </span>
+        </div>
+      )}
+
+      {/* Legend */}
+      <div className="flex flex-wrap items-center gap-4 text-[11px] font-medium text-slate-600">
+        <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-[#087F8C]" /> Planned / High Load</span>
+        <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-emerald-500" /> Open Capacity (&lt;85%)</span>
+        <span className="flex items-center gap-1.5"><span className="cot-hatch inline-block h-2.5 w-4 rounded border border-amber-500" /> COT Block</span>
+        <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-red-600" /> Overbooked (&gt;100%) / Late</span>
+        <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-slate-200" /> Friday / Holiday Off</span>
+      </div>
+
+      {/* Gantt Grid */}
+      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className="min-w-[1060px]">
+          <div className="grid border-b border-slate-200 bg-slate-50" style={{ gridTemplateColumns: `110px repeat(${totalDays}, minmax(30px, 1fr))` }}>
+            <div className="px-3 py-2 text-[10px] font-bold uppercase text-slate-500">Line / M</div>
+            {dayDates.map((d) => {
+              const off = !isWorkingDayIso(d, holidaySet);
+              const isToday = d === TODAY_ISO;
+              const weekday = ['S', 'M', 'T', 'W', 'T', 'F', 'S'][new Date(`${d}T12:00:00Z`).getUTCDay()];
+              return (
+                <div
+                  key={d}
+                  className={`border-l border-slate-100 py-1.5 text-center text-[10px] ${
+                    isToday ? 'bg-red-50 font-extrabold text-red-600' : off ? 'bg-slate-200/70 text-slate-400' : 'text-slate-600'
+                  }`}
+                >
+                  <div>{weekday}</div>
+                  <div className="tnum">{d.slice(8)}</div>
+                </div>
+              );
+            })}
+          </div>
+
+          {data.lines.map((line) => {
+            const linePlans = data.plans.filter((p) => p.line_id === line.id);
+            const todayCol = daysDiffIso(startHorizon, TODAY_ISO);
+            return (
+              <div
+                key={line.id}
+                className="relative grid h-16 border-b border-slate-100 last:border-b-0"
+                style={{ gridTemplateColumns: `110px repeat(${totalDays}, minmax(30px, 1fr))` }}
+              >
+                <div className="flex flex-col justify-center border-r border-slate-200 px-3">
+                  <span className="text-xs font-bold text-slate-900">Line {line.code}</span>
+                  <span className="tnum text-[10px] text-slate-500">
+                    {line.std_operators}+{line.std_helpers} = {directManpower(line.std_operators, line.std_helpers)}M
+                  </span>
+                </div>
+
+                {dayDates.map((d) => {
+                  const off = !isWorkingDayIso(d, holidaySet);
+                  return (
+                    <div
+                      key={d}
+                      className={`border-l border-slate-100 ${off ? 'bg-slate-100/90' : ''}`}
+                    />
+                  );
+                })}
+
+                {/* Today red marker line */}
+                {todayCol >= 0 && todayCol < totalDays && (
+                  <div
+                    className="pointer-events-none absolute inset-y-0 w-0.5 bg-red-500/80"
+                    style={{ left: `calc(110px + (100% - 110px) * ${(todayCol + 0.5) / totalDays})` }}
+                  />
+                )}
+
+                {/* Allocation Bars */}
+                {linePlans.map((plan) => {
+                  const startIdx = Math.max(0, daysDiffIso(startHorizon, plan.start_date));
+                  const endIdx = Math.min(totalDays - 1, daysDiffIso(startHorizon, plan.projected_end));
+                  const span = Math.max(1, endIdx - startIdx + 1);
+                  const order = data.orders.find((o) => o.id === plan.order_style_id);
+                  const isLate = Boolean(order && plan.projected_end > order.ex_factory);
+                  const isOver = plan.utilization_pct > 100;
+                  const barBg = isLate || isOver ? 'bg-red-600' : plan.utilization_pct < 85 ? 'bg-emerald-500' : 'bg-[#087F8C]';
+                  return (
+                    <div
+                      key={plan.id}
+                      title={`${order?.style_id} · ${plan.start_date} → ${plan.projected_end} · Util ${fmtPct(plan.utilization_pct)}`}
+                      className={`absolute top-3.5 flex h-9 items-center overflow-hidden rounded-lg text-[11px] font-bold text-white shadow ${
+                        isLate || isOver ? 'ring-2 ring-red-600 ring-offset-1' : ''
+                      }`}
+                      style={{
+                        left: `calc(110px + (100% - 110px) * ${startIdx / totalDays})`,
+                        width: `calc((100% - 110px) * ${span / totalDays})`,
+                      }}
+                    >
+                      <div className="cot-hatch h-full w-3.5 shrink-0 border-r border-amber-500" />
+                      <div className={`flex h-full flex-1 items-center truncate px-2 ${barBg}`}>
+                        {order?.style_id} · {fmtPct(plan.utilization_pct, 0)}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Plan Table */}
+      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            <tr>
+              <th className="px-4 py-3">Line</th>
+              <th className="px-4 py-3">Style / PO</th>
+              <th className="px-4 py-3">Shift</th>
+              <th className="px-4 py-3">Start</th>
+              <th className="px-4 py-3">Projected End</th>
+              <th className="px-4 py-3">Ex-Factory</th>
+              <th className="px-4 py-3">Utilization</th>
+              <th className="px-4 py-3">Status</th>
+              {canWrite && <th className="px-4 py-3 text-right">Action</th>}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {data.plans.map((p) => {
+              const line = data.lines.find((l) => l.id === p.line_id);
+              const ord = data.orders.find((o) => o.id === p.order_style_id);
+              const shift = data.shifts.find((s) => s.id === p.shift_id);
+              const isLate = Boolean(ord && p.projected_end > ord.ex_factory);
+              const isOver = p.utilization_pct > 100;
+              return (
+                <tr key={p.id} className="hover:bg-slate-50">
+                  <td className="px-4 py-3 font-bold text-slate-900">Line {line?.code}</td>
+                  <td className="px-4 py-3">{ord?.style_id} <span className="font-mono text-[11px] text-teal-700">{ord?.po_no}</span></td>
+                  <td className="px-4 py-3">{shift?.name}</td>
+                  <td className="tnum px-4 py-3">{p.start_date}</td>
+                  <td className="tnum px-4 py-3 font-semibold">{p.projected_end}</td>
+                  <td className={`tnum px-4 py-3 ${isLate ? 'font-bold text-red-600' : ''}`}>{ord?.ex_factory}</td>
+                  <td className="tnum px-4 py-3 font-bold">{fmtPct(p.utilization_pct)}</td>
+                  <td className="px-4 py-3">
+                    <StatusBadge
+                      label={isOver ? 'Overbooked' : isLate ? 'Late vs Ex-F' : 'On Track'}
+                      tone={isOver || isLate ? 'danger' : 'success'}
+                    />
+                  </td>
+                  {canWrite && (
+                    <td className="px-4 py-3 text-right">
+                      <button onClick={() => onDeletePlan(p.id)} className="rounded p-1.5 text-red-600 hover:bg-red-50" aria-label="Remove plan">
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Allocate Modal */}
+      {showModal && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/50 p-4">
+          <form onSubmit={handleAllocate} className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl">
+            <h3 className="text-base font-bold text-slate-900">Allocate Approved Style</h3>
+            {selectedShift && selectedShift.net_hours > 10 && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                <strong>Compliance Warning:</strong> {selectedShift.net_hours}h/day exceeds Bangladesh Labour Act standard 10h/day (8h base + 2h OT).
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <label className="block">
+                <span className="font-semibold text-slate-700">Sewing Line</span>
+                <select value={lineId} onChange={(e) => setLineId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
+                  {data.lines.map((l) => <option key={l.id} value={l.id}>Line {l.code} ({directManpower(l.std_operators, l.std_helpers)}M)</option>)}
+                </select>
+              </label>
+              <label className="block">
+                <span className="font-semibold text-slate-700">Approved Style</span>
+                <select value={orderId} onChange={(e) => { setOrderId(e.target.value); setQty(approvedOrders.find((o) => o.id === e.target.value)?.qty ?? qty); }} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
+                  {approvedOrders.map((o) => <option key={o.id} value={o.id}>{o.style_id} ({o.po_no})</option>)}
+                </select>
+              </label>
+              <label className="col-span-2 block">
+                <span className="font-semibold text-slate-700">Shift</span>
+                <select value={shiftId} onChange={(e) => setShiftId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
+                  {data.shifts.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.net_hours}h net, {s.break_min}m break)</option>)}
+                </select>
+              </label>
+              <label className="block">
+                <span className="font-semibold text-slate-700">Start Date</span>
+                <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" required />
+              </label>
+              <label className="block">
+                <span className="font-semibold text-slate-700">Qty (pcs)</span>
+                <input type="number" min={1} value={qty} onChange={(e) => setQty(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" required />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowModal(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
+              <button type="submit" className="rounded-lg bg-[#087F8C] px-4 py-2 text-xs font-bold text-white hover:bg-[#06636D]">Create Plan</button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

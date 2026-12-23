@@ -1,0 +1,272 @@
+package com.example.domain
+
+import kotlin.math.ceil
+import kotlin.math.floor
+
+/**
+ * Pure, single-source-of-truth Industrial Engineering & Planning Formula Engine.
+ * Strictly implements TRD v1.1 Section 3 & passes all Section 4 test vectors.
+ * Returns 0.0 whenever a denominator is 0; uses 1e-9 tolerance before floor()
+ * so floating-point precision never drops exact integers (e.g., 490.0 -> 489).
+ */
+object IeFormulaEngine {
+    private const val EPSILON = 1e-9
+
+    val DEFAULT_LEARNING_CURVE: List<Int> = listOf(40, 60, 80, 100)
+
+    /** Basic Time = Observed * Rating / 100 */
+    fun basicTime(observed: Double, ratingPct: Double): Double =
+        if (observed < 0 || ratingPct < 0) 0.0 else observed * (ratingPct / 100.0)
+
+    /** SMV = Basic Time * (1 + Allowance% / 100) */
+    fun smvFromBasic(basicTime: Double, allowancePct: Double): Double =
+        if (basicTime < 0) 0.0 else basicTime * (1.0 + allowancePct / 100.0)
+
+    /** SMV directly from observed time, rating%, allowance% */
+    fun smv(observed: Double, ratingPct: Double, allowancePct: Double): Double =
+        smvFromBasic(basicTime(observed, ratingPct), allowancePct)
+
+    /** Direct Manpower M = operators + helpers included in SMV */
+    fun directManpower(operators: Int, helpers: Int): Int =
+        (operators.coerceAtLeast(0)) + (helpers.coerceAtLeast(0))
+
+    /** Gross Available Minutes = M * hours * 60 (hours exclude breaks) */
+    fun grossAvailableMinutes(manpower: Int, workingHours: Double): Double =
+        if (manpower <= 0 || workingHours <= 0.0) 0.0 else manpower * workingHours * 60.0
+
+    /** Net Available Minutes = Gross - NPT man-minutes */
+    fun netAvailableMinutes(grossMinutes: Double, nptManMinutes: Double): Double =
+        (grossMinutes - nptManMinutes.coerceAtLeast(0.0)).coerceAtLeast(0.0)
+
+    /** Net Daily Capacity = M * hours * 60 * (eff% / 100) */
+    fun netDailyCapacity(manpower: Int, workingHours: Double, targetEffPct: Double): Double =
+        if (manpower <= 0 || workingHours <= 0.0 || targetEffPct <= 0.0) 0.0
+        else grossAvailableMinutes(manpower, workingHours) * (targetEffPct / 100.0)
+
+    /** Daily Planned Target (pcs) = floor(M * hours * 60 * eff% * curve% / SMV + 1e-9) */
+    fun dailyTarget(
+        manpower: Int,
+        workingHours: Double,
+        targetEffPct: Double,
+        learningCurvePct: Double,
+        smvMin: Double,
+    ): Int {
+        if (smvMin <= 0.0 || manpower <= 0 || workingHours <= 0.0 || targetEffPct <= 0.0 || learningCurvePct <= 0.0) {
+            return 0
+        }
+        val raw = netDailyCapacity(manpower, workingHours, targetEffPct) * (learningCurvePct / 100.0) / smvMin
+        return floor(raw + EPSILON).toInt().coerceAtLeast(0)
+    }
+
+    /** Hourly target = dailyTarget / workingHours */
+    fun hourlyTarget(
+        manpower: Int,
+        workingHours: Double,
+        targetEffPct: Double,
+        learningCurvePct: Double,
+        smvMin: Double,
+    ): Int {
+        if (workingHours <= 0.0) return 0
+        val daily = dailyTarget(manpower, workingHours, targetEffPct, learningCurvePct, smvMin)
+        return floor(daily / workingHours + EPSILON).toInt().coerceAtLeast(0)
+    }
+
+    /** Takt Time = available minutes / daily target */
+    fun taktTime(availableMinutes: Double, dailyTargetPcs: Double): Double =
+        if (dailyTargetPcs <= 0.0) 0.0 else availableMinutes / dailyTargetPcs
+
+    /** Pitch Time = Total SMV / M */
+    fun pitchTime(totalSmvMin: Double, manpower: Int): Double =
+        if (manpower <= 0) 0.0 else totalSmvMin / manpower.toDouble()
+
+    /** Operation Cycle Time = operation SMV / assigned workers */
+    fun operationCycleTime(operationSmvMin: Double, assignedWorkers: Double): Double =
+        if (assignedWorkers <= 0.0) 0.0 else operationSmvMin / assignedWorkers
+
+    /** Bottleneck Cycle Time (BCT) = max(operation SMV / assigned workers) */
+    fun bottleneckCycleTime(operations: List<Pair<Double, Int>>): Double {
+        if (operations.isEmpty()) return 0.0
+        return operations.maxOfOrNull { (opSmv, workers) ->
+            if (workers <= 0) 0.0 else opSmv / workers.toDouble()
+        } ?: 0.0
+    }
+
+    /** Line Balancing Efficiency (%) = total SMV / (M * BCT) * 100 */
+    fun lineBalancingEfficiency(totalSmvMin: Double, manpower: Int, bctMin: Double): Double {
+        val denom = manpower * bctMin
+        if (denom <= 0.0) return 0.0
+        return (totalSmvMin / denom) * 100.0
+    }
+
+    /** Balance Loss (%) = 100 - LBE% */
+    fun balanceLossPct(lbePct: Double): Double =
+        (100.0 - lbePct).coerceAtLeast(0.0)
+
+    /** Earned Minutes = good qty * SMV */
+    fun earnedMinutes(goodQty: Int, smvMin: Double): Double =
+        if (goodQty <= 0 || smvMin <= 0.0) 0.0 else goodQty * smvMin
+
+    /** Gross Efficiency (%) = earned / gross * 100 */
+    fun grossEfficiencyPct(earnedMin: Double, grossMin: Double): Double =
+        if (grossMin <= 0.0) 0.0 else (earnedMin / grossMin) * 100.0
+
+    /** Net Efficiency (%) = earned / net * 100 */
+    fun netEfficiencyPct(earnedMin: Double, netMin: Double): Double =
+        if (netMin <= 0.0) 0.0 else (earnedMin / netMin) * 100.0
+
+    /** NPT (%) = NPT man-minutes / gross * 100 */
+    fun nptPct(nptManMinutes: Double, grossMin: Double): Double =
+        if (grossMin <= 0.0) 0.0 else (nptManMinutes.coerceAtLeast(0.0) / grossMin) * 100.0
+
+    /** Labour Productivity = good qty / (M * workingHours) */
+    fun labourProductivity(goodQty: Int, manpower: Int, workingHours: Double): Double {
+        val denom = manpower * workingHours
+        if (denom <= 0.0) return 0.0
+        return goodQty / denom
+    }
+
+    /** Required Earned Minutes = order qty * SMV */
+    fun requiredMinutes(orderQty: Int, smvMin: Double): Double =
+        if (orderQty <= 0 || smvMin <= 0.0) 0.0 else orderQty * smvMin
+
+    /** Utilization (%) = booked required min / available net capacity min * 100 */
+    fun capacityUtilizationPct(bookedRequiredMin: Double, availableNetCapacityMin: Double): Double =
+        if (availableNetCapacityMin <= 0.0) 0.0 else (bookedRequiredMin / availableNetCapacityMin) * 100.0
+
+    /** Catch-up Target = ceil(remaining qty / remaining working days) */
+    fun catchUpTarget(remainingQty: Int, remainingWorkingDays: Int): Int {
+        if (remainingQty <= 0 || remainingWorkingDays <= 0) return 0
+        return ceil(remainingQty.toDouble() / remainingWorkingDays.toDouble() - EPSILON).toInt()
+    }
+
+    /** DHU (%) = total defects / checked * 100 */
+    fun dhuPct(totalDefects: Int, checkedPcs: Int): Double =
+        if (checkedPcs <= 0) 0.0 else (totalDefects.toDouble() / checkedPcs.toDouble()) * 100.0
+
+    /** Alter (%) = alter pcs / checked * 100 */
+    fun alterPct(alterPcs: Int, checkedPcs: Int): Double =
+        if (checkedPcs <= 0) 0.0 else (alterPcs.toDouble() / checkedPcs.toDouble()) * 100.0
+
+    /** Reject (%) = reject pcs / checked * 100 */
+    fun rejectPct(rejectPcs: Int, checkedPcs: Int): Double =
+        if (checkedPcs <= 0) 0.0 else (rejectPcs.toDouble() / checkedPcs.toDouble()) * 100.0
+
+    /** RFT (%) = pass without rework / checked * 100 */
+    fun rftPct(passPcs: Int, checkedPcs: Int): Double =
+        if (checkedPcs <= 0) 0.0 else (passPcs.toDouble() / checkedPcs.toDouble()) * 100.0
+
+    /**
+     * Knit Fabric Weight (kg) = body area per pc (m2) * GSM/1000 * qty * (1 + loss%/100).
+     * Note: Dia is used for fabric width/marker planning, NOT in the weight formula (TRD Sec 3).
+     */
+    fun knitFabricKg(bodyAreaM2: Double, gsm: Double, qty: Int, lossPct: Double): Double {
+        if (bodyAreaM2 <= 0.0 || gsm <= 0.0 || qty <= 0) return 0.0
+        return bodyAreaM2 * (gsm / 1000.0) * qty * (1.0 + lossPct.coerceAtLeast(0.0) / 100.0)
+    }
+
+    data class RampUpDay(
+        val dayNumber: Int,
+        val dateIso: String,
+        val curvePct: Int,
+        val plannedPcs: Int,
+        val cumulativePcs: Int,
+        val netCapacityMin: Double,
+    )
+
+    data class RampUpResult(
+        val workingDaysRequired: Int,
+        val projectedEndDateIso: String,
+        val effectiveNetCapacityMin: Double,
+        val schedule: List<RampUpDay>,
+    )
+
+    /** Parses CSV learning curve like "40,60,80,100". Defaults to [40, 60, 80, 100]. */
+    fun parseLearningCurve(csv: String): List<Int> {
+        val parsed = csv.split(",")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in 1..150 }
+        return if (parsed.isNotEmpty()) parsed else DEFAULT_LEARNING_CURVE
+    }
+
+    /**
+     * Projects daily production with learning-curve ramp-up, skipping Fridays & holidays.
+     * Supports full TRD vector: order 10,000, M=35, 10h, 70% eff, SMV 18, [40,60,80,100]
+     * -> 326, 490, 653, then 816/day -> 14 working days.
+     */
+    fun calculateRampUp(
+        orderQty: Int,
+        manpower: Int,
+        workingHours: Double,
+        targetEffPct: Double,
+        smvMin: Double,
+        learningCurve: List<Int> = DEFAULT_LEARNING_CURVE,
+        startDateIso: String = ErpDate.today(),
+        holidays: Set<String> = emptySet(),
+    ): RampUpResult {
+        if (orderQty <= 0 || manpower <= 0 || workingHours <= 0.0 || targetEffPct <= 0.0 || smvMin <= 0.0) {
+            return RampUpResult(0, startDateIso, 0.0, emptyList())
+        }
+        val curve = if (learningCurve.isNotEmpty()) learningCurve else DEFAULT_LEARNING_CURVE
+        val baseCap = netDailyCapacity(manpower, workingHours, targetEffPct)
+
+        val days = mutableListOf<RampUpDay>()
+        var cumulative = 0
+        var workDay = 0
+        var totalCapMin = 0.0
+        var currentDate = startDateIso
+        var guard = 0
+
+        while (cumulative < orderQty && guard < 1500) {
+            if (ErpDate.isWorkingDay(currentDate, holidays)) {
+                workDay++
+                val curvePct = curve.getOrElse(workDay - 1) { curve.last() }
+                val target = dailyTarget(manpower, workingHours, targetEffPct, curvePct.toDouble(), smvMin)
+                if (target <= 0) break
+                val dayOutput = target.coerceAtMost(orderQty - cumulative)
+                cumulative += dayOutput
+                val effCap = baseCap * (curvePct / 100.0)
+                totalCapMin += effCap
+                days.add(
+                    RampUpDay(
+                        dayNumber = workDay,
+                        dateIso = currentDate,
+                        curvePct = curvePct,
+                        plannedPcs = target,
+                        cumulativePcs = cumulative,
+                        netCapacityMin = effCap,
+                    )
+                )
+            }
+            if (cumulative < orderQty) {
+                currentDate = ErpDate.addDays(currentDate, 1)
+            }
+            guard++
+        }
+
+        val endDate = days.lastOrNull()?.dateIso ?: startDateIso
+        return RampUpResult(
+            workingDaysRequired = workDay,
+            projectedEndDateIso = endDate,
+            effectiveNetCapacityMin = totalCapMin,
+            schedule = days,
+        )
+    }
+
+    /** Achievement traffic-light level per UI/UX Spec: >=95% green, 85..<95% amber, <85% red */
+    enum class AchievementLevel { GREEN, AMBER, RED }
+
+    fun achievementLevel(pct: Double): AchievementLevel = when {
+        pct >= 95.0 -> AchievementLevel.GREEN
+        pct >= 85.0 -> AchievementLevel.AMBER
+        else -> AchievementLevel.RED
+    }
+
+    /** Capacity utilization level per PRD PL1: >100% OVERBOOKED, 85..100% NORMAL, <85% OPEN */
+    enum class CapacityStatus { OPEN, HIGH_LOADING, OVERBOOKED }
+
+    fun capacityStatus(utilizationPct: Double): CapacityStatus = when {
+        utilizationPct > 100.0 -> CapacityStatus.OVERBOOKED
+        utilizationPct >= 85.0 -> CapacityStatus.HIGH_LOADING
+        else -> CapacityStatus.OPEN
+    }
+}

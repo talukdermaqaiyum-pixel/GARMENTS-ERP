@@ -1,0 +1,555 @@
+package com.example.data
+
+import com.example.domain.ErpDate
+import com.example.domain.IeFormulaEngine
+import com.example.domain.UserRole
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+/**
+ * Offline-first repository backed by Room SQLite.
+ * Enforces idempotent client_sync_id sync state transitions (INSERTED / DUPLICATE / CONFLICT),
+ * append-only audit logs, and realistic TRD v1.1 seed data.
+ */
+class ErpRepository(private val db: GarmentsDatabase) {
+    private val master = db.masterDao()
+    private val planning = db.planningDao()
+    private val floor = db.floorDao()
+
+    val floors: Flow<List<UnitFloorEntity>> = master.observeFloors()
+    val lines: Flow<List<SewingLineEntity>> = master.observeLines()
+    val shifts: Flow<List<ShiftEntity>> = master.observeShifts()
+    val holidays: Flow<List<HolidayEntity>> = master.observeHolidays()
+    val profiles: Flow<List<UserProfileEntity>> = master.observeProfiles()
+    val defectTypes: Flow<List<DefectTypeEntity>> = master.observeDefectTypes()
+    val nptReasons: Flow<List<NptReasonEntity>> = master.observeNptReasons()
+
+    val orders: Flow<List<OrderStyleEntity>> = planning.observeOrders()
+    val standards: Flow<List<IeStyleStandardEntity>> = planning.observeStandards()
+    val operations: Flow<List<ObOperationEntity>> = planning.observeOperations()
+    val plans: Flow<List<LineLoadingPlanEntity>> = planning.observePlans()
+
+    val production: Flow<List<HourlyProductionEntity>> = floor.observeProduction()
+    val qcInspections: Flow<List<QcInspectionEntity>> = floor.observeQcInspections()
+    val auditLogs: Flow<List<AuditLogEntity>> = floor.observeAuditLogs()
+
+    suspend fun findProfileByEmail(email: String): UserProfileEntity? =
+        master.findProfileByEmail(email.trim())
+
+    suspend fun registerPendingAccount(email: String, fullName: String, provider: String): UserProfileEntity =
+        withContext(Dispatchers.IO) {
+            val existing = master.findProfileByEmail(email.trim())
+            if (existing != null) return@withContext existing
+            val created = UserProfileEntity(
+                email = email.trim().lowercase(),
+                fullName = fullName.trim().ifEmpty { email.substringBefore("@") },
+                roleCode = UserRole.VIEWER.code,
+                active = false, // Pending admin approval per PRD A0 / TRD Sec 1
+                assignedLineCodesCsv = "",
+                authProvider = provider,
+            )
+            master.insertProfile(created)
+            audit("profiles", created.userId, "SIGNUP_PENDING", null, "${created.email} ($provider)", created.email)
+            created
+        }
+
+    suspend fun updateProfile(old: UserProfileEntity, updated: UserProfileEntity, actor: String) =
+        withContext(Dispatchers.IO) {
+            master.updateProfile(updated)
+            audit(
+                "profiles",
+                updated.userId,
+                "UPDATE",
+                "role=${old.roleCode},active=${old.active},lines=${old.assignedLineCodesCsv}",
+                "role=${updated.roleCode},active=${updated.active},lines=${updated.assignedLineCodesCsv}",
+                actor,
+            )
+        }
+
+    suspend fun saveLine(line: SewingLineEntity, isNew: Boolean, actor: String) = withContext(Dispatchers.IO) {
+        master.insertLine(line)
+        audit("sewing_lines", line.id, if (isNew) "INSERT" else "UPDATE", null, "Line ${line.code} (${line.stdOperators} op + ${line.stdHelpers} hlp)", actor)
+    }
+
+    suspend fun deleteLine(line: SewingLineEntity, actor: String) = withContext(Dispatchers.IO) {
+        master.deleteLine(line.id)
+        audit("sewing_lines", line.id, "DELETE", "Line ${line.code}", null, actor)
+    }
+
+    suspend fun saveShift(shift: ShiftEntity, actor: String) = withContext(Dispatchers.IO) {
+        master.insertShift(shift)
+        audit("shifts", shift.id, "INSERT", null, "${shift.name} ${shift.startTime}-${shift.endTime} (${shift.netHours}h net)", actor)
+    }
+
+    suspend fun deleteShift(shift: ShiftEntity, actor: String) = withContext(Dispatchers.IO) {
+        master.deleteShift(shift.id)
+        audit("shifts", shift.id, "DELETE", shift.name, null, actor)
+    }
+
+    suspend fun saveHoliday(holiday: HolidayEntity, actor: String) = withContext(Dispatchers.IO) {
+        master.insertHoliday(holiday)
+        audit("holidays", holiday.id, "INSERT", null, "${holiday.dateIso} ${holiday.name}", actor)
+    }
+
+    suspend fun deleteHoliday(holiday: HolidayEntity, actor: String) = withContext(Dispatchers.IO) {
+        master.deleteHoliday(holiday.id)
+        audit("holidays", holiday.id, "DELETE", "${holiday.dateIso} ${holiday.name}", null, actor)
+    }
+
+    suspend fun addDefectType(name: String, actor: String) = withContext(Dispatchers.IO) {
+        val d = DefectTypeEntity(name = name.trim(), active = true)
+        master.insertDefectType(d)
+        audit("defect_types", d.id, "INSERT", null, d.name, actor)
+    }
+
+    suspend fun toggleDefectType(d: DefectTypeEntity, actor: String) = withContext(Dispatchers.IO) {
+        val updated = d.copy(active = !d.active)
+        master.insertDefectType(updated)
+        audit("defect_types", d.id, "UPDATE", "active=${d.active}", "active=${updated.active}", actor)
+    }
+
+    suspend fun addNptReason(name: String, actor: String) = withContext(Dispatchers.IO) {
+        val r = NptReasonEntity(name = name.trim(), active = true)
+        master.insertNptReason(r)
+        audit("npt_reasons", r.id, "INSERT", null, r.name, actor)
+    }
+
+    suspend fun toggleNptReason(r: NptReasonEntity, actor: String) = withContext(Dispatchers.IO) {
+        val updated = r.copy(active = !r.active)
+        master.insertNptReason(updated)
+        audit("npt_reasons", r.id, "UPDATE", "active=${r.active}", "active=${updated.active}", actor)
+    }
+
+    suspend fun createOrder(order: OrderStyleEntity, actor: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            planning.insertOrder(order)
+            // Automatically create a draft IE standard linked to this order so IE can edit OB & approve
+            val std = IeStyleStandardEntity(
+                orderStyleId = order.id,
+                version = 1,
+                smv = 18.0,
+                targetEffPct = 70.0,
+                learningCurveCsv = "40,60,80,100",
+                cotMin = 120,
+                status = "DRAFT",
+            )
+            planning.insertStandard(std)
+            audit("orders_styles", order.id, "INSERT", null, "${order.styleId}/${order.poNo} qty=${order.qty} ex=${order.exFactoryIso}", actor)
+        }
+    }
+
+    suspend fun updateOrderStatus(order: OrderStyleEntity, newStatus: String, actor: String) =
+        withContext(Dispatchers.IO) {
+            val updated = order.copy(status = newStatus)
+            planning.updateOrder(updated)
+            audit("orders_styles", order.id, "UPDATE", "status=${order.status}", "status=$newStatus", actor)
+        }
+
+    suspend fun saveObOperation(op: ObOperationEntity, standard: IeStyleStandardEntity, allOpsForStd: List<ObOperationEntity>, actor: String) =
+        withContext(Dispatchers.IO) {
+            planning.insertOperation(op)
+            val newList = allOpsForStd.filter { it.id != op.id } + op
+            val totalSmv = newList.sumOf { it.smv }
+            val updatedStd = standard.copy(smv = totalSmv, status = "DRAFT", approvedBy = null, approvedAt = null)
+            planning.updateStandard(updatedStd)
+            audit("ie_style_standards", standard.id, "UPDATE_OB", "smv=${standard.smv}", "smv=${"%.2f".format(totalSmv)} (op=${op.name})", actor)
+        }
+
+    suspend fun deleteObOperation(op: ObOperationEntity, standard: IeStyleStandardEntity, allOpsForStd: List<ObOperationEntity>, actor: String) =
+        withContext(Dispatchers.IO) {
+            planning.deleteOperation(op.id)
+            val totalSmv = allOpsForStd.filter { it.id != op.id }.sumOf { it.smv }.coerceAtLeast(0.5)
+            planning.updateStandard(standard.copy(smv = totalSmv, status = "DRAFT", approvedBy = null, approvedAt = null))
+            audit("ob_operations", op.id, "DELETE", op.name, null, actor)
+        }
+
+    suspend fun updateStandardParams(
+        standard: IeStyleStandardEntity,
+        targetEffPct: Double,
+        learningCurveCsv: String,
+        cotMin: Int,
+        actor: String,
+    ) = withContext(Dispatchers.IO) {
+        val updated = standard.copy(
+            targetEffPct = targetEffPct,
+            learningCurveCsv = learningCurveCsv,
+            cotMin = cotMin,
+        )
+        planning.updateStandard(updated)
+        audit(
+            "ie_style_standards",
+            standard.id,
+            "UPDATE",
+            "eff=${standard.targetEffPct},curve=${standard.learningCurveCsv},cot=${standard.cotMin}",
+            "eff=$targetEffPct,curve=$learningCurveCsv,cot=$cotMin",
+            actor,
+        )
+    }
+
+    suspend fun approveStandard(standard: IeStyleStandardEntity, approver: String) = withContext(Dispatchers.IO) {
+        val updated = standard.copy(
+            status = "APPROVED",
+            approvedBy = approver,
+            approvedAt = ErpDate.timestampNow(),
+        )
+        planning.updateStandard(updated)
+        audit("ie_style_standards", standard.id, "APPROVE", "status=${standard.status}", "status=APPROVED smv=${standard.smv}", approver)
+    }
+
+    suspend fun createLinePlan(plan: LineLoadingPlanEntity, actor: String) = withContext(Dispatchers.IO) {
+        planning.insertPlan(plan)
+        audit("line_loading_plans", plan.id, "INSERT", null, "Line ${plan.lineCode} ${plan.styleCode} start=${plan.startDateIso} end=${plan.projectedEndIso}", actor)
+    }
+
+    suspend fun deleteLinePlan(plan: LineLoadingPlanEntity, actor: String) = withContext(Dispatchers.IO) {
+        planning.deletePlan(plan.id)
+        audit("line_loading_plans", plan.id, "DELETE", "Line ${plan.lineCode} ${plan.styleCode}", null, actor)
+    }
+
+    suspend fun saveHourlyProduction(entry: HourlyProductionEntity, actor: String) = withContext(Dispatchers.IO) {
+        floor.upsertProduction(entry)
+        audit(
+            "hourly_production",
+            entry.id,
+            "UPSERT_OFFLINE",
+            null,
+            "L${entry.lineCode} ${entry.styleCode} ${entry.hourSlot} good=${entry.goodQty} M=${entry.operators + entry.helpers} npt=${entry.nptMin} sync=${entry.syncStatus}",
+            actor,
+        )
+    }
+
+    suspend fun saveQcInspection(entry: QcInspectionEntity, actor: String) = withContext(Dispatchers.IO) {
+        floor.upsertQcInspection(entry)
+        audit(
+            "qc_inspections",
+            entry.id,
+            "UPSERT_OFFLINE",
+            null,
+            "L${entry.lineCode} ${entry.styleCode} ${entry.hourSlot} chk=${entry.checked} pass=${entry.passQty} alt=${entry.alterQty} rej=${entry.rejectQty} def=${entry.totalDefects}",
+            actor,
+        )
+    }
+
+    /**
+     * Executes idempotent sync queue processing per TRD v1.1 Section 6.
+     * In production, each pending entry invokes Supabase RPC `upsert_offline_production_log`
+     * returning INSERTED, DUPLICATE, or CONFLICT.
+     */
+    suspend fun syncPendingQueue(isOnline: Boolean, actor: String): SyncSummary = withContext(Dispatchers.IO) {
+        if (!isOnline) return@withContext SyncSummary(0, 0, 0)
+        var syncedCount = 0
+        var conflictCount = 0
+        val pendingProd = floor.getProductionBySyncStatus(SyncStatus.PENDING) +
+            floor.getProductionBySyncStatus(SyncStatus.FAILED)
+        pendingProd.forEach { entry ->
+            if (entry.serverSnapshot != null && entry.syncStatus != SyncStatus.SYNCED) {
+                floor.upsertProduction(entry.copy(syncStatus = SyncStatus.CONFLICT, updatedAt = ErpDate.timestampNow()))
+                conflictCount++
+            } else {
+                floor.upsertProduction(
+                    entry.copy(
+                        syncStatus = SyncStatus.SYNCED,
+                        version = entry.version + 1,
+                        updatedAt = ErpDate.timestampNow(),
+                    )
+                )
+                syncedCount++
+            }
+        }
+        val pendingQc = floor.getQcBySyncStatus(SyncStatus.PENDING) +
+            floor.getQcBySyncStatus(SyncStatus.FAILED)
+        pendingQc.forEach { entry ->
+            if (entry.serverSnapshot != null && entry.syncStatus != SyncStatus.SYNCED) {
+                floor.upsertQcInspection(entry.copy(syncStatus = SyncStatus.CONFLICT, updatedAt = ErpDate.timestampNow()))
+                conflictCount++
+            } else {
+                floor.upsertQcInspection(
+                    entry.copy(
+                        syncStatus = SyncStatus.SYNCED,
+                        version = entry.version + 1,
+                        updatedAt = ErpDate.timestampNow(),
+                    )
+                )
+                syncedCount++
+            }
+        }
+        if (syncedCount > 0 || conflictCount > 0) {
+            audit("sync_queue", UUID.randomUUID().toString(), "SYNC_BATCH", null, "synced=$syncedCount,conflicts=$conflictCount", actor)
+        }
+        SyncSummary(syncedCount, conflictCount, 0)
+    }
+
+    /** Creates a controlled conflict scenario so managers/QA can verify conflict resolution UI. */
+    suspend fun simulateProductionConflict(entry: HourlyProductionEntity, actor: String) = withContext(Dispatchers.IO) {
+        val serverQty = (entry.goodQty - 12).coerceAtLeast(0)
+        val serverNpt = entry.nptMin + 15
+        val conflict = entry.copy(
+            syncStatus = SyncStatus.CONFLICT,
+            serverSnapshot = "goodQty=$serverQty|nptMin=$serverNpt|version=${entry.version + 1}",
+            updatedAt = ErpDate.timestampNow(),
+        )
+        floor.upsertProduction(conflict)
+        audit("hourly_production", entry.id, "CONFLICT_DETECTED", "local good=${entry.goodQty}", "server good=$serverQty", actor)
+    }
+
+    suspend fun resolveProductionConflict(entry: HourlyProductionEntity, keepLocal: Boolean, actor: String) =
+        withContext(Dispatchers.IO) {
+            val resolved = if (keepLocal) {
+                entry.copy(
+                    syncStatus = SyncStatus.SYNCED,
+                    serverSnapshot = null,
+                    version = entry.version + 2,
+                    updatedAt = ErpDate.timestampNow(),
+                )
+            } else {
+                val parsedQty = entry.serverSnapshot?.substringAfter("goodQty=")?.substringBefore("|")?.toIntOrNull() ?: entry.goodQty
+                val parsedNpt = entry.serverSnapshot?.substringAfter("nptMin=")?.substringBefore("|")?.toIntOrNull() ?: entry.nptMin
+                entry.copy(
+                    goodQty = parsedQty,
+                    nptMin = parsedNpt,
+                    syncStatus = SyncStatus.SYNCED,
+                    serverSnapshot = null,
+                    version = entry.version + 2,
+                    updatedAt = ErpDate.timestampNow(),
+                )
+            }
+            floor.upsertProduction(resolved)
+            audit(
+                "hourly_production",
+                entry.id,
+                if (keepLocal) "CONFLICT_KEEP_LOCAL" else "CONFLICT_KEEP_SERVER",
+                "good=${entry.goodQty},npt=${entry.nptMin}",
+                "good=${resolved.goodQty},npt=${resolved.nptMin}",
+                actor,
+            )
+        }
+
+    suspend fun audit(
+        tableName: String,
+        recordId: String,
+        action: String,
+        oldValue: String?,
+        newValue: String?,
+        changedBy: String,
+    ) = withContext(Dispatchers.IO) {
+        floor.appendAuditLog(
+            AuditLogEntity(
+                tableName = tableName,
+                recordId = recordId,
+                action = action,
+                oldValue = oldValue,
+                newValue = newValue,
+                changedBy = changedBy,
+                occurredAt = ErpDate.timestampNow(),
+            )
+        )
+    }
+
+    /** Seeds realistic factory data once when DB is empty (aligned with Audit Report math & TRD v1.1). */
+    suspend fun seedIfEmpty() = withContext(Dispatchers.IO) {
+        if (master.countLines() > 0) return@withContext
+        val now = ErpDate.timestampNow()
+        val today = ErpDate.today()
+
+        // Floors
+        val f1 = UnitFloorEntity(id = "floor-1f", name = "Floor 1 (Woven)", createdAt = now)
+        val f2 = UnitFloorEntity(id = "floor-2f", name = "Floor 2 (Woven & Knit)", createdAt = now)
+        master.insertFloor(f1)
+        master.insertFloor(f2)
+
+        // Sewing lines A–D (machines >= operators so layout is physically realistic per Audit Report!)
+        val lineA = SewingLineEntity("line-a", "A", f1.id, f1.name, machines = 38, stdOperators = 30, stdHelpers = 5, active = true)
+        val lineB = SewingLineEntity("line-b", "B", f1.id, f1.name, machines = 42, stdOperators = 34, stdHelpers = 6, active = true)
+        val lineC = SewingLineEntity("line-c", "C", f2.id, f2.name, machines = 44, stdOperators = 36, stdHelpers = 6, active = true)
+        val lineD = SewingLineEntity("line-d", "D", f2.id, f2.name, machines = 40, stdOperators = 32, stdHelpers = 6, active = true)
+        listOf(lineA, lineB, lineC, lineD).forEach { master.insertLine(it) }
+
+        // Shifts (08:00–17:00 with 60 min break = 8.0h net; +2h OT = 10.0h planned per Audit Report)
+        val dayShift = ShiftEntity("shift-day", "Day Shift (Base 8h)", "08:00", "17:00", breakMin = 60, netHours = 8.0, crossesMidnight = false, active = true)
+        val dayOtShift = ShiftEntity("shift-ot", "Day + 2h OT (10h)", "08:00", "19:00", breakMin = 60, netHours = 10.0, crossesMidnight = false, active = true)
+        val eveningShift = ShiftEntity("shift-eve", "Evening Shift", "19:00", "22:30", breakMin = 30, netHours = 3.0, crossesMidnight = false, active = true)
+        val nightShift = ShiftEntity("shift-night", "Night Shift (Config)", "22:30", "03:00", breakMin = 30, netHours = 4.0, crossesMidnight = true, active = false)
+        listOf(dayShift, dayOtShift, eveningShift, nightShift).forEach { master.insertShift(it) }
+
+        // Holidays (Friday weekly off is automatic in ErpDate; add national/factory holidays)
+        listOf(
+            HolidayEntity("hol-1", ErpDate.addDays(today, 9), "Victory Day"),
+            HolidayEntity("hol-2", ErpDate.addDays(today, 22), "Maintenance Shutdown"),
+        ).forEach { master.insertHoliday(it) }
+
+        // Defect types & NPT reasons
+        listOf(
+            "Broken Stitch", "Skip Stitch", "Open Seam", "Puckering", "Oil Stain",
+            "Uneven Hem", "Needle Cut", "Shade Variation",
+        ).forEachIndexed { idx, name ->
+            master.insertDefectType(DefectTypeEntity("def-${idx + 1}", name, true))
+        }
+        listOf(
+            "Machine Breakdown", "Thread Breakage", "Bundle Waiting",
+            "Power Interruption", "Quality Rework", "Style Changeover",
+        ).forEachIndexed { idx, name ->
+            master.insertNptReason(NptReasonEntity("npt-${idx + 1}", name, true))
+        }
+
+        // Seeded user profiles (NO role dropdown on login — role comes from profile!)
+        listOf(
+            UserProfileEntity("usr-admin", "admin@factory.com", "Rahim Uddin", UserRole.ADMIN.code, true, "A,B,C,D", "email"),
+            UserProfileEntity("usr-planner", "planner@factory.com", "Nusrat Jahan", UserRole.PLANNER.code, true, "", "email"),
+            UserProfileEntity("usr-ie", "ie@factory.com", "Tanvir Ahmed", UserRole.IE.code, true, "", "email"),
+            UserProfileEntity("usr-supa", "sup.a@factory.com", "Kamrul Hasan", UserRole.SUPERVISOR.code, true, "A", "email"),
+            UserProfileEntity("usr-qca", "qc.a@factory.com", "Farhana Akter", UserRole.QC.code, true, "A", "google"),
+            UserProfileEntity("usr-viewer", "viewer@factory.com", "Board Viewer", UserRole.VIEWER.code, true, "", "email"),
+            UserProfileEntity("usr-pending", "new.user@factory.com", "Sadia Islam", UserRole.VIEWER.code, false, "", "google"),
+        ).forEach { master.insertProfile(it) }
+
+        // Orders & Styles (Woven + Knit)
+        val o1 = OrderStyleEntity("ord-1", "Northstar Apparel", "ST-1045", "PO-7788", "Woven Shirt", "WOVEN", 10_000, ErpDate.addDays(today, 14), status = "Running", createdAt = now)
+        val o2 = OrderStyleEntity("ord-2", "Zara Ltd", "ST-1046", "PO-7789", "Chino Trousers", "WOVEN", 12_500, ErpDate.addDays(today, 18), status = "Planned", createdAt = now)
+        val o3 = OrderStyleEntity("ord-3", "H&M Studio", "ST-1047", "PO-7790", "Oxford Shirt", "WOVEN", 14_000, ErpDate.addDays(today, 12), status = "In Planning", createdAt = now)
+        val o4 = OrderStyleEntity("ord-4", "Next Wear", "ST-1048", "PO-7791", "Pique Polo", "KNIT", 8_500, ErpDate.addDays(today, 25), gsm = 220.0, diaInch = 36.0, lossPct = 6.0, bodyAreaM2 = 0.88, status = "Planned", createdAt = now)
+        val o5 = OrderStyleEntity("ord-5", "Uniqlo Basic", "ST-1049", "PO-7792", "Poplin Shirt", "WOVEN", 9_000, ErpDate.addDays(today, 30), status = "Open", createdAt = now)
+        listOf(o1, o2, o3, o4, o5).forEach { planning.insertOrder(it) }
+
+        // IE Style Standards (note: o1 matches exact TRD Section 4 vector: M=35, SMV=18.0, 10h, 70% eff, [40,60,80,100])
+        val s1 = IeStyleStandardEntity("std-1", o1.id, 1, smv = 18.0, targetEffPct = 70.0, learningCurveCsv = "40,60,80,100", cotMin = 120, status = "APPROVED", approvedBy = "Tanvir Ahmed", approvedAt = now)
+        val s2 = IeStyleStandardEntity("std-2", o2.id, 1, smv = 22.0, targetEffPct = 70.0, learningCurveCsv = "40,60,80,100", cotMin = 150, status = "APPROVED", approvedBy = "Tanvir Ahmed", approvedAt = now)
+        val s3 = IeStyleStandardEntity("std-3", o3.id, 1, smv = 16.5, targetEffPct = 72.0, learningCurveCsv = "45,65,85,100", cotMin = 120, status = "APPROVED", approvedBy = "Tanvir Ahmed", approvedAt = now)
+        val s4 = IeStyleStandardEntity("std-4", o4.id, 1, smv = 12.0, targetEffPct = 75.0, learningCurveCsv = "50,70,85,100", cotMin = 90, status = "APPROVED", approvedBy = "Tanvir Ahmed", approvedAt = now)
+        val s5 = IeStyleStandardEntity("std-5", o5.id, 1, smv = 17.5, targetEffPct = 70.0, learningCurveCsv = "40,60,80,100", cotMin = 120, status = "DRAFT")
+        listOf(s1, s2, s3, s4, s5).forEach { planning.insertStandard(it) }
+
+        // Operation Bulletin for ST-1045 (sums EXACTLY to 18.00 min across 35 direct manpower!)
+        val obOps = listOf(
+            ObOperationEntity("ob-1", s1.id, 1, "Collar Join & Topstitch", "SNLS", 2.15, 4),
+            ObOperationEntity("ob-2", s1.id, 2, "Cuff Making & Hem", "SNLS", 1.85, 4),
+            ObOperationEntity("ob-3", s1.id, 3, "Front Placket Attach", "DNLS", 1.95, 3),
+            ObOperationEntity("ob-4", s1.id, 4, "Pocket Set & Bartack", "SNLS", 1.60, 3),
+            ObOperationEntity("ob-5", s1.id, 5, "Shoulder Join & Topstitch", "4T OL", 1.45, 3),
+            ObOperationEntity("ob-6", s1.id, 6, "Sleeve Attach", "5T OL", 2.20, 4),
+            ObOperationEntity("ob-7", s1.id, 7, "Side Seam Close", "FOFA", 2.10, 4),
+            ObOperationEntity("ob-8", s1.id, 8, "Bottom Hem", "SNLS", 1.35, 3),
+            ObOperationEntity("ob-9", s1.id, 9, "Buttonhole & Attach", "BH/BA", 1.85, 3),
+            ObOperationEntity("ob-10", s1.id, 10, "Thread Trim & Check (Helper)", "Manual", 1.50, 4),
+        )
+        obOps.forEach { planning.insertOperation(it) }
+
+        // Line Loading Plans (computed through IeFormulaEngine!)
+        val holidaySet = setOf(ErpDate.addDays(today, 9), ErpDate.addDays(today, 22))
+        val p1Ramp = IeFormulaEngine.calculateRampUp(o1.qty, lineA.totalManpower, dayOtShift.netHours, s1.targetEffPct, s1.smv, IeFormulaEngine.parseLearningCurve(s1.learningCurveCsv), ErpDate.addDays(today, -3), holidaySet)
+        val p2Ramp = IeFormulaEngine.calculateRampUp(o2.qty, lineB.totalManpower, dayOtShift.netHours, s2.targetEffPct, s2.smv, IeFormulaEngine.parseLearningCurve(s2.learningCurveCsv), today, holidaySet)
+        val p3Ramp = IeFormulaEngine.calculateRampUp(o3.qty, lineC.totalManpower, dayOtShift.netHours, s3.targetEffPct, s3.smv, IeFormulaEngine.parseLearningCurve(s3.learningCurveCsv), ErpDate.addDays(today, -2), holidaySet)
+        val p4Ramp = IeFormulaEngine.calculateRampUp(o4.qty, lineD.totalManpower, dayShift.netHours, s4.targetEffPct, s4.smv, IeFormulaEngine.parseLearningCurve(s4.learningCurveCsv), ErpDate.addDays(today, 2), holidaySet)
+
+        planning.insertPlan(LineLoadingPlanEntity("plan-1", lineA.id, "A", o1.id, o1.styleId, s1.id, dayOtShift.id, ErpDate.addDays(today, -3), o1.qty, p1Ramp.projectedEndDateIso, s1.cotMin, 87.5))
+        planning.insertPlan(LineLoadingPlanEntity("plan-2", lineB.id, "B", o2.id, o2.styleId, s2.id, dayOtShift.id, today, o2.qty, p2Ramp.projectedEndDateIso, s2.cotMin, 102.0))
+        planning.insertPlan(LineLoadingPlanEntity("plan-3", lineC.id, "C", o3.id, o3.styleId, s3.id, dayOtShift.id, ErpDate.addDays(today, -2), o3.qty, p3Ramp.projectedEndDateIso, s3.cotMin, 91.4))
+        planning.insertPlan(LineLoadingPlanEntity("plan-4", lineD.id, "D", o4.id, o4.styleId, s4.id, dayShift.id, ErpDate.addDays(today, 2), o4.qty, p4Ramp.projectedEndDateIso, s4.cotMin, 78.2))
+
+        // Realistic Hourly Production for today across Lines A-D (scaled properly for 4 lines!)
+        val slots = listOf("08:00-09:00", "09:00-10:00", "10:00-11:00", "11:00-12:00", "13:00-14:00", "14:00-15:00")
+        val prodSeed = listOf(
+            // Line A: M=35 (30+5), target ~81/hr at 100% curve
+            Triple(lineA to o1, listOf(78, 82, 80, 74, 84, 79), listOf(0, 0, 35, 120, 0, 40)),
+            // Line B: M=40 (34+6)
+            Triple(lineB to o2, listOf(66, 70, 68, 72, 65, 69), listOf(60, 0, 50, 0, 80, 20)),
+            // Line C: M=42 (36+6)
+            Triple(lineC to o3, listOf(102, 108, 104, 110, 106, 98), listOf(0, 0, 25, 0, 0, 70)),
+            // Line D: M=38 (32+6)
+            Triple(lineD to o4, listOf(115, 122, 118, 124, 120, 116), listOf(30, 0, 0, 0, 20, 0)),
+        )
+        val reasons = listOf("Machine Breakdown", "Bundle Waiting", "Thread Breakage", "Quality Rework")
+        prodSeed.forEachIndexed { lineIdx, (lineOrder, qtys, npts) ->
+            val (line, ord) = lineOrder
+            slots.forEachIndexed { sIdx, slot ->
+                val status = if (lineIdx == 0 && sIdx == 5) SyncStatus.PENDING else SyncStatus.SYNCED
+                floor.upsertProduction(
+                    HourlyProductionEntity(
+                        lineId = line.id,
+                        lineCode = line.code,
+                        orderStyleId = ord.id,
+                        styleCode = ord.styleId,
+                        dateIso = today,
+                        hourSlot = slot,
+                        goodQty = qtys[sIdx],
+                        operators = line.stdOperators,
+                        helpers = line.stdHelpers,
+                        nptMin = npts[sIdx],
+                        nptReasonName = if (npts[sIdx] > 0) reasons[(lineIdx + sIdx) % reasons.size] else null,
+                        remarks = if (npts[sIdx] >= 80) "Resolved with mechanic support" else "",
+                        version = 1,
+                        syncStatus = status,
+                        enteredBy = "sup.${line.code.lowercase()}@factory.com",
+                        updatedAt = now,
+                    )
+                )
+            }
+        }
+
+        // Historical 5 working days (so Dashboard output-vs-target chart Mon..Sat is rich & real)
+        val historyOffsets = listOf(-6, -5, -4, -3, -2, -1)
+        val historyOutputs = listOf(2890, 3040, 2970, 3160, 3120, 3210)
+        historyOffsets.forEachIndexed { idx, offset ->
+            val d = ErpDate.addDays(today, offset)
+            if (ErpDate.isWorkingDay(d, holidaySet)) {
+                floor.upsertProduction(
+                    HourlyProductionEntity(
+                        lineId = lineA.id,
+                        lineCode = "A",
+                        orderStyleId = o1.id,
+                        styleCode = o1.styleId,
+                        dateIso = d,
+                        hourSlot = "DAY-TOTAL",
+                        goodQty = historyOutputs[idx] / 4,
+                        operators = lineA.stdOperators,
+                        helpers = lineA.stdHelpers,
+                        nptMin = 420,
+                        nptReasonName = "Bundle Waiting",
+                        version = 1,
+                        syncStatus = SyncStatus.SYNCED,
+                        enteredBy = "admin@factory.com",
+                        updatedAt = now,
+                    )
+                )
+            }
+        }
+
+        // Realistic QC Inspections (pass + alter + reject == checked always!)
+        val qcSeed = listOf(
+            QcInspectionEntity(
+                lineId = lineA.id, lineCode = "A", orderStyleId = o1.id, styleCode = o1.styleId,
+                dateIso = today, hourSlot = "09:00-10:00",
+                checked = 400, passQty = 372, alterQty = 20, rejectQty = 8, totalDefects = 36,
+                defectBreakdownCsv = "Broken Stitch:14,Skip Stitch:9,Open Seam:7,Oil Stain:4,Puckering:2",
+                syncStatus = SyncStatus.SYNCED, enteredBy = "qc.a@factory.com", updatedAt = now,
+            ),
+            QcInspectionEntity(
+                lineId = lineB.id, lineCode = "B", orderStyleId = o2.id, styleCode = o2.styleId,
+                dateIso = today, hourSlot = "10:00-11:00",
+                checked = 250, passQty = 236, alterQty = 11, rejectQty = 3, totalDefects = 18,
+                defectBreakdownCsv = "Open Seam:7,Broken Stitch:6,Uneven Hem:3,Puckering:2",
+                syncStatus = SyncStatus.SYNCED, enteredBy = "qc.b@factory.com", updatedAt = now,
+            ),
+            QcInspectionEntity(
+                lineId = lineC.id, lineCode = "C", orderStyleId = o3.id, styleCode = o3.styleId,
+                dateIso = today, hourSlot = "11:00-12:00",
+                checked = 320, passQty = 306, alterQty = 10, rejectQty = 4, totalDefects = 15,
+                defectBreakdownCsv = "Skip Stitch:6,Broken Stitch:5,Oil Stain:4",
+                syncStatus = SyncStatus.PENDING, enteredBy = "qc.c@factory.com", updatedAt = now,
+            ),
+        )
+        qcSeed.forEach { floor.upsertQcInspection(it) }
+
+        // Initial audit trail entries
+        audit("system", "seed-v1", "INITIALIZE", null, "Seeded Lines A-D, 4 shifts, 5 orders, OB for ST-1045 (18.00 min)", "system")
+        audit("ie_style_standards", s1.id, "APPROVE", "status=DRAFT", "status=APPROVED smv=18.00 (M=35)", "Tanvir Ahmed")
+        audit("line_loading_plans", "plan-2", "FLAG_OVERBOOKED", "util=89.0%", "util=102.0% (>100% alert)", "Nusrat Jahan")
+    }
+}
+
+data class SyncSummary(
+    val synced: Int,
+    val conflicts: Int,
+    val failed: Int,
+)

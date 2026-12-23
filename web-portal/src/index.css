@@ -1,0 +1,25 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.cot-hatch {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(217, 119, 6, 0.25),
+    rgba(217, 119, 6, 0.25) 4px,
+    rgba(217, 119, 6, 0.65) 4px,
+    rgba(217, 119, 6, 0.65) 6px
+  );
+}

@@ -1,0 +1,301 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.OrderStyleEntity
+import com.example.data.SewingLineEntity
+import com.example.domain.IeFormulaEngine
+import com.example.domain.RbacPolicy
+import com.example.ui.ErpUiState
+import com.example.ui.components.ErpAlertBanner
+import com.example.ui.components.ErpPanel
+import com.example.ui.components.FloorStepper
+import com.example.ui.components.FormatUtils
+import com.example.ui.components.PageHeader
+import com.example.ui.components.PillTone
+import com.example.ui.components.PrimaryActionButton
+import com.example.ui.components.StatusPill
+import com.example.ui.components.syncStatusTone
+import com.example.ui.theme.BorderLine
+import com.example.ui.theme.InkMuted
+import com.example.ui.theme.InkPrimary
+import com.example.ui.theme.InkSecondary
+import com.example.ui.theme.StatusDangerBg
+import com.example.ui.theme.StatusDangerText
+import com.example.ui.theme.StatusSuccessBg
+import com.example.ui.theme.StatusSuccessText
+import com.example.ui.theme.StatusWarningBg
+import com.example.ui.theme.StatusWarningText
+
+private val HOUR_SLOTS = listOf(
+    "08:00-09:00", "09:00-10:00", "10:00-11:00", "11:00-12:00",
+    "13:00-14:00", "14:00-15:00", "15:00-16:00", "16:00-17:00",
+    "17:00-18:00", "18:00-19:00",
+)
+
+@Composable
+fun FloorEntryScreen(
+    state: ErpUiState,
+    isExpanded: Boolean,
+    onSaveEntry: (
+        line: SewingLineEntity, order: OrderStyleEntity, hourSlot: String,
+        goodQty: Int, operators: Int, helpers: Int, nptMin: Int, nptReason: String?, remarks: String,
+    ) -> Unit,
+) {
+    val accessibleLines = state.accessibleLines()
+    var selectedLineId by remember(accessibleLines) { mutableStateOf(accessibleLines.firstOrNull()?.id ?: "") }
+    val selectedLine = accessibleLines.firstOrNull { it.id == selectedLineId } ?: accessibleLines.firstOrNull()
+
+    var selectedOrderId by remember(state.orders) { mutableStateOf(state.orders.firstOrNull()?.id ?: "") }
+    val selectedOrder = state.orders.firstOrNull { it.id == selectedOrderId } ?: state.orders.firstOrNull()
+
+    var hourSlot by remember { mutableStateOf("15:00-16:00") }
+    var goodQty by remember { mutableIntStateOf(80) }
+    var operators by remember(selectedLine?.id) { mutableIntStateOf(selectedLine?.stdOperators ?: 30) }
+    var helpers by remember(selectedLine?.id) { mutableIntStateOf(selectedLine?.stdHelpers ?: 5) }
+    var nptMin by remember { mutableIntStateOf(0) }
+    var selectedNptReason by remember { mutableStateOf<String?>(null) }
+    var remarks by remember { mutableStateOf("") }
+
+    val canWrite = RbacPolicy.canWriteProduction(state.currentRole)
+    val std = selectedOrder?.let { state.latestStandardForOrder(it.id) }
+    val directM = IeFormulaEngine.directManpower(operators, helpers)
+    val hourlyTgt = IeFormulaEngine.hourlyTarget(
+        manpower = directM,
+        workingHours = state.activeShift?.netHours ?: 10.0,
+        targetEffPct = std?.targetEffPct ?: 70.0,
+        learningCurvePct = 100.0,
+        smvMin = std?.smv ?: 18.0,
+    ).coerceAtLeast(1)
+    val achPct = (goodQty.toDouble() / hourlyTgt.toDouble()) * 100.0
+    val achLevel = IeFormulaEngine.achievementLevel(achPct)
+
+    val recentLogs = remember(state.production, selectedLine?.id, state.selectedDateIso) {
+        state.production
+            .filter { it.lineId == selectedLine?.id && it.dateIso == state.selectedDateIso && it.hourSlot != "DAY-TOTAL" }
+            .sortedByDescending { it.hourSlot }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = if (isExpanded) 24.dp else 14.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        PageHeader(
+            eyebrow = "Android Floor Operations",
+            title = "Hourly Production Entry",
+            subtitle = "3-tap ergonomic logging saved offline with UUID client_sync_id (M = operators + helpers).",
+        )
+
+        if (!canWrite) {
+            ErpAlertBanner(
+                title = "Read-Only Access (${state.currentRole.label})",
+                message = "Only Supervisors and Admins can submit hourly production entries.",
+                tone = PillTone.INFO,
+            )
+        }
+
+        val formPanel: @Composable (Modifier) -> Unit = { mod ->
+            ErpPanel(
+                title = "Log Hour Output",
+                subtitle = "Live target: $hourlyTgt pcs/hr · M=$directM ($operators op + $helpers hlp)",
+                modifier = mod,
+                headerAction = {
+                    val (bg, fg, label) = when (achLevel) {
+                        IeFormulaEngine.AchievementLevel.GREEN -> Triple(StatusSuccessBg, StatusSuccessText, "${FormatUtils.pct(achPct, 0)} Green")
+                        IeFormulaEngine.AchievementLevel.AMBER -> Triple(StatusWarningBg, StatusWarningText, "${FormatUtils.pct(achPct, 0)} Amber")
+                        IeFormulaEngine.AchievementLevel.RED -> Triple(StatusDangerBg, StatusDangerText, "${FormatUtils.pct(achPct, 0)} Deficit")
+                    }
+                    Box(
+                        modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(bg).padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(label, style = MaterialTheme.typography.labelSmall, color = fg)
+                    }
+                },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Line", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        accessibleLines.forEach { l ->
+                            FilterChip(
+                                selected = selectedLine?.id == l.id,
+                                onClick = { selectedLineId = l.id },
+                                label = { Text("Line ${l.code}") },
+                            )
+                        }
+                    }
+
+                    Text("Style / Order", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state.orders.forEach { o ->
+                            FilterChip(
+                                selected = selectedOrder?.id == o.id,
+                                onClick = { selectedOrderId = o.id },
+                                label = { Text(o.styleId) },
+                            )
+                        }
+                    }
+
+                    Text("Hour Slot", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HOUR_SLOTS.forEach { s ->
+                            FilterChip(selected = hourSlot == s, onClick = { hourSlot = s }, label = { Text(s) })
+                        }
+                    }
+
+                    FloorStepper(
+                        label = "Good Output (pcs)",
+                        value = goodQty,
+                        onValueChange = { goodQty = it },
+                        step = 1,
+                        quickAdd = 10,
+                        testTagPrefix = "floor_good_qty",
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FloorStepper(
+                            label = "Operators",
+                            value = operators,
+                            onValueChange = { operators = it },
+                            step = 1,
+                            testTagPrefix = "floor_ops",
+                            modifier = Modifier.weight(1f),
+                        )
+                        FloorStepper(
+                            label = "Helpers",
+                            value = helpers,
+                            onValueChange = { helpers = it },
+                            step = 1,
+                            testTagPrefix = "floor_hlp",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    FloorStepper(
+                        label = "NPT (man-minutes = stop min × affected workers)",
+                        value = nptMin,
+                        onValueChange = { nptMin = it },
+                        step = 5,
+                        quickAdd = 30,
+                        testTagPrefix = "floor_npt",
+                    )
+
+                    if (nptMin > 0) {
+                        Text("NPT Reason", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            state.nptReasons.filter { it.active }.forEach { r ->
+                                FilterChip(
+                                    selected = selectedNptReason == r.name,
+                                    onClick = { selectedNptReason = r.name },
+                                    label = { Text(r.name) },
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = remarks,
+                        onValueChange = { remarks = it },
+                        label = { Text("Remarks (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    PrimaryActionButton(
+                        text = if (state.isOnline) "Save Hourly Entry (Queue Sync)" else "Save Offline to Room Queue",
+                        icon = Icons.Filled.Save,
+                        enabled = canWrite && selectedLine != null && selectedOrder != null,
+                        onClick = {
+                            val l = selectedLine ?: return@PrimaryActionButton
+                            val o = selectedOrder ?: return@PrimaryActionButton
+                            onSaveEntry(l, o, hourSlot, goodQty, operators, helpers, nptMin, selectedNptReason, remarks)
+                            remarks = ""
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("save_floor_entry_btn"),
+                    )
+                }
+            }
+        }
+
+        val summaryPanel: @Composable (Modifier) -> Unit = { mod ->
+            ErpPanel(
+                title = "Today's Entries · Line ${selectedLine?.code ?: "-"}",
+                subtitle = "Sync badge shows PENDING / SYNCED / CONFLICT status per entry",
+                modifier = mod,
+            ) {
+                if (recentLogs.isEmpty()) {
+                    Text("No hourly logs yet for this line today.", style = MaterialTheme.typography.bodySmall, color = InkMuted)
+                } else {
+                    Column {
+                        recentLogs.forEachIndexed { idx, entry ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "${entry.hourSlot} · ${entry.styleCode}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = InkPrimary,
+                                    )
+                                    Text(
+                                        "Good: ${entry.goodQty} pcs · M=${entry.operators + entry.helpers} (${entry.operators}+${entry.helpers}) · NPT ${entry.nptMin}m${entry.nptReasonName?.let { " ($it)" } ?: ""}",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                        color = InkMuted,
+                                    )
+                                }
+                                StatusPill(entry.syncStatus, syncStatusTone(entry.syncStatus))
+                            }
+                            if (idx < recentLogs.lastIndex) HorizontalDivider(color = BorderLine)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isExpanded) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
+                formPanel(Modifier.weight(1.15f))
+                summaryPanel(Modifier.weight(1f))
+            }
+        } else {
+            formPanel(Modifier)
+            summaryPanel(Modifier)
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
