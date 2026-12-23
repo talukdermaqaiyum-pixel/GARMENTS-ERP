@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -33,6 +33,8 @@ interface Props {
   onDeleteOp: (standardId: string, opId: string) => void;
   onToggleCriticalOp: (opId: string) => void;
   onApproveStd: (standardId: string) => void;
+  preselectedOrderId?: string | null;
+  onClearPreselect?: () => void;
 }
 
 /** IE Standards & Operation Breakdown (strictly NO stopwatch / time study screen). */
@@ -43,9 +45,22 @@ export const IeStandardsPage: React.FC<Props> = ({
   onDeleteOp,
   onToggleCriticalOp,
   onApproveStd,
+  preselectedOrderId,
+  onClearPreselect,
 }) => {
   const canEdit = role === 'admin' || role === 'ie';
   const [selectedOrderId, setSelectedOrderId] = useState(data.orders[0]?.id ?? '');
+
+  useEffect(() => {
+    if (preselectedOrderId && data.orders.some((o) => o.id === preselectedOrderId)) {
+      setSelectedOrderId(preselectedOrderId);
+      onClearPreselect?.();
+      return;
+    }
+    if (data.orders.length > 0 && !data.orders.some((o) => o.id === selectedOrderId)) {
+      setSelectedOrderId(data.orders[0].id);
+    }
+  }, [preselectedOrderId, data.orders, selectedOrderId, onClearPreselect]);
   const [opName, setOpName] = useState('');
   const [machine, setMachine] = useState('SNLS');
   const [smv, setSmv] = useState('1.25');

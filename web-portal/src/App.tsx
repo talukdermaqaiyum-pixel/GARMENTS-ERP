@@ -13,12 +13,13 @@ import { QualityPage } from './pages/QualityPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { MasterDataPage } from './pages/MasterDataPage';
 import { AuditLogPage } from './pages/AuditLogPage';
-import { buildSeedDataset } from './data/seedData';
+import { buildSeedDataset, TODAY_ISO } from './data/seedData';
 import {
   lineFeedingTimeMinutes,
   standardPeakPlanEffPct,
   standardPlanningLadder,
 } from './lib/ieFormulas';
+import { deriveOrderStatus, isMissingColumnError } from './lib/orderLifecycle';
 import type {
   AuditLog,
   ErpDataset,
@@ -47,6 +48,8 @@ export default function App() {
   const [route, setRoute] = useState<WebRoute>('dashboard');
   const [data, setData] = useState<ErpDataset>(() => buildSeedDataset());
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [pendingAssignOrderId, setPendingAssignOrderId] = useState<string | null>(null);
+  const [pendingIeOrderId, setPendingIeOrderId] = useState<string | null>(null);
 
   const loadFromSupabase = useCallback(async (activeProfile: Profile) => {
     if (!isSupabaseConfigured || !supabase || !activeProfile.active) return;
@@ -290,30 +293,57 @@ export default function App() {
     );
   }
 
+  const syncOrderStatusInDb = async (orderId: string, nextStatus: OrderStyle['status']) => {
+    if (!isSupabaseConfigured || !supabase) return;
+    const { error } = await supabase
+      .from('orders_styles')
+      .update({ status: nextStatus })
+      .eq('id', orderId);
+    if (error) {
+      setSyncError(`Order status update notice: ${error.message}`);
+    }
+  };
+
+  const handleQuickAssignLine = (orderId: string) => {
+    setPendingAssignOrderId(orderId);
+    setRoute('loading');
+  };
+
+  const handleQuickOpenIe = (orderId: string) => {
+    setPendingIeOrderId(orderId);
+    setRoute('ie');
+  };
+
   const handleAddOrder = async (order: Omit<OrderStyle, 'id'>, initialSmv: number) => {
     const peakEff = standardPeakPlanEffPct(initialSmv);
     const ladder = standardPlanningLadder(initialSmv, false);
     const feedMin = Math.round(lineFeedingTimeMinutes(initialSmv, order.complexity === 'CRITICAL'));
 
     if (isSupabaseConfigured && supabase) {
-      const { data: ordRow, error } = await supabase
+      const basePayload = {
+        buyer: order.buyer,
+        style_id: order.style_id,
+        po_no: order.po_no,
+        item_category: order.item_category,
+        commodity: order.commodity,
+        qty: order.qty,
+        ex_factory: order.ex_factory,
+        gsm: order.gsm,
+        dia: order.dia,
+        loss_pct: order.loss_pct,
+        body_area_m2: order.body_area_m2,
+        status: order.status,
+      };
+      let { data: ordRow, error } = await supabase
         .from('orders_styles')
-        .insert({
-          buyer: order.buyer,
-          style_id: order.style_id,
-          po_no: order.po_no,
-          item_category: order.item_category,
-          commodity: order.commodity,
-          qty: order.qty,
-          ex_factory: order.ex_factory,
-          gsm: order.gsm,
-          dia: order.dia,
-          loss_pct: order.loss_pct,
-          body_area_m2: order.body_area_m2,
-          status: order.status,
-        })
+        .insert({ ...basePayload, complexity: order.complexity, colors: order.colors })
         .select('id')
         .single();
+      if (isMissingColumnError(error)) {
+        const retry = await supabase.from('orders_styles').insert(basePayload).select('id').single();
+        ordRow = retry.data;
+        error = retry.error;
+      }
       if (error) {
         alert(error.message);
         return;
@@ -357,9 +387,159 @@ export default function App() {
     }));
   };
 
-  const handleAddPlan = async (plan: LineLoadingPlan) => {
+  const handleUpdateOrderStatus = async (orderId: string, nextStatus: OrderStyle['status']) => {
+    const oldOrder = data.orders.find((o) => o.id === orderId);
+    if (!oldOrder || oldOrder.status === nextStatus) return;
+
     if (isSupabaseConfigured && supabase) {
-      const { error } = await supabase.from('line_loading_plans').insert({
+      const { error } = await supabase
+        .from('orders_styles')
+        .update({ status: nextStatus })
+        .eq('id', orderId);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => ({
+      ...prev,
+      orders: prev.orders.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o)),
+      auditLogs: appendAudit(
+        prev,
+        'orders_styles',
+        orderId,
+        'STATUS_UPDATE',
+        { style_id: oldOrder.style_id, status: oldOrder.status },
+        { style_id: oldOrder.style_id, status: nextStatus },
+      ),
+    }));
+  };
+
+  const handleUpdateOrder = async (orderId: string, updates: Omit<OrderStyle, 'id'>) => {
+    const oldOrder = data.orders.find((o) => o.id === orderId);
+    if (!oldOrder) return;
+
+    const totalGoodQty = data.production
+      .filter((p) => p.order_style_id === orderId)
+      .reduce((sum, p) => sum + p.good_qty, 0);
+    const orderPlans = data.plans.filter((p) => p.order_style_id === orderId);
+    const nextStatus =
+      totalGoodQty >= updates.qty && updates.qty > 0
+        ? 'Completed'
+        : updates.status === 'Completed' && totalGoodQty < updates.qty
+          ? deriveOrderStatus({
+              orderQty: updates.qty,
+              totalGoodQty,
+              plans: orderPlans,
+              hasOperations: data.standards.some(
+                (s) => s.order_style_id === orderId && data.operations.some((op) => op.standard_id === s.id),
+              ),
+              hasApprovedStandard: data.standards.some((s) => s.order_style_id === orderId && s.status === 'APPROVED'),
+              todayIso: TODAY_ISO,
+            })
+          : updates.status;
+
+    if (isSupabaseConfigured && supabase) {
+      const basePayload = {
+        buyer: updates.buyer,
+        style_id: updates.style_id,
+        po_no: updates.po_no,
+        item_category: updates.item_category,
+        commodity: updates.commodity,
+        qty: updates.qty,
+        ex_factory: updates.ex_factory,
+        gsm: updates.gsm,
+        dia: updates.dia,
+        loss_pct: updates.loss_pct,
+        body_area_m2: updates.body_area_m2,
+        status: nextStatus,
+      };
+      let { error } = await supabase
+        .from('orders_styles')
+        .update({ ...basePayload, complexity: updates.complexity, colors: updates.colors })
+        .eq('id', orderId);
+      if (isMissingColumnError(error)) {
+        const retry = await supabase.from('orders_styles').update(basePayload).eq('id', orderId);
+        error = retry.error;
+      }
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => ({
+      ...prev,
+      orders: prev.orders.map((o) => (o.id === orderId ? { ...updates, id: orderId, status: nextStatus } : o)),
+      auditLogs: appendAudit(
+        prev,
+        'orders_styles',
+        orderId,
+        'UPDATE',
+        { style_id: oldOrder.style_id, qty: oldOrder.qty, status: oldOrder.status },
+        { style_id: updates.style_id, qty: updates.qty, status: nextStatus },
+      ),
+    }));
+  };
+
+  const handleDeleteOrder = async (orderId: string) => {
+    const oldOrder = data.orders.find((o) => o.id === orderId);
+    if (!oldOrder) return;
+
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('orders_styles').delete().eq('id', orderId);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => {
+      const removedStdIds = new Set(prev.standards.filter((s) => s.order_style_id === orderId).map((s) => s.id));
+      return {
+        ...prev,
+        orders: prev.orders.filter((o) => o.id !== orderId),
+        standards: prev.standards.filter((s) => s.order_style_id !== orderId),
+        operations: prev.operations.filter((op) => !removedStdIds.has(op.standard_id)),
+        plans: prev.plans.filter((p) => p.order_style_id !== orderId),
+        production: prev.production.filter((p) => p.order_style_id !== orderId),
+        qc: prev.qc.filter((q) => q.order_style_id !== orderId),
+        taMilestones: prev.taMilestones.filter((t) => t.order_style_id !== orderId),
+        riskAnalysis: prev.riskAnalysis.map((r) =>
+          r.order_style_id === orderId ? { ...r, order_style_id: null } : r,
+        ),
+        auditLogs: appendAudit(prev, 'orders_styles', orderId, 'DELETE', { style_id: oldOrder.style_id, po_no: oldOrder.po_no }, null),
+      };
+    });
+  };
+
+  const handleAddPlan = async (plan: LineLoadingPlan) => {
+    const targetOrder = data.orders.find((o) => o.id === plan.order_style_id);
+    const totalGoodQty = data.production
+      .filter((p) => p.order_style_id === plan.order_style_id)
+      .reduce((sum, p) => sum + p.good_qty, 0);
+    const nextPlansForOrder = [...data.plans.filter((p) => p.order_style_id === plan.order_style_id), plan];
+    const nextStatus =
+      targetOrder?.status === 'Completed'
+        ? 'Completed'
+        : deriveOrderStatus({
+            orderQty: targetOrder?.qty ?? plan.qty,
+            totalGoodQty,
+            plans: nextPlansForOrder,
+            hasOperations: true,
+            hasApprovedStandard: true,
+            todayIso: TODAY_ISO,
+          });
+
+    if (isSupabaseConfigured && supabase) {
+      const basePayload = {
         line_id: plan.line_id,
         order_style_id: plan.order_style_id,
         standard_id: plan.standard_id,
@@ -368,55 +548,120 @@ export default function App() {
         qty: plan.qty,
         projected_end: plan.projected_end,
         utilization_pct: plan.utilization_pct,
+      };
+      let { error } = await supabase.from('line_loading_plans').insert({
+        ...basePayload,
+        is_repeat_style: Boolean(plan.is_repeat_style),
+        changeover_type: plan.changeover_type ?? 'STANDARD',
+        feeding_time_min: plan.feeding_time_min ?? 0,
+        prev_balance_shifted: Boolean(plan.prev_balance_shifted),
       });
+      if (isMissingColumnError(error)) {
+        const retry = await supabase.from('line_loading_plans').insert(basePayload);
+        error = retry.error;
+      }
       if (error) {
         alert(error.message);
         return;
       }
+      if (targetOrder && targetOrder.status !== nextStatus) {
+        await syncOrderStatusInDb(plan.order_style_id, nextStatus);
+      }
       await loadFromSupabase(profile);
       return;
     }
+
     setData((prev) => ({
       ...prev,
       plans: [...prev.plans, plan],
-      auditLogs: appendAudit(prev, 'line_loading_plans', plan.id, 'INSERT', null, { ...plan }),
+      orders: prev.orders.map((o) => (o.id === plan.order_style_id ? { ...o, status: nextStatus } : o)),
+      auditLogs: appendAudit(prev, 'line_loading_plans', plan.id, 'INSERT', null, {
+        ...plan,
+        order_status_after: nextStatus,
+      }),
     }));
   };
 
   const handleDeletePlan = async (id: string) => {
+    const old = data.plans.find((p) => p.id === id);
+    const affectedOrderId = old?.order_style_id;
+    const remainingPlans = affectedOrderId
+      ? data.plans.filter((p) => p.id !== id && p.order_style_id === affectedOrderId)
+      : [];
+    const affectedOrder = affectedOrderId ? data.orders.find((o) => o.id === affectedOrderId) : null;
+    const nextStatus =
+      affectedOrder && affectedOrderId
+        ? deriveOrderStatus({
+            orderQty: affectedOrder.qty,
+            totalGoodQty: data.production
+              .filter((p) => p.order_style_id === affectedOrderId)
+              .reduce((sum, p) => sum + p.good_qty, 0),
+            plans: remainingPlans,
+            hasOperations: data.standards.some(
+              (s) => s.order_style_id === affectedOrderId && data.operations.some((op) => op.standard_id === s.id),
+            ),
+            hasApprovedStandard: data.standards.some(
+              (s) => s.order_style_id === affectedOrderId && s.status === 'APPROVED',
+            ),
+            todayIso: TODAY_ISO,
+          })
+        : null;
+
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase.from('line_loading_plans').delete().eq('id', id);
       if (error) {
         alert(error.message);
         return;
       }
+      if (affectedOrderId && nextStatus && affectedOrder?.status !== nextStatus) {
+        await syncOrderStatusInDb(affectedOrderId, nextStatus);
+      }
       await loadFromSupabase(profile);
       return;
     }
-    setData((prev) => {
-      const old = prev.plans.find((p) => p.id === id);
-      return {
-        ...prev,
-        plans: prev.plans.filter((p) => p.id !== id),
-        auditLogs: appendAudit(prev, 'line_loading_plans', id, 'DELETE', old ? { ...old } : null, null),
-      };
-    });
+
+    setData((prev) => ({
+      ...prev,
+      plans: prev.plans.filter((p) => p.id !== id),
+      orders:
+        affectedOrderId && nextStatus
+          ? prev.orders.map((o) => (o.id === affectedOrderId ? { ...o, status: nextStatus } : o))
+          : prev.orders,
+      auditLogs: appendAudit(
+        prev,
+        'line_loading_plans',
+        id,
+        'DELETE',
+        old ? { ...old } : null,
+        nextStatus ? { order_status_after: nextStatus } : null,
+      ),
+    }));
   };
 
   const handleAddOp = async (standardId: string, op: Omit<ObOperation, 'id' | 'standard_id' | 'seq'>) => {
     const existing = data.operations.filter((o) => o.standard_id === standardId);
     const nextSeq = existing.reduce((m, o) => Math.max(m, o.seq), 0) + 1;
     const newSum = [...existing, op].reduce((s, o) => s + o.smv, 0);
+    const targetStd = data.standards.find((s) => s.id === standardId);
+    const linkedOrder = targetStd ? data.orders.find((o) => o.id === targetStd.order_style_id) : null;
+    const shouldMoveInPlanning = linkedOrder?.status === 'Open';
 
     if (isSupabaseConfigured && supabase) {
-      const { error: opErr } = await supabase.from('ob_operations').insert({
+      const baseOpPayload = {
         standard_id: standardId,
         seq: nextSeq,
         name: op.name,
         machine: op.machine,
         smv: op.smv,
         workers: op.workers,
-      });
+      };
+      let { error: opErr } = await supabase
+        .from('ob_operations')
+        .insert({ ...baseOpPayload, is_critical: Boolean(op.is_critical) });
+      if (isMissingColumnError(opErr)) {
+        const retry = await supabase.from('ob_operations').insert(baseOpPayload);
+        opErr = retry.error;
+      }
       if (opErr) {
         alert(opErr.message);
         return;
@@ -428,6 +673,9 @@ export default function App() {
       if (stdErr) {
         alert(stdErr.message);
         return;
+      }
+      if (linkedOrder && shouldMoveInPlanning) {
+        await syncOrderStatusInDb(linkedOrder.id, 'In Planning');
       }
       await loadFromSupabase(profile);
       return;
@@ -444,6 +692,10 @@ export default function App() {
             ? { ...s, smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null }
             : s,
         ),
+        orders:
+          linkedOrder && shouldMoveInPlanning
+            ? prev.orders.map((o) => (o.id === linkedOrder.id ? { ...o, status: 'In Planning' } : o))
+            : prev.orders,
         auditLogs: appendAudit(prev, 'ie_style_standards', standardId, 'UPDATE_OB', { smv: oldStd?.smv }, { smv: newSum, status: 'DRAFT' }),
       };
     });
@@ -479,15 +731,34 @@ export default function App() {
     }));
   };
 
-  const handleToggleCriticalOp = (opId: string) => {
+  const handleToggleCriticalOp = async (opId: string) => {
+    const current = data.operations.find((o) => o.id === opId);
+    if (!current) return;
+    const nextVal = !current.is_critical;
+
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase
+        .from('ob_operations')
+        .update({ is_critical: nextVal })
+        .eq('id', opId);
+      if (error && !isMissingColumnError(error)) {
+        alert(error.message);
+        return;
+      }
+    }
+
     setData((prev) => ({
       ...prev,
-      operations: prev.operations.map((o) => (o.id === opId ? { ...o, is_critical: !o.is_critical } : o)),
+      operations: prev.operations.map((o) => (o.id === opId ? { ...o, is_critical: nextVal } : o)),
     }));
   };
 
   const handleApproveStd = async (standardId: string) => {
     const nowIso = new Date().toISOString();
+    const targetStd = data.standards.find((s) => s.id === standardId);
+    const linkedOrder = targetStd ? data.orders.find((o) => o.id === targetStd.order_style_id) : null;
+    const shouldMoveInPlanning = linkedOrder?.status === 'Open';
+
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase
         .from('ie_style_standards')
@@ -496,6 +767,9 @@ export default function App() {
       if (error) {
         alert(error.message);
         return;
+      }
+      if (linkedOrder && shouldMoveInPlanning) {
+        await syncOrderStatusInDb(linkedOrder.id, 'In Planning');
       }
       await loadFromSupabase(profile);
       return;
@@ -508,12 +782,28 @@ export default function App() {
         standards: prev.standards.map((s) =>
           s.id === standardId ? { ...s, status: 'APPROVED', approved_by: profile.full_name, approved_at: nowIso } : s,
         ),
+        orders:
+          linkedOrder && shouldMoveInPlanning
+            ? prev.orders.map((o) => (o.id === linkedOrder.id ? { ...o, status: 'In Planning' } : o))
+            : prev.orders,
         auditLogs: appendAudit(prev, 'ie_style_standards', standardId, 'APPROVE', { status: oldStd?.status }, { status: 'APPROVED', smv: oldStd?.smv }),
       };
     });
   };
 
   const handleAddProduction = async (entry: Omit<HourlyProduction, 'id' | 'version'>) => {
+    const targetOrder = data.orders.find((o) => o.id === entry.order_style_id);
+    const prevGoodQty = data.production
+      .filter((p) => p.order_style_id === entry.order_style_id)
+      .reduce((sum, p) => sum + p.good_qty, 0);
+    const totalGoodQty = prevGoodQty + entry.good_qty;
+    const nextStatus: OrderStyle['status'] | null =
+      targetOrder && entry.good_qty > 0
+        ? totalGoodQty >= targetOrder.qty
+          ? 'Completed'
+          : 'Running'
+        : targetOrder?.status ?? null;
+
     if (isSupabaseConfigured && supabase && entry.sync_status !== 'PENDING') {
       const { error } = await supabase.rpc('upsert_offline_production_log', {
         p_client_sync_id: entry.client_sync_id,
@@ -533,6 +823,9 @@ export default function App() {
         alert(error.message);
         return;
       }
+      if (targetOrder && nextStatus && targetOrder.status !== nextStatus) {
+        await syncOrderStatusInDb(targetOrder.id, nextStatus);
+      }
       await loadFromSupabase(profile);
       return;
     }
@@ -541,7 +834,16 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       production: [...prev.production, { ...entry, id, version: 1 }],
-      auditLogs: appendAudit(prev, 'hourly_production', id, 'UPSERT_OFFLINE', null, { line_id: entry.line_id, good_qty: entry.good_qty, slot: entry.hour_slot }),
+      orders:
+        targetOrder && nextStatus
+          ? prev.orders.map((o) => (o.id === targetOrder.id ? { ...o, status: nextStatus } : o))
+          : prev.orders,
+      auditLogs: appendAudit(prev, 'hourly_production', id, 'UPSERT_OFFLINE', null, {
+        line_id: entry.line_id,
+        good_qty: entry.good_qty,
+        slot: entry.hour_slot,
+        order_status_after: nextStatus,
+      }),
     }));
   };
 
@@ -664,10 +966,28 @@ export default function App() {
         </div>
       )}
       {route === 'dashboard' && <DashboardPage data={data} onNavigate={setRoute} />}
-      {route === 'orders' && <OrdersPage data={data} role={profile.role} onAddOrder={handleAddOrder} />}
+      {route === 'orders' && (
+        <OrdersPage
+          data={data}
+          role={profile.role}
+          onAddOrder={handleAddOrder}
+          onUpdateOrder={handleUpdateOrder}
+          onUpdateOrderStatus={handleUpdateOrderStatus}
+          onDeleteOrder={handleDeleteOrder}
+          onQuickAssignLine={handleQuickAssignLine}
+          onQuickOpenIe={handleQuickOpenIe}
+        />
+      )}
       {route === 'capacity' && <CapacityPage data={data} />}
       {route === 'loading' && (
-        <LineLoadingPage data={data} role={profile.role} onAddPlan={handleAddPlan} onDeletePlan={handleDeletePlan} />
+        <LineLoadingPage
+          data={data}
+          role={profile.role}
+          onAddPlan={handleAddPlan}
+          onDeletePlan={handleDeletePlan}
+          preselectedOrderId={pendingAssignOrderId}
+          onClearPreselect={() => setPendingAssignOrderId(null)}
+        />
       )}
       {route === 'ie' && (
         <IeStandardsPage
@@ -677,6 +997,8 @@ export default function App() {
           onDeleteOp={handleDeleteOp}
           onToggleCriticalOp={handleToggleCriticalOp}
           onApproveStd={handleApproveStd}
+          preselectedOrderId={pendingIeOrderId}
+          onClearPreselect={() => setPendingIeOrderId(null)}
         />
       )}
       {route === 'sops' && (

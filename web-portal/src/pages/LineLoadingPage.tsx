@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Download, Plus, Trash2 } from 'lucide-react';
 import type { ChangeoverType, ErpDataset, LineLoadingPlan, UserRole } from '../types/erp';
 import {
@@ -20,15 +20,25 @@ import {
 import { StatusBadge } from '../components/StatusBadge';
 import { TODAY_ISO } from '../data/seedData';
 import { downloadCsv } from '../lib/exportCsv';
+import { getOrderAllocationSummary } from '../lib/orderLifecycle';
 
 interface Props {
   data: ErpDataset;
   role: UserRole;
   onAddPlan: (plan: LineLoadingPlan) => void;
   onDeletePlan: (id: string) => void;
+  preselectedOrderId?: string | null;
+  onClearPreselect?: () => void;
 }
 
-export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDeletePlan }) => {
+export const LineLoadingPage: React.FC<Props> = ({
+  data,
+  role,
+  onAddPlan,
+  onDeletePlan,
+  preselectedOrderId,
+  onClearPreselect,
+}) => {
   const canWrite = role === 'admin' || role === 'planner';
   const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
   const startHorizon = addDaysIso(TODAY_ISO, -4);
@@ -49,15 +59,48 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
   const [shiftId, setShiftId] = useState(data.shifts[1]?.id ?? data.shifts[0]?.id ?? '');
   const [startDate, setStartDate] = useState(TODAY_ISO);
   const [qty, setQty] = useState(approvedOrders[0]?.qty ?? 10000);
+  const [allowOverAllocation, setAllowOverAllocation] = useState(false);
   const [isRepeatStyle, setIsRepeatStyle] = useState(false);
   const [changeoverType, setChangeoverType] = useState<ChangeoverType>('STANDARD');
   const [prevBalanceQty, setPrevBalanceQty] = useState(0);
   const [prevDailyOutput, setPrevDailyOutput] = useState(800);
 
+  // Keep selected orderId valid as approved styles change or when routed from Orders page
+  useEffect(() => {
+    if (preselectedOrderId) {
+      const target = approvedOrders.find((o) => o.id === preselectedOrderId);
+      if (target) {
+        const alloc = getOrderAllocationSummary(target.id, target.qty, data.plans, data.lines, data.production);
+        setOrderId(target.id);
+        setQty(alloc.remainingQty > 0 ? alloc.remainingQty : target.qty);
+        setAllowOverAllocation(false);
+        setShowModal(true);
+      }
+      onClearPreselect?.();
+      return;
+    }
+    if (approvedOrders.length > 0 && !approvedOrders.some((o) => o.id === orderId)) {
+      const first = approvedOrders[0];
+      const alloc = getOrderAllocationSummary(first.id, first.qty, data.plans, data.lines, data.production);
+      setOrderId(first.id);
+      setQty(alloc.remainingQty > 0 ? alloc.remainingQty : first.qty);
+    }
+  }, [preselectedOrderId, approvedOrders, orderId, data.plans, data.lines, data.production, onClearPreselect]);
+
   const selectedShift = data.shifts.find((s) => s.id === shiftId);
   const selectedLine = data.lines.find((l) => l.id === lineId);
+  const selectedOrder = approvedOrders.find((o) => o.id === orderId);
   const selectedStd = data.standards.find((s) => s.order_style_id === orderId && s.status === 'APPROVED');
   const blockedDraftCount = data.orders.length - approvedOrders.length;
+
+  const selectedAlloc = useMemo(
+    () =>
+      selectedOrder
+        ? getOrderAllocationSummary(selectedOrder.id, selectedOrder.qty, data.plans, data.lines, data.production)
+        : null,
+    [selectedOrder, data.plans, data.lines, data.production],
+  );
+  const willOverAllocate = Boolean(selectedAlloc && qty > Math.max(0, selectedAlloc.remainingQty));
 
   // Auto-check if this style ran on this line within the last 6 weeks (42 days)
   const autoRepeatDetected = useMemo(() => {
@@ -99,6 +142,7 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
   const handleAllocate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedLine || !selectedStd || !selectedShift || !previewRamp) return;
+    if (willOverAllocate && !allowOverAllocation) return;
 
     const util = capacityUtilizationPct(requiredMinutes(qty, selectedStd.smv), previewRamp.effectiveNetCapacityMin);
 
@@ -117,6 +161,7 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
       feeding_time_min: feedingMin,
       prev_balance_shifted: firstDayInfo.shiftedToNextDay,
     });
+    setAllowOverAllocation(false);
     setShowModal(false);
   };
 
@@ -369,8 +414,28 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
               </label>
               <label className="block">
                 <span className="font-semibold text-slate-700">Approved Style</span>
-                <select value={orderId} onChange={(e) => { setOrderId(e.target.value); setQty(approvedOrders.find((o) => o.id === e.target.value)?.qty ?? qty); }} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
-                  {approvedOrders.map((o) => <option key={o.id} value={o.id}>{o.style_id} ({o.po_no})</option>)}
+                <select
+                  value={orderId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setOrderId(nextId);
+                    setAllowOverAllocation(false);
+                    const ord = approvedOrders.find((o) => o.id === nextId);
+                    if (ord) {
+                      const alloc = getOrderAllocationSummary(ord.id, ord.qty, data.plans, data.lines, data.production);
+                      setQty(alloc.remainingQty > 0 ? alloc.remainingQty : ord.qty);
+                    }
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                >
+                  {approvedOrders.map((o) => {
+                    const alloc = getOrderAllocationSummary(o.id, o.qty, data.plans, data.lines, data.production);
+                    return (
+                      <option key={o.id} value={o.id}>
+                        {o.style_id} ({o.po_no}) — {fmtInt(Math.max(0, alloc.remainingQty))} left
+                      </option>
+                    );
+                  })}
                 </select>
               </label>
               <label className="col-span-2 block">
@@ -412,6 +477,30 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
               </label>
             </div>
 
+            {/* Remaining Qty / Over-Allocation Guard */}
+            {selectedAlloc && selectedOrder && (
+              <div className={`rounded-xl border p-3 text-[11px] ${willOverAllocate ? 'border-red-200 bg-red-50 text-red-900' : 'border-slate-200 bg-slate-50 text-slate-700'}`}>
+                <div className="flex flex-wrap justify-between gap-2 font-semibold">
+                  <span>Order Qty: {fmtInt(selectedOrder.qty)} pcs</span>
+                  <span>Allocated: {fmtInt(selectedAlloc.allocatedQty)} pcs</span>
+                  <span className={selectedAlloc.remainingQty <= 0 ? 'text-amber-700' : 'text-emerald-700'}>
+                    Remaining: {fmtInt(Math.max(0, selectedAlloc.remainingQty))} pcs
+                  </span>
+                </div>
+                {willOverAllocate && (
+                  <label className="mt-2 flex cursor-pointer items-center gap-2 font-semibold text-red-800">
+                    <input
+                      type="checkbox"
+                      checked={allowOverAllocation}
+                      onChange={(e) => setAllowOverAllocation(e.target.checked)}
+                      className="h-4 w-4 accent-red-600"
+                    />
+                    Qty exceeds remaining PO balance by {fmtInt(qty - Math.max(0, selectedAlloc.remainingQty))} pcs — allow intentional buffer / over-allocation
+                  </label>
+                )}
+              </div>
+            )}
+
             {/* Live SOP Engine Summary */}
             <div className="rounded-xl bg-[#162238] p-3.5 text-[11px] text-slate-200">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -433,11 +522,28 @@ export const LineLoadingPage: React.FC<Props> = ({ data, role, onAddPlan, onDele
                   </span>
                 )}
               </div>
+              <div className="mt-1 text-[10px] text-slate-300">
+                Order Status will auto-update to{' '}
+                <strong className="text-emerald-300">
+                  {selectedOrder?.status === 'Completed'
+                    ? 'Completed'
+                    : firstDayInfo.effectiveStartIso <= TODAY_ISO
+                      ? 'Running'
+                      : 'Planned'}
+                </strong>{' '}
+                on save.
+              </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowModal(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
-              <button type="submit" className="rounded-lg bg-[#087F8C] px-4 py-2 text-xs font-bold text-white hover:bg-[#06636D]">Create Plan</button>
+              <button
+                type="submit"
+                disabled={approvedOrders.length === 0 || (willOverAllocate && !allowOverAllocation)}
+                className="rounded-lg bg-[#087F8C] px-4 py-2 text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Create Plan
+              </button>
             </div>
           </form>
         </div>

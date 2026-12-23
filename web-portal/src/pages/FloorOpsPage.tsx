@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { CloudOff, RefreshCw, Save, Wifi } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { AlertTriangle, CloudOff, RefreshCw, Save, Wifi } from 'lucide-react';
 import type { ErpDataset, HourlyProduction, UserRole } from '../types/erp';
 import {
   directManpower,
@@ -46,7 +46,40 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
   const [nptReason, setNptReason] = useState(NPT_REASON_CATALOG[0]);
   const [remarks, setRemarks] = useState('');
 
-  const smv = data.standards.find((s) => s.order_style_id === orderId)?.smv ?? 18;
+  const assignedOrderIds = useMemo(
+    () => new Set(data.plans.filter((p) => p.line_id === lineId).map((p) => p.order_style_id)),
+    [data.plans, lineId],
+  );
+  const assignedOrders = useMemo(
+    () => data.orders.filter((o) => assignedOrderIds.has(o.id)),
+    [data.orders, assignedOrderIds],
+  );
+  const otherOrders = useMemo(
+    () => data.orders.filter((o) => !assignedOrderIds.has(o.id)),
+    [data.orders, assignedOrderIds],
+  );
+
+  const selectedLine = data.lines.find((l) => l.id === lineId);
+  const selectedOrder = data.orders.find((o) => o.id === orderId);
+  const selectedStd = data.standards.find((s) => s.order_style_id === orderId);
+  const isAssignedToLine = assignedOrderIds.has(orderId);
+  const isDraftSmv = selectedStd?.status !== 'APPROVED';
+
+  const priorGoodQty = useMemo(
+    () =>
+      data.production
+        .filter((p) => p.order_style_id === orderId)
+        .reduce((sum, p) => sum + p.good_qty, 0),
+    [data.production, orderId],
+  );
+  const projectedStatus =
+    selectedOrder && goodQty > 0
+      ? priorGoodQty + goodQty >= selectedOrder.qty
+        ? 'Completed'
+        : 'Running'
+      : selectedOrder?.status ?? 'Open';
+
+  const smv = selectedStd?.smv ?? 18;
   const m = directManpower(operators, helpers);
   const gross = grossAvailableMinutes(m, 1);
   const net = netAvailableMinutes(gross, nptMin);
@@ -62,6 +95,10 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
     if (l) {
       setOperators(l.std_operators);
       setHelpers(l.std_helpers);
+    }
+    const linePlanOrder = data.plans.find((p) => p.line_id === newLineId)?.order_style_id;
+    if (linePlanOrder) {
+      setOrderId(linePlanOrder);
     }
   };
 
@@ -134,9 +171,20 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
             <label className="block">
               <span className="font-semibold text-slate-700">Style / PO</span>
               <select value={orderId} onChange={(e) => setOrderId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
-                {data.orders.map((o) => (
-                  <option key={o.id} value={o.id}>{o.style_id} ({o.po_no})</option>
-                ))}
+                {assignedOrders.length > 0 && (
+                  <optgroup label={`Assigned to Line ${selectedLine?.code ?? ''}`}>
+                    {assignedOrders.map((o) => (
+                      <option key={o.id} value={o.id}>{o.style_id} ({o.po_no}) · {o.status}</option>
+                    ))}
+                  </optgroup>
+                )}
+                {otherOrders.length > 0 && (
+                  <optgroup label="Other / Unassigned Styles">
+                    {otherOrders.map((o) => (
+                      <option key={o.id} value={o.id}>{o.style_id} ({o.po_no}) · {o.status}</option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </label>
             <label className="block">
@@ -173,6 +221,20 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
             </label>
           </div>
 
+          {(!isAssignedToLine || isDraftSmv) && selectedOrder && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                <strong>Notice:</strong>{' '}
+                {isDraftSmv && !isAssignedToLine
+                  ? `${selectedOrder.style_id} has a DRAFT SMV and is not assigned to Line ${selectedLine?.code ?? ''}.`
+                  : isDraftSmv
+                    ? `${selectedOrder.style_id} SMV is still DRAFT — efficiency preview uses estimated SMV.`
+                    : `${selectedOrder.style_id} is not loaded on Line ${selectedLine?.code ?? ''} in Line Loading Gantt.`}
+              </span>
+            </div>
+          )}
+
           <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3 text-center text-xs">
             <div>
               <div className="text-[10px] font-bold uppercase text-slate-400">Total M</div>
@@ -187,6 +249,13 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
               <div className="tnum font-extrabold text-emerald-700">{fmtPct(nEff)}</div>
             </div>
           </div>
+
+          {selectedOrder && goodQty > 0 && (
+            <div className="text-center text-[11px] text-slate-500">
+              Saving will auto-set <strong className="text-slate-800">{selectedOrder.style_id}</strong> status →{' '}
+              <strong className="text-emerald-700">{projectedStatus}</strong> ({priorGoodQty + goodQty} / {selectedOrder.qty} pcs)
+            </div>
+          )}
 
           {canWrite && (
             <button type="submit" className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#087F8C] text-xs font-bold text-white hover:bg-[#06636D]">
