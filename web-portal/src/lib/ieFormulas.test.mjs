@@ -124,3 +124,13 @@ test('Audit Fix 3: Shift net hours calculation handles overnight wrap', () => {
   assert.deepEqual(calc('22:00', '06:00', 30), { netHours: 7.5, wrap: true });
 });
 
+test('Step 2: FULL_DAY summary entries use shift hours; hourly slots use 1h', () => {
+  const entryHrs = (slot, shiftHrs = 10) => (slot === 'FULL_DAY' ? (shiftHrs > 0 ? shiftHrs : 10) : 1);
+  assert.equal(entryHrs('08:00-09:00', 10), 1);
+  assert.equal(entryHrs('FULL_DAY', 10), 10);
+  assert.equal(entryHrs('FULL_DAY', 8), 8);
+  // Daily summary efficiency check: 700 pcs * 18 SMV / (35M * 10h * 60) = 60.00%
+  const gross = 35 * entryHrs('FULL_DAY', 10) * 60;
+  const eff = ((700 * 18) / gross) * 100;
+  assert.ok(Math.abs(eff - 60.0) < 0.01);
+});

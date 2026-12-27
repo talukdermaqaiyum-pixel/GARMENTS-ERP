@@ -18,10 +18,12 @@ import {
   dhuPct,
   directManpower,
   earnedMinutes,
+  entryWorkingHours,
   fmtInt,
   fmtPct,
   grossAvailableMinutes,
   grossEfficiencyPct,
+  isFullDaySlot,
   isWorkingDayIso,
   netAvailableMinutes,
   netEfficiencyPct,
@@ -59,6 +61,10 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
 
   const getSmv = (orderId: string) =>
     data.standards.find((s) => s.order_style_id === orderId)?.smv ?? 18;
+  const getShiftHours = (lineId: string, orderId: string) => {
+    const plan = data.plans.find((p) => p.line_id === lineId && p.order_style_id === orderId);
+    return plan ? (data.shifts.find((sh) => sh.id === plan.shift_id)?.net_hours ?? 10) : 10;
+  };
 
   const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
 
@@ -79,9 +85,16 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
     const good = todayProd.reduce((s, e) => s + e.good_qty, 0);
     const earned = todayProd.reduce((s, e) => s + earnedMinutes(e.good_qty, getSmv(e.order_style_id)), 0);
     const gross = todayProd.reduce(
-      (s, e) => s + grossAvailableMinutes(directManpower(e.operators, e.helpers), 1),
+      (s, e) =>
+        s +
+        grossAvailableMinutes(
+          directManpower(e.operators, e.helpers),
+          entryWorkingHours(e.hour_slot, getShiftHours(e.line_id, e.order_style_id)),
+        ),
       0,
     );
+    const dailyCount = todayProd.filter((e) => isFullDaySlot(e.hour_slot)).length;
+    const hourlyCount = todayProd.length - dailyCount;
     const npt = todayProd.reduce((s, e) => s + e.npt_min, 0);
     const net = netAvailableMinutes(gross, npt);
     const checked = todayQc.reduce((s, q) => s + q.checked, 0);
@@ -117,6 +130,8 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
 
     return {
       good,
+      dailyCount,
+      hourlyCount,
       grossEff: grossEfficiencyPct(earned, gross),
       netEff: netEfficiencyPct(earned, net),
       nptPctVal: nptPct(npt, gross),
@@ -130,7 +145,7 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
       }),
       overbookedPlans: activePlans.filter((p) => p.utilization_pct > 100),
     };
-  }, [todayProd, todayQc, activePlans, data.lines, data.shifts, data.orders, holidaySet]);
+  }, [todayProd, todayQc, activePlans, data.lines, data.shifts, data.orders, data.plans, data.standards, holidaySet]);
 
   // Real last-6-working-days trend computed from active plans ramp-up schedules + logged production
   const trendData = useMemo(() => {
@@ -266,7 +281,13 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
         <KpiCard
           label="Good Output Today"
           value={`${fmtInt(totals.good)} pcs`}
-          sub={`${todayProd.length} logged hour slots`}
+          sub={
+            totals.dailyCount > 0 && totals.hourlyCount > 0
+              ? `${totals.hourlyCount} hourly · ${totals.dailyCount} daily`
+              : totals.dailyCount > 0
+                ? `${totals.dailyCount} daily line ${totals.dailyCount === 1 ? 'summary' : 'summaries'}`
+                : `${totals.hourlyCount} logged hour slots`
+          }
           icon={Factory}
           iconClass="bg-teal-50 text-teal-700"
         />
@@ -383,7 +404,15 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
               const lp = todayProd.filter((p) => p.line_id === line.id);
               const good = lp.reduce((s, e) => s + e.good_qty, 0);
               const earned = lp.reduce((s, e) => s + earnedMinutes(e.good_qty, getSmv(e.order_style_id)), 0);
-              const gross = lp.reduce((s, e) => s + grossAvailableMinutes(directManpower(e.operators, e.helpers), 1), 0);
+              const gross = lp.reduce(
+                (s, e) =>
+                  s +
+                  grossAvailableMinutes(
+                    directManpower(e.operators, e.helpers),
+                    entryWorkingHours(e.hour_slot, getShiftHours(e.line_id, e.order_style_id)),
+                  ),
+                0,
+              );
               const npt = lp.reduce((s, e) => s + e.npt_min, 0);
               const eff = netEfficiencyPct(earned, netAvailableMinutes(gross, npt));
               return (

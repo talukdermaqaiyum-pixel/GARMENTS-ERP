@@ -1,22 +1,47 @@
-import React, { useMemo, useState } from 'react';
-import { AlertTriangle, CloudOff, RefreshCw, Save, Wifi } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  CloudOff,
+  Pencil,
+  RefreshCw,
+  Save,
+  Trash2,
+  Wifi,
+  X,
+} from 'lucide-react';
 import type { ErpDataset, HourlyProduction, UserRole } from '../types/erp';
 import {
+  FULL_DAY_SLOT,
+  addDaysIso,
+  dailyTarget,
   directManpower,
   earnedMinutes,
+  entryWorkingHours,
+  fmtInt,
   fmtPct,
+  formatSlotLabel,
   grossAvailableMinutes,
   grossEfficiencyPct,
+  hourlyTarget,
+  isFullDaySlot,
   netAvailableMinutes,
   netEfficiencyPct,
+  standardPeakPlanEffPct,
+  standardPlanningLadder,
+  workingDaysBetweenIso,
 } from '../lib/ieFormulas';
 import { NPT_REASON_CATALOG, TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
+import { DailyBulkSheet, type PlanTargetInfo } from '../components/DailyBulkSheet';
 
 interface Props {
   data: ErpDataset;
   role: UserRole;
-  onAddProduction: (entry: Omit<HourlyProduction, 'id' | 'version'>) => void;
+  onAddProduction: (entry: Omit<HourlyProduction, 'id' | 'version'>, editEntryId?: string) => void;
+  onDeleteProduction: (entryId: string) => void;
   onSyncPending: () => void;
 }
 
@@ -33,9 +58,21 @@ const SLOTS = [
   '18:00-19:00',
 ];
 
-export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onSyncPending }) => {
+export const FloorOpsPage: React.FC<Props> = ({
+  data,
+  role,
+  onAddProduction,
+  onDeleteProduction,
+  onSyncPending,
+}) => {
   const canWrite = role === 'admin' || role === 'supervisor';
+  const formRef = useRef<HTMLFormElement | null>(null);
+
   const [offlineMode, setOfflineMode] = useState(false);
+  const [selectedDate, setSelectedDate] = useState(TODAY_ISO);
+  const [entryMode, setEntryMode] = useState<'hourly' | 'daily'>('hourly');
+
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [lineId, setLineId] = useState(data.lines[0]?.id ?? '');
   const [orderId, setOrderId] = useState(data.orders[0]?.id ?? '');
   const [hourSlot, setHourSlot] = useState('15:00-16:00');
@@ -45,6 +82,42 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
   const [nptMin, setNptMin] = useState(0);
   const [nptReason, setNptReason] = useState(NPT_REASON_CATALOG[0]);
   const [remarks, setRemarks] = useState('');
+
+  // Table filters
+  const [dateScope, setDateScope] = useState<'selected' | 'all'>('selected');
+  const [filterLineId, setFilterLineId] = useState<string>('ALL');
+  const [filterMode, setFilterMode] = useState<'all' | 'hourly' | 'daily'>('all');
+
+  const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
+
+  const getPlanTarget = (targetLineId: string, targetOrderId: string, dateIso: string): PlanTargetInfo => {
+    const std = data.standards.find((s) => s.order_style_id === targetOrderId);
+    const smv = std?.smv ?? 18;
+    const effPct = std?.target_eff ?? standardPeakPlanEffPct(smv);
+    const plan = data.plans.find(
+      (p) => p.line_id === targetLineId && p.order_style_id === targetOrderId,
+    );
+    const shiftHours = plan
+      ? (data.shifts.find((sh) => sh.id === plan.shift_id)?.net_hours ?? 10)
+      : 10;
+    const isRepeat = Boolean(plan?.is_repeat_style);
+    const line = data.lines.find((l) => l.id === targetLineId);
+    const lineM = line ? directManpower(line.std_operators, line.std_helpers) : 0;
+
+    let curvePct = 100;
+    if (plan && plan.start_date <= dateIso) {
+      const wd = workingDaysBetweenIso(plan.start_date, dateIso, holidaySet);
+      const ladder = standardPlanningLadder(smv, isRepeat);
+      if (wd >= 1 && ladder.length > 0) {
+        curvePct = ladder[Math.min(wd - 1, ladder.length - 1)];
+      }
+    }
+
+    const dailyTargetQty = dailyTarget(lineM, shiftHours, effPct, curvePct, smv);
+    return { dailyTargetQty, shiftHours, curvePct, effPct, smv, isRepeat };
+  };
+
+  const activeSlot = entryMode === 'daily' ? FULL_DAY_SLOT : hourSlot;
 
   const assignedOrderIds = useMemo(
     () => new Set(data.plans.filter((p) => p.line_id === lineId).map((p) => p.order_style_id)),
@@ -65,42 +138,134 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
   const isAssignedToLine = assignedOrderIds.has(orderId);
   const isDraftSmv = selectedStd?.status !== 'APPROVED';
 
+  const planInfo = useMemo(
+    () => getPlanTarget(lineId, orderId, selectedDate),
+    [lineId, orderId, selectedDate, data.standards, data.plans, data.shifts, data.lines, holidaySet],
+  );
+
   const existingSlot = useMemo(
     () =>
       data.production.find(
         (p) =>
+          p.id !== editingId &&
           p.line_id === lineId &&
           p.order_style_id === orderId &&
-          p.date === TODAY_ISO &&
-          p.hour_slot === hourSlot,
+          p.date === selectedDate &&
+          p.hour_slot === activeSlot,
       ),
-    [data.production, lineId, orderId, hourSlot],
+    [data.production, editingId, lineId, orderId, selectedDate, activeSlot],
+  );
+
+  const editingEntry = useMemo(
+    () => (editingId ? data.production.find((p) => p.id === editingId) ?? null : null),
+    [data.production, editingId],
+  );
+
+  const sameDayConflictCount = useMemo(
+    () =>
+      data.production.filter(
+        (p) =>
+          p.id !== editingId &&
+          p.line_id === lineId &&
+          p.order_style_id === orderId &&
+          p.date === selectedDate &&
+          (entryMode === 'daily' ? !isFullDaySlot(p.hour_slot) : isFullDaySlot(p.hour_slot)),
+      ).length,
+    [data.production, editingId, lineId, orderId, selectedDate, entryMode],
+  );
+
+  const loggedTodayOnLineOrder = useMemo(
+    () =>
+      data.production
+        .filter(
+          (p) =>
+            p.id !== editingId &&
+            p.id !== existingSlot?.id &&
+            p.line_id === lineId &&
+            p.order_style_id === orderId &&
+            p.date === selectedDate,
+        )
+        .reduce((sum, p) => sum + p.good_qty, 0),
+    [data.production, editingId, existingSlot, lineId, orderId, selectedDate],
   );
 
   const priorGoodQty = useMemo(
     () =>
       data.production
-        .filter((p) => p.order_style_id === orderId && p.id !== existingSlot?.id)
+        .filter((p) => p.order_style_id === orderId && p.id !== editingId && p.id !== existingSlot?.id)
         .reduce((sum, p) => sum + p.good_qty, 0),
-    [data.production, orderId, existingSlot],
+    [data.production, orderId, editingId, existingSlot],
   );
-  const projectedStatus =
-    selectedOrder && goodQty > 0
-      ? priorGoodQty + goodQty >= selectedOrder.qty
-        ? 'Completed'
-        : 'Running'
-      : selectedOrder?.status ?? 'Open';
 
-  const smv = selectedStd?.smv ?? 18;
+  const projectedStatus =
+    selectedOrder && priorGoodQty + goodQty >= selectedOrder.qty
+      ? 'Completed'
+      : priorGoodQty + goodQty > 0
+        ? 'Running'
+        : selectedOrder?.status ?? 'Open';
+
   const m = directManpower(operators, helpers);
-  const gross = grossAvailableMinutes(m, 1);
+  const activeHours = entryWorkingHours(activeSlot, planInfo.shiftHours);
+  const gross = grossAvailableMinutes(m, activeHours);
   const nptExceedsGross = nptMin > gross;
   const net = netAvailableMinutes(gross, nptMin);
-  const earned = earnedMinutes(goodQty, smv);
+  const earned = earnedMinutes(goodQty, planInfo.smv);
   const gEff = grossEfficiencyPct(earned, gross);
   const nEff = netEfficiencyPct(earned, net);
 
+  const actualHourlyTarget = hourlyTarget(
+    m,
+    planInfo.shiftHours,
+    planInfo.effPct,
+    planInfo.curvePct,
+    planInfo.smv,
+  );
+  const projectedDayTotal = loggedTodayOnLineOrder + Math.max(0, goodQty);
+  const dayVariance = projectedDayTotal - planInfo.dailyTargetQty;
+  const orderBalanceAfter = selectedOrder ? selectedOrder.qty - (priorGoodQty + Math.max(0, goodQty)) : 0;
+
   const pendingCount = data.production.filter((p) => p.sync_status === 'PENDING').length;
+  const syncedOnDate = data.production.filter(
+    (p) => p.date === selectedDate && p.sync_status !== 'PENDING',
+  ).length;
+
+  const filteredLog = useMemo(() => {
+    return [...data.production]
+      .filter((p) => {
+        if (dateScope === 'selected' && p.date !== selectedDate) return false;
+        if (filterLineId !== 'ALL' && p.line_id !== filterLineId) return false;
+        if (filterMode === 'hourly' && isFullDaySlot(p.hour_slot)) return false;
+        if (filterMode === 'daily' && !isFullDaySlot(p.hour_slot)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.date !== b.date) return b.date.localeCompare(a.date);
+        if (a.hour_slot !== b.hour_slot) return b.hour_slot.localeCompare(a.hour_slot);
+        return a.line_id.localeCompare(b.line_id);
+      });
+  }, [data.production, dateScope, selectedDate, filterLineId, filterMode]);
+
+  const filteredStats = useMemo(() => {
+    let totalQty = 0;
+    let totalNpt = 0;
+    let earnedSum = 0;
+    let netSum = 0;
+    filteredLog.forEach((p) => {
+      totalQty += p.good_qty;
+      totalNpt += p.npt_min;
+      const info = getPlanTarget(p.line_id, p.order_style_id, p.date);
+      const hrs = entryWorkingHours(p.hour_slot, info.shiftHours);
+      const gr = grossAvailableMinutes(directManpower(p.operators, p.helpers), hrs);
+      earnedSum += earnedMinutes(p.good_qty, info.smv);
+      netSum += netAvailableMinutes(gr, p.npt_min);
+    });
+    return { totalQty, totalNpt, avgNetEff: netEfficiencyPct(earnedSum, netSum) };
+  }, [filteredLog, data.standards, data.plans, data.shifts, data.lines, holidaySet]);
+
+  const resetEdit = () => {
+    setEditingId(null);
+    setRemarks('');
+  };
 
   const handleLineChange = (newLineId: string) => {
     setLineId(newLineId);
@@ -115,43 +280,80 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
     }
   };
 
+  const handleStartEdit = (row: HourlyProduction) => {
+    setEditingId(row.id);
+    setSelectedDate(row.date);
+    setEntryMode(isFullDaySlot(row.hour_slot) ? 'daily' : 'hourly');
+    if (!isFullDaySlot(row.hour_slot)) {
+      setHourSlot(row.hour_slot);
+    }
+    setLineId(row.line_id);
+    setOrderId(row.order_style_id);
+    setGoodQty(row.good_qty);
+    setOperators(row.operators);
+    setHelpers(row.helpers);
+    setNptMin(row.npt_min);
+    setNptReason(row.npt_reason_name ?? NPT_REASON_CATALOG[0]);
+    setRemarks(row.remarks ?? '');
+    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleDeleteRow = (row: HourlyProduction) => {
+    const lineCode = data.lines.find((l) => l.id === row.line_id)?.code ?? row.line_id;
+    const styleId = data.orders.find((o) => o.id === row.order_style_id)?.style_id ?? row.order_style_id;
+    const ok = window.confirm(
+      `Delete entry?\n\nLine ${lineCode} · ${styleId}\n${row.date} · ${formatSlotLabel(row.hour_slot)}\nGood Qty: ${row.good_qty} pcs`,
+    );
+    if (!ok) return;
+    if (editingId === row.id) resetEdit();
+    onDeleteProduction(row.id);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite || nptExceedsGross) return;
-    const syncId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-      ? crypto.randomUUID()
-      : `sync-${Date.now()}`;
-    onAddProduction({
-      client_sync_id: syncId,
-      line_id: lineId,
-      order_style_id: orderId,
-      date: TODAY_ISO,
-      hour_slot: hourSlot,
-      good_qty: Math.max(0, goodQty),
-      operators: Math.max(0, operators),
-      helpers: Math.max(0, helpers),
-      npt_min: Math.max(0, nptMin),
-      npt_reason_name: nptMin > 0 ? nptReason : null,
-      remarks: remarks.trim(),
-      sync_status: offlineMode ? 'PENDING' : 'SYNCED',
-    });
-    setRemarks('');
+    const syncId =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `sync-${Date.now()}`;
+    onAddProduction(
+      {
+        client_sync_id: syncId,
+        line_id: lineId,
+        order_style_id: orderId,
+        date: selectedDate,
+        hour_slot: activeSlot,
+        good_qty: Math.max(0, goodQty),
+        operators: Math.max(0, operators),
+        helpers: Math.max(0, helpers),
+        npt_min: Math.max(0, nptMin),
+        npt_reason_name: nptMin > 0 ? nptReason : null,
+        remarks: remarks.trim(),
+        sync_status: offlineMode ? 'PENDING' : 'SYNCED',
+      },
+      editingId ?? existingSlot?.id,
+    );
+    resetEdit();
   };
 
   return (
     <div className="space-y-6">
+      {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">
             Floor Operations (Offline-First)
           </div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Hourly Production Entry</h2>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900">
+            Hourly &amp; Daily Production Entry
+          </h2>
           <p className="text-xs text-slate-500">
-            Supervisor line entry with helper-inclusive manpower (M = operators + helpers), NPT tracking, and idempotent client_sync_id queue.
+            Date-aware floor logging with Hourly &amp; Daily Line-wise Bulk modes, live Target vs Actual context, Edit/Delete, and helper-inclusive manpower.
           </p>
         </div>
 
         <button
+          type="button"
           onClick={() => setOfflineMode((v) => !v)}
           className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg border px-3.5 text-xs font-bold transition ${
             offlineMode
@@ -164,73 +366,264 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
         </button>
       </div>
 
+      {/* Date Picker & Mode Switch Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <Calendar className="h-4 w-4 text-teal-700" />
+          <span className="text-xs font-bold text-slate-700">Production Date:</span>
+          <button
+            type="button"
+            onClick={() => setSelectedDate((d) => addDaysIso(d, -1))}
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50"
+            title="Previous Day"
+            aria-label="Previous Day"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <input
+            type="date"
+            value={selectedDate}
+            onChange={(e) => {
+              if (e.target.value) setSelectedDate(e.target.value);
+            }}
+            className="min-h-[36px] rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-900"
+          />
+          <button
+            type="button"
+            onClick={() => setSelectedDate((d) => addDaysIso(d, 1))}
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50"
+            title="Next Day"
+            aria-label="Next Day"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+          {selectedDate !== TODAY_ISO && (
+            <button
+              type="button"
+              onClick={() => setSelectedDate(TODAY_ISO)}
+              className="min-h-[36px] rounded-lg bg-slate-100 px-3 text-[11px] font-bold text-slate-700 hover:bg-slate-200"
+            >
+              Today
+            </button>
+          )}
+        </div>
+
+        <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+          <button
+            type="button"
+            onClick={() => {
+              setEntryMode('hourly');
+              if (editingId && editingEntry && isFullDaySlot(editingEntry.hour_slot)) resetEdit();
+            }}
+            className={`min-h-[36px] rounded-lg px-4 transition ${
+              entryMode === 'hourly'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Hourly Entry
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEntryMode('daily');
+              if (editingId && editingEntry && !isFullDaySlot(editingEntry.hour_slot)) resetEdit();
+            }}
+            className={`min-h-[36px] rounded-lg px-4 transition ${
+              entryMode === 'daily'
+                ? 'bg-white text-teal-800 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Daily Line Summary / Bulk
+          </button>
+        </div>
+      </div>
+
+      {/* Bulk Sheet (Daily Mode Only) */}
+      {entryMode === 'daily' && (
+        <DailyBulkSheet
+          data={data}
+          selectedDate={selectedDate}
+          canWrite={canWrite}
+          offlineMode={offlineMode}
+          getPlanTarget={getPlanTarget}
+          onSaveEntry={onAddProduction}
+        />
+      )}
+
+      {/* Single Entry Form + Context/Sync Sidebar */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
-        {/* Entry Form */}
-        <form onSubmit={handleSubmit} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900">Log Hourly Output</h3>
-            <StatusBadge label={canWrite ? 'Write Enabled' : 'Read Only'} tone={canWrite ? 'success' : 'neutral'} />
+        <form
+          ref={formRef}
+          onSubmit={handleSubmit}
+          className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900">
+              {editingEntry
+                ? 'Edit Logged Entry'
+                : entryMode === 'daily'
+                  ? 'Single Line Daily Summary (with Remarks / NPT Reason)'
+                  : 'Log Hourly Output'}
+            </h3>
+            <div className="flex items-center gap-2">
+              {editingEntry && (
+                <button
+                  type="button"
+                  onClick={resetEdit}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  <X className="h-3.5 w-3.5" /> Cancel Edit
+                </button>
+              )}
+              <StatusBadge label={canWrite ? 'Write Enabled' : 'Read Only'} tone={canWrite ? 'success' : 'neutral'} />
+            </div>
           </div>
+
+          {editingEntry && (
+            <div className="flex items-center justify-between rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900">
+              <span>
+                Editing <strong>Line {data.lines.find((l) => l.id === editingEntry.line_id)?.code}</strong>
+                {' · '}<strong>{editingEntry.date}</strong>
+                {' · '}<strong>{formatSlotLabel(editingEntry.hour_slot)}</strong>
+              </span>
+              <span className="text-[11px] font-semibold">Prev: {editingEntry.good_qty} pcs</span>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-3 text-xs">
             <label className="block">
               <span className="font-semibold text-slate-700">Sewing Line</span>
-              <select value={lineId} onChange={(e) => handleLineChange(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
+              <select
+                value={lineId}
+                onChange={(e) => handleLineChange(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+              >
                 {data.lines.map((l) => (
-                  <option key={l.id} value={l.id}>Line {l.code} (Std {l.std_operators}+{l.std_helpers}M)</option>
+                  <option key={l.id} value={l.id}>
+                    Line {l.code} (Std {l.std_operators}+{l.std_helpers}M)
+                  </option>
                 ))}
               </select>
             </label>
+
             <label className="block">
               <span className="font-semibold text-slate-700">Style / PO</span>
-              <select value={orderId} onChange={(e) => setOrderId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
+              <select
+                value={orderId}
+                onChange={(e) => setOrderId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+              >
                 {assignedOrders.length > 0 && (
                   <optgroup label={`Assigned to Line ${selectedLine?.code ?? ''}`}>
                     {assignedOrders.map((o) => (
-                      <option key={o.id} value={o.id}>{o.style_id} ({o.po_no}) · {o.status}</option>
+                      <option key={o.id} value={o.id}>
+                        {o.style_id} ({o.po_no}) · {o.status}
+                      </option>
                     ))}
                   </optgroup>
                 )}
                 {otherOrders.length > 0 && (
                   <optgroup label="Other / Unassigned Styles">
                     {otherOrders.map((o) => (
-                      <option key={o.id} value={o.id}>{o.style_id} ({o.po_no}) · {o.status}</option>
+                      <option key={o.id} value={o.id}>
+                        {o.style_id} ({o.po_no}) · {o.status}
+                      </option>
                     ))}
                   </optgroup>
                 )}
               </select>
             </label>
-            <label className="block">
-              <span className="font-semibold text-slate-700">Hour Slot</span>
-              <select value={hourSlot} onChange={(e) => setHourSlot(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
-                {SLOTS.map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </label>
+
+            {entryMode === 'hourly' ? (
+              <label className="block">
+                <span className="font-semibold text-slate-700">Hour Slot</span>
+                <select
+                  value={hourSlot}
+                  onChange={(e) => setHourSlot(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                >
+                  {SLOTS.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <div className="block">
+                <span className="font-semibold text-slate-700">Slot / Shift Hours</span>
+                <div className="mt-1 flex min-h-[38px] items-center justify-between rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 font-bold text-teal-900">
+                  <span>Daily Total</span>
+                  <span className="tnum text-[11px]">{planInfo.shiftHours}h shift</span>
+                </div>
+              </div>
+            )}
+
             <label className="block">
               <span className="font-semibold text-slate-700">Good Output (pcs)</span>
-              <input type="number" min={0} value={goodQty} onChange={(e) => setGoodQty(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-bold" />
+              <input
+                type="number"
+                min={0}
+                value={goodQty}
+                onChange={(e) => setGoodQty(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-bold"
+              />
             </label>
             <label className="block">
               <span className="font-semibold text-slate-700">Actual Operators</span>
-              <input type="number" min={0} value={operators} onChange={(e) => setOperators(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
+              <input
+                type="number"
+                min={0}
+                value={operators}
+                onChange={(e) => setOperators(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+              />
             </label>
             <label className="block">
               <span className="font-semibold text-slate-700">Actual Helpers</span>
-              <input type="number" min={0} value={helpers} onChange={(e) => setHelpers(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
+              <input
+                type="number"
+                min={0}
+                value={helpers}
+                onChange={(e) => setHelpers(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+              />
             </label>
             <label className="block">
               <span className="font-semibold text-slate-700">NPT (Man-Minutes)</span>
-              <input type="number" min={0} value={nptMin} onChange={(e) => setNptMin(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
+              <input
+                type="number"
+                min={0}
+                value={nptMin}
+                onChange={(e) => setNptMin(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+              />
             </label>
             <label className="block">
               <span className="font-semibold text-slate-700">NPT Reason</span>
-              <select disabled={nptMin <= 0} value={nptReason} onChange={(e) => setNptReason(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-50">
-                {NPT_REASON_CATALOG.map((r) => <option key={r} value={r}>{r}</option>)}
+              <select
+                disabled={nptMin <= 0}
+                value={nptReason}
+                onChange={(e) => setNptReason(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-50"
+              >
+                {NPT_REASON_CATALOG.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
               </select>
             </label>
             <label className="col-span-2 block">
               <span className="font-semibold text-slate-700">Remarks</span>
-              <input value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Optional line supervisor note..." className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
+              <input
+                value={remarks}
+                onChange={(e) => setRemarks(e.target.value)}
+                placeholder="Optional line supervisor note..."
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+              />
             </label>
           </div>
 
@@ -248,25 +641,40 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
             </div>
           )}
 
-          {nptExceedsGross && (
-            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-[11px] font-semibold text-red-900">
+          {sameDayConflictCount > 0 && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-[11px] text-amber-900">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
-                NPT ({nptMin} man-min) exceeds this hour&apos;s Gross Available Time ({gross} man-min = {m}M × 60). Please reduce NPT or check manpower.
+                <strong>Double-Count Warning:</strong>{' '}
+                {entryMode === 'daily'
+                  ? `${sameDayConflictCount} hourly slot entry/entries already exist for Line ${selectedLine?.code ?? ''} · ${selectedOrder?.style_id ?? ''} on ${selectedDate}. Avoid logging both Hourly and Daily Total for the same output.`
+                  : `A Daily Total (FULL_DAY) entry already exists for Line ${selectedLine?.code ?? ''} · ${selectedOrder?.style_id ?? ''} on ${selectedDate}. Delete or update it if switching to hourly logging.`}
               </span>
             </div>
           )}
 
-          {existingSlot && !nptExceedsGross && (
+          {nptExceedsGross && (
+            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-[11px] font-semibold text-red-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                NPT ({nptMin} man-min) exceeds available Gross Time ({gross} man-min = {m}M × {activeHours}h × 60). Reduce NPT or check manpower.
+              </span>
+            </div>
+          )}
+
+          {existingSlot && !editingEntry && !nptExceedsGross && (
             <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-[11px] text-blue-900">
-              <strong>Slot Already Logged:</strong> Saving will <strong>update</strong> the existing {hourSlot} entry (previous good qty: {existingSlot.good_qty} pcs, NPT: {existingSlot.npt_min}m) instead of creating a duplicate.
+              <strong>Slot Already Logged:</strong> Saving will <strong>update</strong> the existing{' '}
+              {formatSlotLabel(activeSlot)} entry on {selectedDate} (prev: {existingSlot.good_qty} pcs, NPT: {existingSlot.npt_min}m).
             </div>
           )}
 
           <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3 text-center text-xs">
             <div>
-              <div className="text-[10px] font-bold uppercase text-slate-400">Total M</div>
-              <div className="tnum font-extrabold text-slate-900">{m} ({operators}+{helpers})</div>
+              <div className="text-[10px] font-bold uppercase text-slate-400">Total M · Hrs</div>
+              <div className="tnum font-extrabold text-slate-900">
+                {m} ({operators}+{helpers}) · {activeHours}h
+              </div>
             </div>
             <div>
               <div className="text-[10px] font-bold uppercase text-slate-400">Gross Eff.</div>
@@ -278,13 +686,6 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
             </div>
           </div>
 
-          {selectedOrder && goodQty > 0 && (
-            <div className="text-center text-[11px] text-slate-500">
-              Saving will auto-set <strong className="text-slate-800">{selectedOrder.style_id}</strong> status →{' '}
-              <strong className="text-emerald-700">{projectedStatus}</strong> ({priorGoodQty + goodQty} / {selectedOrder.qty} pcs)
-            </div>
-          )}
-
           {canWrite && (
             <button
               type="submit"
@@ -292,87 +693,243 @@ export const FloorOpsPage: React.FC<Props> = ({ data, role, onAddProduction, onS
               className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#087F8C] text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
-              {existingSlot
-                ? `Update Existing ${hourSlot} Entry`
+              {editingEntry || existingSlot
+                ? `Update ${formatSlotLabel(activeSlot)} Entry (${selectedDate})`
                 : offlineMode
                   ? 'Save to Local Pending Queue'
-                  : 'Save & Sync Hourly Entry'}
+                  : `Save & Sync ${formatSlotLabel(activeSlot)} Entry`}
             </button>
           )}
         </form>
 
-        {/* Sync Status Panel */}
-        <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
-          <h3 className="text-sm font-bold text-slate-900">Sync Queue &amp; Deduplication</h3>
-          <p className="text-xs text-slate-500">
-            Mirrors the Android WorkManager + PostgreSQL <code className="font-mono text-[11px]">upsert_offline_production_log</code> RPC.
-          </p>
+        {/* Right Sidebar: Live Target vs Actual Context + Sync Status */}
+        <div className="space-y-4 lg:col-span-2">
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Target vs Actual Context</h3>
+              <p className="text-[11px] text-slate-500">
+                Line {selectedLine?.code ?? '—'} · {selectedOrder?.style_id ?? '—'} · {selectedDate}
+              </p>
+            </div>
 
-          <div className="space-y-2.5 text-xs">
-            <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5">
-              <span className="text-slate-600">Connection State</span>
-              <StatusBadge label={offlineMode ? 'Offline Simulated' : 'Online'} tone={offlineMode ? 'warning' : 'success'} />
-            </div>
-            <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5">
-              <span className="text-slate-600">Pending Local Entries</span>
-              <span className="tnum font-extrabold text-slate-900">{pendingCount}</span>
-            </div>
-            <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5">
-              <span className="text-slate-600">Synced Today</span>
-              <span className="tnum font-extrabold text-emerald-700">
-                {data.production.filter((p) => p.date === TODAY_ISO && p.sync_status !== 'PENDING').length}
-              </span>
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
+                <span className="text-slate-600">
+                  Day Plan Target ({planInfo.curvePct}% curve)
+                </span>
+                <span className="tnum font-bold text-slate-900">
+                  {planInfo.dailyTargetQty > 0 ? `${fmtInt(planInfo.dailyTargetQty)} pcs` : '—'}
+                </span>
+              </div>
+              {entryMode === 'hourly' && (
+                <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
+                  <span className="text-slate-600">Hourly Target (at {m}M)</span>
+                  <span className="tnum font-bold text-slate-900">
+                    {actualHourlyTarget > 0 ? `${fmtInt(actualHourlyTarget)} pcs/h` : '—'}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
+                <span className="text-slate-600">Already Logged ({selectedDate})</span>
+                <span className="tnum font-bold text-slate-900">{fmtInt(loggedTodayOnLineOrder)} pcs</span>
+              </div>
+              <div className="flex items-center justify-between rounded-xl bg-teal-50 px-3 py-2">
+                <span className="font-semibold text-teal-800">After Saving (Day Total)</span>
+                <span className="tnum font-extrabold text-teal-900">
+                  {fmtInt(projectedDayTotal)} pcs
+                  {planInfo.dailyTargetQty > 0 && (
+                    <span className={`ml-1.5 text-[11px] ${dayVariance >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                      ({dayVariance >= 0 ? `+${fmtInt(dayVariance)}` : fmtInt(dayVariance)})
+                    </span>
+                  )}
+                </span>
+              </div>
+              {selectedOrder && (
+                <div className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                  Order Balance After Save:{' '}
+                  <strong className="tnum text-slate-900">
+                    {fmtInt(Math.max(0, orderBalanceAfter))} / {fmtInt(selectedOrder.qty)} pcs
+                  </strong>
+                  <div className="mt-1">
+                    Auto Status → <strong className="text-emerald-700">{projectedStatus}</strong>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
-          {pendingCount > 0 && (
-            <button
-              onClick={onSyncPending}
-              className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-[#162238] text-xs font-bold text-white hover:bg-slate-800"
-            >
-              <RefreshCw className="h-4 w-4" /> Sync {pendingCount} Pending Entries
-            </button>
-          )}
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h3 className="text-sm font-bold text-slate-900">Sync Queue &amp; Deduplication</h3>
+            <p className="text-[11px] text-slate-500">
+              Updates existing slots cleanly; new logs use idempotent{' '}
+              <code className="font-mono text-[10px]">upsert_offline_production_log</code>.
+            </p>
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
+                <span className="text-slate-600">Connection State</span>
+                <StatusBadge label={offlineMode ? 'Offline Simulated' : 'Online'} tone={offlineMode ? 'warning' : 'success'} />
+              </div>
+              <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
+                <span className="text-slate-600">Pending Local Entries</span>
+                <span className="tnum font-extrabold text-slate-900">{pendingCount}</span>
+              </div>
+              <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
+                <span className="text-slate-600">Synced ({selectedDate})</span>
+                <span className="tnum font-extrabold text-emerald-700">{syncedOnDate}</span>
+              </div>
+            </div>
+            {pendingCount > 0 && (
+              <button
+                type="button"
+                onClick={onSyncPending}
+                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-[#162238] text-xs font-bold text-white hover:bg-slate-800"
+              >
+                <RefreshCw className="h-4 w-4" /> Sync {pendingCount} Pending Entries
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Recent Entries */}
-      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="border-b border-slate-200 px-5 py-3.5">
-          <h3 className="text-sm font-bold text-slate-900">Recent Hourly Floor Entries ({data.production.length})</h3>
+      {/* Upgraded Log Table */}
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Production Logs ({filteredLog.length})
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Total: <strong className="tnum text-slate-800">{fmtInt(filteredStats.totalQty)} pcs</strong>
+              {' · '}NPT: <strong className="tnum text-slate-800">{fmtInt(filteredStats.totalNpt)}m</strong>
+              {' · '}Avg Net Eff: <strong className="tnum text-emerald-700">{fmtPct(filteredStats.avgNetEff)}</strong>
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={dateScope}
+              onChange={(e) => setDateScope(e.target.value as 'selected' | 'all')}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+            >
+              <option value="selected">Selected Date ({selectedDate})</option>
+              <option value="all">All Dates</option>
+            </select>
+            <select
+              value={filterLineId}
+              onChange={(e) => setFilterLineId(e.target.value)}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+            >
+              <option value="ALL">All Lines</option>
+              {data.lines.map((l) => (
+                <option key={l.id} value={l.id}>
+                  Line {l.code}
+                </option>
+              ))}
+            </select>
+            <select
+              value={filterMode}
+              onChange={(e) => setFilterMode(e.target.value as 'all' | 'hourly' | 'daily')}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+            >
+              <option value="all">All Modes</option>
+              <option value="hourly">Hourly Only</option>
+              <option value="daily">Daily Totals Only</option>
+            </select>
+          </div>
         </div>
-        <table className="w-full text-left text-xs">
-          <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            <tr>
-              <th className="px-4 py-3">Line</th>
-              <th className="px-4 py-3">Style</th>
-              <th className="px-4 py-3">Hour</th>
-              <th className="px-4 py-3">Good Qty</th>
-              <th className="px-4 py-3">Manpower (M)</th>
-              <th className="px-4 py-3">NPT</th>
-              <th className="px-4 py-3">Sync</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {[...data.production].reverse().slice(0, 12).map((p) => {
-              const line = data.lines.find((l) => l.id === p.line_id);
-              const ord = data.orders.find((o) => o.id === p.order_style_id);
-              return (
-                <tr key={p.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-2.5 font-bold text-slate-900">Line {line?.code}</td>
-                  <td className="px-4 py-2.5 font-semibold text-teal-700">{ord?.style_id}</td>
-                  <td className="tnum px-4 py-2.5">{p.hour_slot}</td>
-                  <td className="tnum px-4 py-2.5 font-bold">{p.good_qty}</td>
-                  <td className="tnum px-4 py-2.5">{p.operators}+{p.helpers} = {directManpower(p.operators, p.helpers)}</td>
-                  <td className="tnum px-4 py-2.5">{p.npt_min > 0 ? `${p.npt_min}m (${p.npt_reason_name ?? ''})` : '—'}</td>
-                  <td className="px-4 py-2.5">
-                    <StatusBadge label={p.sync_status === 'PENDING' ? 'Pending' : 'Synced'} tone={p.sync_status === 'PENDING' ? 'warning' : 'success'} />
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              <tr>
+                <th className="px-4 py-3">Date</th>
+                <th className="px-4 py-3">Line</th>
+                <th className="px-4 py-3">Style</th>
+                <th className="px-4 py-3">Slot</th>
+                <th className="px-4 py-3 text-right">Good Qty</th>
+                <th className="px-4 py-3">Manpower (M)</th>
+                <th className="px-4 py-3 text-right">Hrs</th>
+                <th className="px-4 py-3 text-right">Net Eff%</th>
+                <th className="px-4 py-3">NPT</th>
+                <th className="px-4 py-3">Sync</th>
+                {canWrite && <th className="px-4 py-3 text-right">Actions</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredLog.map((p) => {
+                const line = data.lines.find((l) => l.id === p.line_id);
+                const ord = data.orders.find((o) => o.id === p.order_style_id);
+                const info = getPlanTarget(p.line_id, p.order_style_id, p.date);
+                const hrs = entryWorkingHours(p.hour_slot, info.shiftHours);
+                const pm = directManpower(p.operators, p.helpers);
+                const pGross = grossAvailableMinutes(pm, hrs);
+                const pNet = netAvailableMinutes(pGross, p.npt_min);
+                const pEff = netEfficiencyPct(earnedMinutes(p.good_qty, info.smv), pNet);
+                const isDaily = isFullDaySlot(p.hour_slot);
+                return (
+                  <tr key={p.id} className={editingId === p.id ? 'bg-blue-50' : 'hover:bg-slate-50'}>
+                    <td className="tnum px-4 py-2.5 text-slate-600">{p.date}</td>
+                    <td className="px-4 py-2.5 font-bold text-slate-900">Line {line?.code}</td>
+                    <td className="px-4 py-2.5 font-semibold text-teal-700">{ord?.style_id}</td>
+                    <td className="px-4 py-2.5">
+                      {isDaily ? (
+                        <StatusBadge label="Daily Total" tone="info" />
+                      ) : (
+                        <span className="tnum">{p.hour_slot}</span>
+                      )}
+                    </td>
+                    <td className="tnum px-4 py-2.5 text-right font-bold">{fmtInt(p.good_qty)}</td>
+                    <td className="tnum px-4 py-2.5">
+                      {p.operators}+{p.helpers} = {pm}
+                    </td>
+                    <td className="tnum px-4 py-2.5 text-right text-slate-600">{hrs}h</td>
+                    <td className="tnum px-4 py-2.5 text-right font-bold text-emerald-700">
+                      {fmtPct(pEff)}
+                    </td>
+                    <td className="tnum px-4 py-2.5">
+                      {p.npt_min > 0 ? `${p.npt_min}m${p.npt_reason_name ? ` (${p.npt_reason_name})` : ''}` : '—'}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <StatusBadge
+                        label={p.sync_status === 'PENDING' ? 'Pending' : 'Synced'}
+                        tone={p.sync_status === 'PENDING' ? 'warning' : 'success'}
+                      />
+                    </td>
+                    {canWrite && (
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(p)}
+                          className="mr-1 inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+                          title="Edit entry"
+                          aria-label="Edit entry"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRow(p)}
+                          className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-red-50 hover:text-red-700"
+                          title="Delete entry"
+                          aria-label="Delete entry"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+              {filteredLog.length === 0 && (
+                <tr>
+                  <td colSpan={canWrite ? 11 : 10} className="px-4 py-8 text-center text-slate-400">
+                    No production logs match the current filter.
                   </td>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

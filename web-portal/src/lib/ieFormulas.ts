@@ -452,6 +452,28 @@ export function computeShiftNetHours(
   return { netHours: Number((netMin / 60).toFixed(2)), crossesMidnight };
 }
 
+export const FULL_DAY_SLOT = 'FULL_DAY';
+
+export function isFullDaySlot(hourSlot: string): boolean {
+  return hourSlot === FULL_DAY_SLOT;
+}
+
+/**
+ * Returns working hours represented by a production log entry:
+ * - FULL_DAY daily summary entries count for the line's full shift net hours (default 10h)
+ * - Hourly slot entries (e.g. "08:00-09:00") count for 1 hour
+ */
+export function entryWorkingHours(hourSlot: string, shiftNetHours = 10): number {
+  if (isFullDaySlot(hourSlot)) {
+    return shiftNetHours > 0 ? shiftNetHours : 10;
+  }
+  return 1;
+}
+
+export function formatSlotLabel(hourSlot: string): string {
+  return isFullDaySlot(hourSlot) ? 'Daily Total' : hourSlot;
+}
+
 export const fmtInt = (n: number) => Math.round(n).toLocaleString('en-US');
 export const fmtNum = (n: number, d = 2) => n.toFixed(d);
 export const fmtPct = (n: number, d = 1) => `${n.toFixed(d)}%`;

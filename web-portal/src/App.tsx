@@ -866,47 +866,89 @@ export default function App() {
     });
   };
 
-  const handleAddProduction = async (entry: Omit<HourlyProduction, 'id' | 'version'>) => {
-    const existingSlot = data.production.find(
-      (p) =>
-        p.line_id === entry.line_id &&
-        p.order_style_id === entry.order_style_id &&
-        p.date === entry.date &&
-        p.hour_slot === entry.hour_slot,
-    );
+  const handleAddProduction = async (
+    entry: Omit<HourlyProduction, 'id' | 'version'>,
+    editEntryId?: string,
+  ) => {
+    const existingSlot =
+      (editEntryId ? data.production.find((p) => p.id === editEntryId) : undefined) ??
+      data.production.find(
+        (p) =>
+          p.line_id === entry.line_id &&
+          p.order_style_id === entry.order_style_id &&
+          p.date === entry.date &&
+          p.hour_slot === entry.hour_slot,
+      );
     const targetOrder = data.orders.find((o) => o.id === entry.order_style_id);
     const prevGoodQtyWithoutSlot = data.production
       .filter((p) => p.order_style_id === entry.order_style_id && p.id !== existingSlot?.id)
       .reduce((sum, p) => sum + p.good_qty, 0);
     const totalGoodQty = prevGoodQtyWithoutSlot + entry.good_qty;
-    const nextStatus: OrderStyle['status'] | null =
-      targetOrder && totalGoodQty > 0
-        ? totalGoodQty >= targetOrder.qty
-          ? 'Completed'
-          : 'Running'
-        : targetOrder?.status ?? null;
+    const nextStatus: OrderStyle['status'] | null = targetOrder
+      ? deriveOrderStatus({
+          orderQty: targetOrder.qty,
+          totalGoodQty,
+          plans: data.plans.filter((pl) => pl.order_style_id === targetOrder.id),
+          hasOperations: data.operations.some((op) =>
+            data.standards.some((st) => st.id === op.standard_id && st.order_style_id === targetOrder.id),
+          ),
+          hasApprovedStandard: data.standards.some(
+            (st) => st.order_style_id === targetOrder.id && st.status === 'APPROVED',
+          ),
+          todayIso: TODAY_ISO,
+        })
+      : null;
     const nptReasonId = entry.npt_reason_name
       ? nptReasonIdByName[entry.npt_reason_name.toLowerCase()] ?? null
       : null;
 
     if (isSupabaseConfigured && supabase && entry.sync_status !== 'PENDING') {
-      const { error } = await supabase.rpc('upsert_offline_production_log', {
-        p_client_sync_id: existingSlot?.client_sync_id ?? entry.client_sync_id,
-        p_line_id: entry.line_id,
-        p_order_style_id: entry.order_style_id,
-        p_date: entry.date,
-        p_hour_slot: entry.hour_slot,
-        p_good_qty: entry.good_qty,
-        p_operators: entry.operators,
-        p_helpers: entry.helpers,
-        p_npt_min: entry.npt_min,
-        p_npt_reason_id: nptReasonId,
-        p_remarks: entry.remarks,
-        p_base_version: existingSlot?.version ?? 1,
-      });
-      if (error) {
-        alert(error.message);
-        return;
+      if (existingSlot) {
+        // Direct UPDATE avoids upsert_offline_production_log returning CONFLICT on matching client_sync_id
+        const { error: updErr } = await supabase
+          .from('hourly_production')
+          .update({
+            line_id: entry.line_id,
+            order_style_id: entry.order_style_id,
+            date: entry.date,
+            hour_slot: entry.hour_slot,
+            good_qty: entry.good_qty,
+            operators: entry.operators,
+            helpers: entry.helpers,
+            npt_min: entry.npt_min,
+            npt_reason_id: nptReasonId,
+            remarks: entry.remarks,
+            version: existingSlot.version + 1,
+          })
+          .eq('id', existingSlot.id);
+        if (updErr) {
+          alert(updErr.message);
+          return;
+        }
+      } else {
+        const { data: rpcRes, error } = await supabase.rpc('upsert_offline_production_log', {
+          p_client_sync_id: entry.client_sync_id,
+          p_line_id: entry.line_id,
+          p_order_style_id: entry.order_style_id,
+          p_date: entry.date,
+          p_hour_slot: entry.hour_slot,
+          p_good_qty: entry.good_qty,
+          p_operators: entry.operators,
+          p_helpers: entry.helpers,
+          p_npt_min: entry.npt_min,
+          p_npt_reason_id: nptReasonId,
+          p_remarks: entry.remarks,
+          p_base_version: 1,
+        });
+        if (error) {
+          alert(error.message);
+          return;
+        }
+        if (rpcRes && typeof rpcRes === 'object' && 'status' in rpcRes && (rpcRes as { status: string }).status === 'CONFLICT') {
+          alert('Version conflict detected on server for this slot. Refreshing latest data.');
+          await loadFromSupabase(profile);
+          return;
+        }
       }
       if (targetOrder && nextStatus && targetOrder.status !== nextStatus) {
         await syncOrderStatusInDb(targetOrder.id, nextStatus);
@@ -939,10 +981,74 @@ export default function App() {
         existingSlot ? { good_qty: existingSlot.good_qty, npt_min: existingSlot.npt_min } : null,
         {
           line_id: entry.line_id,
+          date: entry.date,
           good_qty: entry.good_qty,
           slot: entry.hour_slot,
           order_status_after: nextStatus,
         },
+      ),
+    }));
+  };
+
+  const handleDeleteProduction = async (entryId: string) => {
+    const target = data.production.find((p) => p.id === entryId);
+    if (!target) return;
+    const targetOrder = data.orders.find((o) => o.id === target.order_style_id);
+    const remainingGoodQty = data.production
+      .filter((p) => p.order_style_id === target.order_style_id && p.id !== entryId)
+      .reduce((sum, p) => sum + p.good_qty, 0);
+    const nextStatus: OrderStyle['status'] | null = targetOrder
+      ? deriveOrderStatus({
+          orderQty: targetOrder.qty,
+          totalGoodQty: remainingGoodQty,
+          plans: data.plans.filter((pl) => pl.order_style_id === targetOrder.id),
+          hasOperations: data.operations.some((op) =>
+            data.standards.some((st) => st.id === op.standard_id && st.order_style_id === targetOrder.id),
+          ),
+          hasApprovedStandard: data.standards.some(
+            (st) => st.order_style_id === targetOrder.id && st.status === 'APPROVED',
+          ),
+          todayIso: TODAY_ISO,
+        })
+      : null;
+
+    if (isSupabaseConfigured && supabase) {
+      const { data: deleted, error } = await supabase
+        .from('hourly_production')
+        .delete()
+        .eq('id', entryId)
+        .select('id');
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      if (!deleted || deleted.length === 0) {
+        alert(
+          'Delete blocked by Supabase RLS policy. Run supabase/migrations/003_prod_delete_policy.sql in SQL Editor, or edit the entry qty to 0.',
+        );
+        return;
+      }
+      if (targetOrder && nextStatus && targetOrder.status !== nextStatus) {
+        await syncOrderStatusInDb(targetOrder.id, nextStatus);
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => ({
+      ...prev,
+      production: prev.production.filter((p) => p.id !== entryId),
+      orders:
+        targetOrder && nextStatus
+          ? prev.orders.map((o) => (o.id === targetOrder.id ? { ...o, status: nextStatus } : o))
+          : prev.orders,
+      auditLogs: appendAudit(
+        prev,
+        'hourly_production',
+        entryId,
+        'DELETE',
+        { line_id: target.line_id, date: target.date, slot: target.hour_slot, good_qty: target.good_qty },
+        { order_status_after: nextStatus },
       ),
     }));
   };
@@ -1313,6 +1419,7 @@ export default function App() {
           data={data}
           role={profile.role}
           onAddProduction={handleAddProduction}
+          onDeleteProduction={handleDeleteProduction}
           onSyncPending={handleSyncPending}
         />
       )}
