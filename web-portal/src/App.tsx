@@ -203,9 +203,9 @@ export default function App() {
       })) as LineLoadingPlan[],
       production,
       qc,
-      taMilestones: !taRes.error && taRes.data?.length ? (taRes.data as TaMilestone[]) : prev.taMilestones,
-      riskAnalysis: !riskRes.error && riskRes.data?.length ? (riskRes.data as RiskAnalysisItem[]) : prev.riskAnalysis,
-      samplePlan: !sampleRes.error && sampleRes.data?.length ? (sampleRes.data as SamplePlanItem[]) : prev.samplePlan,
+      taMilestones: !taRes.error ? ((taRes.data ?? []) as TaMilestone[]) : prev.taMilestones,
+      riskAnalysis: !riskRes.error ? ((riskRes.data ?? []) as RiskAnalysisItem[]) : prev.riskAnalysis,
+      samplePlan: !sampleRes.error ? ((sampleRes.data ?? []) as SamplePlanItem[]) : prev.samplePlan,
       auditLogs,
     }));
   }, []);

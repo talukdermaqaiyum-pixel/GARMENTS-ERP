@@ -17,7 +17,7 @@ import {
   Database,
 } from 'lucide-react';
 import type { Profile, WebRoute } from '../types/erp';
-import { isSupabaseConfigured } from '../lib/supabaseClient';
+import { isSupabaseConfigured, supabaseConfigDiagnostic } from '../lib/supabaseClient';
 import { StatusBadge } from './StatusBadge';
 
 interface LayoutProps {
@@ -156,7 +156,10 @@ export const Layout: React.FC<LayoutProps> = ({ profile, activeRoute, onNavigate
           </div>
 
           <div className="flex items-center gap-3">
-            <div className="hidden items-center gap-1.5 sm:flex">
+            <div
+              className="hidden items-center gap-1.5 sm:flex"
+              title={supabaseConfigDiagnostic ?? 'Connected to live Supabase PostgreSQL'}
+            >
               <Database className="h-3.5 w-3.5 text-slate-400" />
               <StatusBadge
                 label={isSupabaseConfigured ? 'Supabase Live' : 'Local Preview Schema'}
