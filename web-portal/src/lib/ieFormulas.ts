@@ -474,6 +474,98 @@ export function formatSlotLabel(hourSlot: string): string {
   return isFullDaySlot(hourSlot) ? 'Daily Total' : hourSlot;
 }
 
+export interface CatchUpMetrics {
+  remainingQty: number;
+  remainingWorkingDays: number;
+  requiredPerDay: number;
+  steadyDailyCap: number;
+  gapPerDay: number;
+  extraOtHoursPerDay: number;
+  status: 'COMPLETED' | 'NOT_STARTED' | 'OVERDUE' | 'AT_RISK' | 'BEHIND' | 'ON_TRACK';
+}
+
+/**
+ * Computes catch-up requirement and recovery status for a loaded sewing plan as of `asOfIso`.
+ * - If `actualOnAsOfDate > 0`, remaining working days start the day after `asOfIso`.
+ * - Otherwise, remaining working days include `asOfIso` (when it is a working day).
+ */
+export function computeCatchUpMetrics(params: {
+  planQty: number;
+  startDate: string;
+  exFactory: string;
+  asOfIso: string;
+  plannedCumToDate: number;
+  actualCumToDate: number;
+  actualOnAsOfDate: number;
+  manpower: number;
+  shiftHours: number;
+  targetEffPct: number;
+  smvMin: number;
+  holidays: Set<string>;
+}): CatchUpMetrics {
+  const {
+    planQty,
+    startDate,
+    exFactory,
+    asOfIso,
+    plannedCumToDate,
+    actualCumToDate,
+    actualOnAsOfDate,
+    manpower,
+    shiftHours,
+    targetEffPct,
+    smvMin,
+    holidays,
+  } = params;
+
+  const remainingQty = Math.max(0, planQty - actualCumToDate);
+  const steadyDailyCap = dailyTarget(manpower, shiftHours, targetEffPct, 100, smvMin);
+
+  if (remainingQty <= 0 && planQty > 0) {
+    return {
+      remainingQty: 0,
+      remainingWorkingDays: 0,
+      requiredPerDay: 0,
+      steadyDailyCap,
+      gapPerDay: 0,
+      extraOtHoursPerDay: 0,
+      status: 'COMPLETED',
+    };
+  }
+
+  const remStartBase = actualOnAsOfDate > 0 ? addDaysIso(asOfIso, 1) : asOfIso;
+  const remStart = remStartBase < startDate ? startDate : remStartBase;
+  const remainingWorkingDays = remStart <= exFactory ? workingDaysBetweenIso(remStart, exFactory, holidays) : 0;
+  const requiredPerDay = catchUpTarget(remainingQty, remainingWorkingDays);
+  const gapPerDay = requiredPerDay > 0 ? requiredPerDay - steadyDailyCap : 0;
+  const pcsPerHour = shiftHours > 0 ? steadyDailyCap / shiftHours : 0;
+  const extraOtHoursPerDay =
+    gapPerDay > 0 && pcsPerHour > 0 ? Number((gapPerDay / pcsPerHour).toFixed(1)) : 0;
+
+  let status: CatchUpMetrics['status'];
+  if (asOfIso < startDate && actualCumToDate === 0) {
+    status = 'NOT_STARTED';
+  } else if (remainingWorkingDays <= 0) {
+    status = 'OVERDUE';
+  } else if (requiredPerDay > steadyDailyCap) {
+    status = 'AT_RISK';
+  } else if (actualCumToDate < plannedCumToDate) {
+    status = 'BEHIND';
+  } else {
+    status = 'ON_TRACK';
+  }
+
+  return {
+    remainingQty,
+    remainingWorkingDays,
+    requiredPerDay,
+    steadyDailyCap,
+    gapPerDay,
+    extraOtHoursPerDay,
+    status,
+  };
+}
+
 export const fmtInt = (n: number) => Math.round(n).toLocaleString('en-US');
 export const fmtNum = (n: number, d = 2) => n.toFixed(d);
 export const fmtPct = (n: number, d = 1) => `${n.toFixed(d)}%`;

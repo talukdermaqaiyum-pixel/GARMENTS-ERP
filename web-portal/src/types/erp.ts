@@ -8,6 +8,7 @@ export type WebRoute =
   | 'ie'
   | 'sops'
   | 'floor'
+  | 'catchup'
   | 'quality'
   | 'reports'
   | 'master'

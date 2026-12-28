@@ -9,6 +9,7 @@ import { LineLoadingPage } from './pages/LineLoadingPage';
 import { IeStandardsPage } from './pages/IeStandardsPage';
 import { PlanningSopsPage } from './pages/PlanningSopsPage';
 import { FloorOpsPage } from './pages/FloorOpsPage';
+import { PlanVsActualPage } from './pages/PlanVsActualPage';
 import { QualityPage } from './pages/QualityPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { MasterDataPage } from './pages/MasterDataPage';
@@ -1423,6 +1424,7 @@ export default function App() {
           onSyncPending={handleSyncPending}
         />
       )}
+      {route === 'catchup' && <PlanVsActualPage data={data} onNavigate={setRoute} />}
       {route === 'quality' && <QualityPage data={data} role={profile.role} onAddQc={handleAddQc} />}
       {route === 'reports' && <ReportsPage data={data} />}
       {route === 'master' && (

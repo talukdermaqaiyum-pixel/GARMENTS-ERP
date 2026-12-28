@@ -15,6 +15,7 @@ import {
   Menu,
   X,
   Database,
+  Target,
 } from 'lucide-react';
 import type { Profile, WebRoute } from '../types/erp';
 import { isSupabaseConfigured, supabaseConfigDiagnostic } from '../lib/supabaseClient';
@@ -44,6 +45,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'ie', label: 'IE Standards & OB', icon: SlidersHorizontal, section: 'workspace' },
   { id: 'sops', label: 'T&A, Risk & Samples', icon: ShieldAlert, section: 'workspace' },
   { id: 'floor', label: 'Floor Operations', icon: Factory, section: 'workspace' },
+  { id: 'catchup', label: 'Plan vs Actual Board', icon: Target, section: 'workspace' },
   { id: 'quality', label: 'Quality Control', icon: CheckCircle2, section: 'workspace' },
   { id: 'reports', label: 'Reports & KPIs', icon: FileBarChart2, section: 'workspace' },
   { id: 'master', label: 'Master Data & SOPs', icon: Settings, section: 'admin' },

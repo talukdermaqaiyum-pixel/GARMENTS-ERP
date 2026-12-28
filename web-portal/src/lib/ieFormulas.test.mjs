@@ -134,3 +134,17 @@ test('Step 2: FULL_DAY summary entries use shift hours; hourly slots use 1h', ()
   const eff = ((700 * 18) / gross) * 100;
   assert.ok(Math.abs(eff - 60.0) < 0.01);
 });
+
+test('Step 3: Catch-up requirement and extra OT hours calculation', () => {
+  const remainingQty = 2000;
+  const remainingWorkingDays = 2;
+  const requiredPerDay = Math.ceil(remainingQty / remainingWorkingDays - 1e-9);
+  const steadyDailyCap = Math.floor((35 * 10 * 60 * 0.55) / 18 + 1e-9); // 641 pcs/day
+  const gapPerDay = requiredPerDay - steadyDailyCap;
+  const pcsPerHour = steadyDailyCap / 10;
+  const extraOt = Number((gapPerDay / pcsPerHour).toFixed(1));
+  assert.equal(requiredPerDay, 1000);
+  assert.equal(steadyDailyCap, 641);
+  assert.equal(gapPerDay, 359);
+  assert.equal(extraOt, 5.6);
+});
