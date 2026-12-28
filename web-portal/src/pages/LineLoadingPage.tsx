@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Download, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Download, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { ChangeoverType, ErpDataset, LineLoadingPlan, UserRole } from '../types/erp';
 import {
   addDaysIso,
   calculateRampUp,
   capacityUtilizationPct,
+  dailyTarget,
   daysDiffIso,
   directManpower,
   findOverlappingPlans,
@@ -28,6 +29,7 @@ interface Props {
   data: ErpDataset;
   role: UserRole;
   onAddPlan: (plan: LineLoadingPlan) => void;
+  onUpdatePlan: (plan: LineLoadingPlan) => void;
   onDeletePlan: (id: string) => void;
   preselectedOrderId?: string | null;
   onClearPreselect?: () => void;
@@ -37,6 +39,7 @@ export const LineLoadingPage: React.FC<Props> = ({
   data,
   role,
   onAddPlan,
+  onUpdatePlan,
   onDeletePlan,
   preselectedOrderId,
   onClearPreselect,
@@ -56,6 +59,7 @@ export const LineLoadingPage: React.FC<Props> = ({
   );
 
   const [showModal, setShowModal] = useState(false);
+  const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
   const [lineId, setLineId] = useState(data.lines[0]?.id ?? '');
   const [orderId, setOrderId] = useState(approvedOrders[0]?.id ?? '');
   const [shiftId, setShiftId] = useState(data.shifts[1]?.id ?? data.shifts[0]?.id ?? '');
@@ -67,6 +71,7 @@ export const LineLoadingPage: React.FC<Props> = ({
   const [changeoverType, setChangeoverType] = useState<ChangeoverType>('STANDARD');
   const [prevBalanceQty, setPrevBalanceQty] = useState(0);
   const [prevDailyOutput, setPrevDailyOutput] = useState(800);
+  const [wipAutoSourceLabel, setWipAutoSourceLabel] = useState<string | null>(null);
 
   // Keep selected orderId valid as approved styles change or when routed from Orders page
   useEffect(() => {
@@ -96,20 +101,86 @@ export const LineLoadingPage: React.FC<Props> = ({
   const selectedStd = data.standards.find((s) => s.order_style_id === orderId && s.status === 'APPROVED');
   const blockedDraftCount = data.orders.length - approvedOrders.length;
 
+  const plansExcludingEditing = useMemo(
+    () => (editingPlanId ? data.plans.filter((p) => p.id !== editingPlanId) : data.plans),
+    [data.plans, editingPlanId],
+  );
+
   const selectedAlloc = useMemo(
     () =>
       selectedOrder
-        ? getOrderAllocationSummary(selectedOrder.id, selectedOrder.qty, data.plans, data.lines, data.production)
+        ? getOrderAllocationSummary(
+            selectedOrder.id,
+            selectedOrder.qty,
+            plansExcludingEditing,
+            data.lines,
+            data.production,
+          )
         : null,
-    [selectedOrder, data.plans, data.lines, data.production],
+    [selectedOrder, plansExcludingEditing, data.lines, data.production],
   );
   const willOverAllocate = Boolean(selectedAlloc && qty > Math.max(0, selectedAlloc.remainingQty));
 
+  // Auto-pull 75% WIP rule values from the previous plan on the selected line
+  const autoPrevWip = useMemo(() => {
+    const candidates = plansExcludingEditing
+      .filter((p) => p.line_id === lineId && p.start_date <= startDate)
+      .sort((a, b) => b.projected_end.localeCompare(a.projected_end));
+    const prevPlan = candidates[0];
+    if (!prevPlan) return null;
+
+    const prevOrd = data.orders.find((o) => o.id === prevPlan.order_style_id);
+    const prevLine = data.lines.find((l) => l.id === prevPlan.line_id);
+    const prevShift = data.shifts.find((sh) => sh.id === prevPlan.shift_id);
+    const prevStd = data.standards.find((s) => s.order_style_id === prevPlan.order_style_id);
+
+    const prevLogs = data.production.filter(
+      (pr) => pr.line_id === prevPlan.line_id && pr.order_style_id === prevPlan.order_style_id,
+    );
+    const totalLogged = prevLogs.reduce((s, pr) => s + pr.good_qty, 0);
+    const balanceQty = Math.max(0, prevPlan.qty - totalLogged);
+
+    // Average daily output from logged days, or fall back to steady peak daily target
+    const uniqueDays = new Set(prevLogs.map((pr) => pr.date)).size;
+    const avgLoggedDaily = uniqueDays > 0 ? Math.round(totalLogged / uniqueDays) : 0;
+    const smv = prevStd?.smv ?? 18;
+    const peakTarget =
+      prevLine && prevShift
+        ? dailyTarget(
+            directManpower(prevLine.std_operators, prevLine.std_helpers),
+            prevShift.net_hours,
+            standardPeakPlanEffPct(smv),
+            100,
+            smv,
+          )
+        : 800;
+
+    return {
+      styleId: prevOrd?.style_id ?? 'Prev Style',
+      balanceQty,
+      dailyOutput: avgLoggedDaily > 0 ? avgLoggedDaily : Math.max(1, peakTarget),
+      fromLogs: avgLoggedDaily > 0,
+    };
+  }, [plansExcludingEditing, lineId, startDate, data.orders, data.lines, data.shifts, data.standards, data.production]);
+
+  const applyAutoWip = () => {
+    if (!autoPrevWip) {
+      setPrevBalanceQty(0);
+      setWipAutoSourceLabel(null);
+      return;
+    }
+    setPrevBalanceQty(autoPrevWip.balanceQty);
+    setPrevDailyOutput(autoPrevWip.dailyOutput);
+    setWipAutoSourceLabel(
+      `${autoPrevWip.styleId} (${autoPrevWip.fromLogs ? 'avg logged' : 'peak target'})`,
+    );
+  };
+
   // Auto-check if this style ran on this line within the last 6 weeks (42 days)
   const autoRepeatDetected = useMemo(() => {
-    const prior = data.plans.find((p) => p.line_id === lineId && p.order_style_id === orderId);
+    const prior = plansExcludingEditing.find((p) => p.line_id === lineId && p.order_style_id === orderId);
     return prior ? isRepeatStyleWithin6Weeks(prior.projected_end, startDate) : false;
-  }, [data.plans, lineId, orderId, startDate]);
+  }, [plansExcludingEditing, lineId, orderId, startDate]);
 
   const effectiveRepeat = isRepeatStyle || autoRepeatDetected;
   const activeSmv = selectedStd?.smv ?? 18;
@@ -164,8 +235,52 @@ export const LineLoadingPage: React.FC<Props> = ({
 
   const overlappingPlans = useMemo(() => {
     if (!previewRamp) return [];
-    return findOverlappingPlans(data.plans, lineId, firstDayInfo.effectiveStartIso, previewRamp.projectedEndDate);
-  }, [data.plans, lineId, firstDayInfo.effectiveStartIso, previewRamp]);
+    return findOverlappingPlans(
+      data.plans,
+      lineId,
+      firstDayInfo.effectiveStartIso,
+      previewRamp.projectedEndDate,
+      editingPlanId ?? undefined,
+    );
+  }, [data.plans, lineId, firstDayInfo.effectiveStartIso, previewRamp, editingPlanId]);
+
+  const openNewPlanModal = () => {
+    setEditingPlanId(null);
+    setAllowOverAllocation(false);
+    setAllowOverlap(false);
+    if (approvedOrders[0]) {
+      const alloc = getOrderAllocationSummary(
+        approvedOrders[0].id,
+        approvedOrders[0].qty,
+        data.plans,
+        data.lines,
+        data.production,
+      );
+      setOrderId(approvedOrders[0].id);
+      setQty(alloc.remainingQty > 0 ? alloc.remainingQty : approvedOrders[0].qty);
+    }
+    setStartDate(TODAY_ISO);
+    setIsRepeatStyle(false);
+    setChangeoverType('STANDARD');
+    setWipAutoSourceLabel(null);
+    setShowModal(true);
+  };
+
+  const openEditPlanModal = (p: LineLoadingPlan) => {
+    setEditingPlanId(p.id);
+    setLineId(p.line_id);
+    setOrderId(p.order_style_id);
+    setShiftId(p.shift_id);
+    setStartDate(p.start_date);
+    setQty(p.qty);
+    setIsRepeatStyle(Boolean(p.is_repeat_style));
+    setChangeoverType(p.changeover_type ?? 'STANDARD');
+    setPrevBalanceQty(0);
+    setWipAutoSourceLabel(null);
+    setAllowOverAllocation(false);
+    setAllowOverlap(false);
+    setShowModal(true);
+  };
 
   const handleAllocate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -173,8 +288,8 @@ export const LineLoadingPage: React.FC<Props> = ({
     if (willOverAllocate && !allowOverAllocation) return;
     if (overlappingPlans.length > 0 && !allowOverlap) return;
 
-    onAddPlan({
-      id: `plan-${Date.now()}`,
+    const payload: LineLoadingPlan = {
+      id: editingPlanId ?? `plan-${Date.now()}`,
       line_id: selectedLine.id,
       order_style_id: orderId,
       standard_id: selectedStd.id,
@@ -187,7 +302,14 @@ export const LineLoadingPage: React.FC<Props> = ({
       changeover_type: changeoverType,
       feeding_time_min: feedingMin,
       prev_balance_shifted: firstDayInfo.shiftedToNextDay,
-    });
+    };
+
+    if (editingPlanId) {
+      onUpdatePlan(payload);
+    } else {
+      onAddPlan(payload);
+    }
+    setEditingPlanId(null);
     setAllowOverAllocation(false);
     setAllowOverlap(false);
     setShowModal(false);
@@ -236,7 +358,7 @@ export const LineLoadingPage: React.FC<Props> = ({
           </button>
           {canWrite && (
             <button
-              onClick={() => setShowModal(true)}
+              onClick={openNewPlanModal}
               className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white shadow-sm hover:bg-[#06636D]"
             >
               <Plus className="h-4 w-4" /> Allocate Approved Style
@@ -427,9 +549,24 @@ export const LineLoadingPage: React.FC<Props> = ({
                     />
                   </td>
                   {canWrite && (
-                    <td className="px-4 py-3 text-right">
-                      <button onClick={() => onDeletePlan(p.id)} className="rounded p-1.5 text-red-600 hover:bg-red-50" aria-label="Remove plan">
-                        <Trash2 className="h-4 w-4" />
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => openEditPlanModal(p)}
+                        className="mr-1 inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+                        title="Edit plan"
+                        aria-label="Edit plan"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeletePlan(p.id)}
+                        className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded border border-slate-200 text-red-600 hover:bg-red-50"
+                        title="Remove plan"
+                        aria-label="Remove plan"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </td>
                   )}
@@ -440,11 +577,13 @@ export const LineLoadingPage: React.FC<Props> = ({
         </table>
       </div>
 
-      {/* Allocate Modal with Production & Planning Dept Standards */}
+      {/* Allocate / Edit Modal with Production & Planning Dept Standards */}
       {showModal && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/50 p-4">
           <form onSubmit={handleAllocate} className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
-            <h3 className="text-base font-bold text-slate-900">Allocate Approved Style (Planning SOP Engine)</h3>
+            <h3 className="text-base font-bold text-slate-900">
+              {editingPlanId ? 'Edit Line Loading Plan' : 'Allocate Approved Style (Planning SOP Engine)'}
+            </h3>
 
             {selectedShift && selectedShift.net_hours > 10 && (
               <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
@@ -500,15 +639,61 @@ export const LineLoadingPage: React.FC<Props> = ({
                 <input type="number" min={1} value={qty} onChange={(e) => setQty(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" required />
               </label>
 
-              {/* 75% WIP First-Day Rule inputs */}
-              <label className="block">
-                <span className="font-semibold text-slate-700">Prev. Order WIP Balance</span>
-                <input type="number" min={0} value={prevBalanceQty} onChange={(e) => setPrevBalanceQty(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
-              </label>
-              <label className="block">
-                <span className="font-semibold text-slate-700">Prev. Order Daily Output</span>
-                <input type="number" min={1} value={prevDailyOutput} onChange={(e) => setPrevDailyOutput(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
-              </label>
+              {/* Auto 75% WIP First-Day Rule pull & inputs */}
+              <div className="col-span-2 rounded-xl border border-teal-100 bg-teal-50/50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] text-teal-900">
+                    <strong>75% WIP First-Day Rule:</strong>{' '}
+                    {autoPrevWip ? (
+                      <span>
+                        Prev on Line {selectedLine?.code}: <strong>{autoPrevWip.styleId}</strong> · bal{' '}
+                        <strong className="tnum">{fmtInt(autoPrevWip.balanceQty)}</strong> /{' '}
+                        <strong className="tnum">{fmtInt(autoPrevWip.dailyOutput)}</strong>/d
+                        {wipAutoSourceLabel && <span className="ml-1 text-teal-700">✓ Applied</span>}
+                      </span>
+                    ) : (
+                      <span className="text-slate-600">No earlier active plan found on this line.</span>
+                    )}
+                  </div>
+                  {autoPrevWip && (
+                    <button
+                      type="button"
+                      onClick={applyAutoWip}
+                      className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-teal-300 bg-white px-2.5 text-[10px] font-bold text-teal-800 hover:bg-teal-50"
+                    >
+                      <RefreshCw className="h-3 w-3" /> Pull Auto WIP
+                    </button>
+                  )}
+                </div>
+                <div className="mt-2 grid grid-cols-2 gap-3">
+                  <label className="block">
+                    <span className="font-semibold text-slate-700">Prev. Order WIP Balance</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={prevBalanceQty}
+                      onChange={(e) => {
+                        setPrevBalanceQty(Number(e.target.value));
+                        setWipAutoSourceLabel(null);
+                      }}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-semibold text-slate-700">Prev. Order Daily Output</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={prevDailyOutput}
+                      onChange={(e) => {
+                        setPrevDailyOutput(Number(e.target.value));
+                        setWipAutoSourceLabel(null);
+                      }}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
+                    />
+                  </label>
+                </div>
+              </div>
 
               <label className="col-span-2 flex cursor-pointer items-center gap-2 pt-1 font-semibold text-slate-700">
                 <input type="checkbox" checked={effectiveRepeat} onChange={(e) => setIsRepeatStyle(e.target.checked)} className="h-4 w-4 accent-[#087F8C]" />
@@ -624,13 +809,22 @@ export const LineLoadingPage: React.FC<Props> = ({
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setShowModal(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingPlanId(null);
+                  setShowModal(false);
+                }}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
               <button
                 type="submit"
                 disabled={approvedOrders.length === 0 || (willOverAllocate && !allowOverAllocation) || (overlappingPlans.length > 0 && !allowOverlap)}
                 className="rounded-lg bg-[#087F8C] px-4 py-2 text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Create Plan
+                {editingPlanId ? 'Update Plan' : 'Create Plan'}
               </button>
             </div>
           </form>

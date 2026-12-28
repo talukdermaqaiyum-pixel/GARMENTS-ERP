@@ -598,6 +598,96 @@ export default function App() {
     }));
   };
 
+  const handleUpdatePlan = async (plan: LineLoadingPlan) => {
+    const oldPlan = data.plans.find((p) => p.id === plan.id);
+    const affectedOrderIds = new Set<string>([plan.order_style_id]);
+    if (oldPlan && oldPlan.order_style_id !== plan.order_style_id) {
+      affectedOrderIds.add(oldPlan.order_style_id);
+    }
+
+    const updatedPlansAll = data.plans.map((p) => (p.id === plan.id ? plan : p));
+    const statusMap = new Map<string, OrderStyle['status']>();
+    affectedOrderIds.forEach((oid) => {
+      const ord = data.orders.find((o) => o.id === oid);
+      if (!ord) return;
+      const totalGoodQty = data.production
+        .filter((p) => p.order_style_id === oid)
+        .reduce((sum, p) => sum + p.good_qty, 0);
+      const nextStatus =
+        ord.status === 'Completed' && totalGoodQty >= ord.qty
+          ? 'Completed'
+          : deriveOrderStatus({
+              orderQty: ord.qty,
+              totalGoodQty,
+              plans: updatedPlansAll.filter((p) => p.order_style_id === oid),
+              hasOperations: data.standards.some(
+                (s) => s.order_style_id === oid && data.operations.some((op) => op.standard_id === s.id),
+              ),
+              hasApprovedStandard: data.standards.some(
+                (s) => s.order_style_id === oid && s.status === 'APPROVED',
+              ),
+              todayIso: TODAY_ISO,
+            });
+      statusMap.set(oid, nextStatus);
+    });
+
+    if (isSupabaseConfigured && supabase) {
+      const basePayload = {
+        line_id: plan.line_id,
+        order_style_id: plan.order_style_id,
+        standard_id: plan.standard_id,
+        shift_id: plan.shift_id,
+        start_date: plan.start_date,
+        qty: plan.qty,
+        projected_end: plan.projected_end,
+        utilization_pct: plan.utilization_pct,
+      };
+      let { error } = await supabase
+        .from('line_loading_plans')
+        .update({
+          ...basePayload,
+          is_repeat_style: Boolean(plan.is_repeat_style),
+          changeover_type: plan.changeover_type ?? 'STANDARD',
+          feeding_time_min: plan.feeding_time_min ?? 0,
+          prev_balance_shifted: Boolean(plan.prev_balance_shifted),
+        })
+        .eq('id', plan.id);
+      if (isMissingColumnError(error)) {
+        const retry = await supabase.from('line_loading_plans').update(basePayload).eq('id', plan.id);
+        error = retry.error;
+      }
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      for (const [oid, st] of statusMap.entries()) {
+        const ord = data.orders.find((o) => o.id === oid);
+        if (ord && ord.status !== st) {
+          await syncOrderStatusInDb(oid, st);
+        }
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => ({
+      ...prev,
+      plans: prev.plans.map((p) => (p.id === plan.id ? plan : p)),
+      orders: prev.orders.map((o) => {
+        const nextSt = statusMap.get(o.id);
+        return nextSt ? { ...o, status: nextSt } : o;
+      }),
+      auditLogs: appendAudit(
+        prev,
+        'line_loading_plans',
+        plan.id,
+        'UPDATE',
+        oldPlan ? { ...oldPlan } : null,
+        { ...plan },
+      ),
+    }));
+  };
+
   const handleDeletePlan = async (id: string) => {
     const old = data.plans.find((p) => p.id === id);
     const affectedOrderId = old?.order_style_id;
@@ -1095,30 +1185,58 @@ export default function App() {
     }));
   };
 
-  const handleAddQc = async (entry: Omit<QcInspection, 'id' | 'version'>) => {
+  const handleAddQc = async (entry: Omit<QcInspection, 'id' | 'version'>, editEntryId?: string) => {
+    const existing = editEntryId ? data.qc.find((q) => q.id === editEntryId) : undefined;
+
     if (isSupabaseConfigured && supabase) {
-      const { data: qcRow, error } = await supabase
-        .from('qc_inspections')
-        .insert({
-          client_sync_id: entry.client_sync_id,
-          line_id: entry.line_id,
-          order_style_id: entry.order_style_id,
-          date: entry.date,
-          hour_slot: entry.hour_slot,
-          checked: entry.checked,
-          pass_qty: entry.pass_qty,
-          alter_qty: entry.alter_qty,
-          reject_qty: entry.reject_qty,
-          version: 1,
-        })
-        .select('id')
-        .single();
-      if (error) {
-        alert(error.message);
-        return;
+      let targetQcId: string | undefined;
+
+      if (existing) {
+        const { error: updErr } = await supabase
+          .from('qc_inspections')
+          .update({
+            line_id: entry.line_id,
+            order_style_id: entry.order_style_id,
+            date: entry.date,
+            hour_slot: entry.hour_slot,
+            checked: entry.checked,
+            pass_qty: entry.pass_qty,
+            alter_qty: entry.alter_qty,
+            reject_qty: entry.reject_qty,
+            version: (existing.version ?? 1) + 1,
+          })
+          .eq('id', existing.id);
+        if (updErr) {
+          alert(updErr.message);
+          return;
+        }
+        targetQcId = existing.id;
+        await supabase.from('qc_defects').delete().eq('inspection_id', existing.id);
+      } else {
+        const { data: qcRow, error } = await supabase
+          .from('qc_inspections')
+          .insert({
+            client_sync_id: entry.client_sync_id,
+            line_id: entry.line_id,
+            order_style_id: entry.order_style_id,
+            date: entry.date,
+            hour_slot: entry.hour_slot,
+            checked: entry.checked,
+            pass_qty: entry.pass_qty,
+            alter_qty: entry.alter_qty,
+            reject_qty: entry.reject_qty,
+            version: 1,
+          })
+          .select('id')
+          .single();
+        if (error) {
+          alert(error.message);
+          return;
+        }
+        targetQcId = qcRow?.id as string | undefined;
       }
 
-      if (qcRow && Object.keys(entry.defects).length > 0) {
+      if (targetQcId && Object.keys(entry.defects).length > 0) {
         const defectMap = { ...defectTypeIdByName };
         const rowsToInsert: Array<{ inspection_id: string; defect_type_id: string; qty: number }> = [];
         for (const [name, qtyVal] of Object.entries(entry.defects)) {
@@ -1136,7 +1254,7 @@ export default function App() {
             }
           }
           if (typeId) {
-            rowsToInsert.push({ inspection_id: qcRow.id as string, defect_type_id: typeId, qty: qtyVal });
+            rowsToInsert.push({ inspection_id: targetQcId, defect_type_id: typeId, qty: qtyVal });
           }
         }
         if (rowsToInsert.length > 0) {
@@ -1150,6 +1268,29 @@ export default function App() {
       return;
     }
 
+    if (existing) {
+      const updated: QcInspection = {
+        ...existing,
+        ...entry,
+        client_sync_id: existing.client_sync_id,
+        id: existing.id,
+        version: existing.version + 1,
+      };
+      setData((prev) => ({
+        ...prev,
+        qc: prev.qc.map((q) => (q.id === existing.id ? updated : q)),
+        auditLogs: appendAudit(
+          prev,
+          'qc_inspections',
+          existing.id,
+          'UPDATE',
+          { checked: existing.checked, pass: existing.pass_qty, alter: existing.alter_qty, reject: existing.reject_qty },
+          { checked: entry.checked, pass: entry.pass_qty, alter: entry.alter_qty, reject: entry.reject_qty },
+        ),
+      }));
+      return;
+    }
+
     const id = `qc-${Date.now()}`;
     setData((prev) => ({
       ...prev,
@@ -1159,6 +1300,43 @@ export default function App() {
         pass: entry.pass_qty,
         defects: Object.values(entry.defects).reduce((a, b) => a + b, 0),
       }),
+    }));
+  };
+
+  const handleDeleteQc = async (id: string) => {
+    const old = data.qc.find((q) => q.id === id);
+    if (!old) return;
+
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('qc_defects').delete().eq('inspection_id', id);
+      const { data: deleted, error } = await supabase
+        .from('qc_inspections')
+        .delete()
+        .eq('id', id)
+        .select('id');
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      if (!deleted || deleted.length === 0) {
+        alert('Delete blocked by RLS policy. Run supabase/migrations/004_qc_delete_policy.sql in Supabase SQL Editor to enable deleting QC inspections.');
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => ({
+      ...prev,
+      qc: prev.qc.filter((q) => q.id !== id),
+      auditLogs: appendAudit(
+        prev,
+        'qc_inspections',
+        id,
+        'DELETE',
+        { checked: old.checked, pass: old.pass_qty, date: old.date, slot: old.hour_slot },
+        null,
+      ),
     }));
   };
 
@@ -1385,6 +1563,7 @@ export default function App() {
           data={data}
           role={profile.role}
           onAddPlan={handleAddPlan}
+          onUpdatePlan={handleUpdatePlan}
           onDeletePlan={handleDeletePlan}
           preselectedOrderId={pendingAssignOrderId}
           onClearPreselect={() => setPendingAssignOrderId(null)}
@@ -1425,7 +1604,14 @@ export default function App() {
         />
       )}
       {route === 'catchup' && <PlanVsActualPage data={data} onNavigate={setRoute} />}
-      {route === 'quality' && <QualityPage data={data} role={profile.role} onAddQc={handleAddQc} />}
+      {route === 'quality' && (
+        <QualityPage
+          data={data}
+          role={profile.role}
+          onAddQc={handleAddQc}
+          onDeleteQc={handleDeleteQc}
+        />
+      )}
       {route === 'reports' && <ReportsPage data={data} />}
       {route === 'master' && (
         <MasterDataPage

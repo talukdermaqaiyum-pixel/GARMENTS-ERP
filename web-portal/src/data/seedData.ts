@@ -1,7 +1,13 @@
 import {
+  FULL_DAY_SLOT,
   addDaysIso,
   calculateRampUp,
+  capacityUtilizationPct,
+  directManpower,
+  isWorkingDayIso,
   lineFeedingTimeMinutes,
+  planCapacityBeforeExFactoryMin,
+  requiredMinutes,
   standardPeakPlanEffPct,
   standardPlanningLadder,
 } from '../lib/ieFormulas';
@@ -103,11 +109,100 @@ export function buildSeedDataset(): ErpDataset {
   const r3 = calculateRampUp({ orderQty: 14000, manpower: 42, workingHours: 10, targetEffPct: standards[2].target_eff, smvMin: 12, learningCurve: standards[2].learning_curve, startDate: addDaysIso(TODAY_ISO, -2), holidays: holidaySet });
   const r4 = calculateRampUp({ orderQty: 8500, manpower: 38, workingHours: 8, targetEffPct: standards[3].target_eff, smvMin: 9.5, learningCurve: standards[3].learning_curve, startDate: addDaysIso(TODAY_ISO, 2), holidays: holidaySet });
 
+  const calcUtil = (
+    orderQty: number,
+    smv: number,
+    startDate: string,
+    exFactory: string,
+    manpower: number,
+    workingHours: number,
+    effPct: number,
+    curve: number[],
+    fallbackCap: number,
+  ) => {
+    const req = requiredMinutes(orderQty, smv);
+    const cap = planCapacityBeforeExFactoryMin({
+      startDate,
+      exFactory,
+      manpower,
+      workingHours,
+      targetEffPct: effPct,
+      learningCurve: curve,
+      holidays: holidaySet,
+    });
+    return Number(capacityUtilizationPct(req, cap > 0 ? cap : fallbackCap).toFixed(2));
+  };
+
+  const p1Start = addDaysIso(TODAY_ISO, -3);
+  const p2Start = TODAY_ISO;
+  const p3Start = addDaysIso(TODAY_ISO, -2);
+  const p4Start = addDaysIso(TODAY_ISO, 2);
+
   const plans = [
-    { id: 'plan-1', line_id: 'line-a', order_style_id: 'ord-1', standard_id: 'std-1', shift_id: 'shift-ot', start_date: addDaysIso(TODAY_ISO, -3), qty: 10000, projected_end: r1.projectedEndDate, utilization_pct: 87.5, is_repeat_style: false, changeover_type: 'STANDARD' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(18, false)), prev_balance_shifted: false },
-    { id: 'plan-2', line_id: 'line-b', order_style_id: 'ord-2', standard_id: 'std-2', shift_id: 'shift-ot', start_date: TODAY_ISO, qty: 12500, projected_end: r2.projectedEndDate, utilization_pct: 102.04, is_repeat_style: false, changeover_type: 'EASY_TO_CRITICAL' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(22, true)), prev_balance_shifted: true },
-    { id: 'plan-3', line_id: 'line-c', order_style_id: 'ord-3', standard_id: 'std-3', shift_id: 'shift-ot', start_date: addDaysIso(TODAY_ISO, -2), qty: 14000, projected_end: r3.projectedEndDate, utilization_pct: 91.4, is_repeat_style: true, changeover_type: 'STANDARD' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(12, false)), prev_balance_shifted: false },
-    { id: 'plan-4', line_id: 'line-d', order_style_id: 'ord-4', standard_id: 'std-4', shift_id: 'shift-day', start_date: addDaysIso(TODAY_ISO, 2), qty: 8500, projected_end: r4.projectedEndDate, utilization_pct: 78.2, is_repeat_style: false, changeover_type: 'STANDARD' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(9.5, false)), prev_balance_shifted: false },
+    {
+      id: 'plan-1', line_id: 'line-a', order_style_id: 'ord-1', standard_id: 'std-1', shift_id: 'shift-ot',
+      start_date: p1Start, qty: 10000, projected_end: r1.projectedEndDate,
+      utilization_pct: calcUtil(10000, 18, p1Start, orders[0].ex_factory, directManpower(30, 5), 10, standards[0].target_eff, standards[0].learning_curve, r1.effectiveNetCapacityMin),
+      is_repeat_style: false, changeover_type: 'STANDARD' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(18, false)), prev_balance_shifted: false,
+    },
+    {
+      id: 'plan-2', line_id: 'line-b', order_style_id: 'ord-2', standard_id: 'std-2', shift_id: 'shift-ot',
+      start_date: p2Start, qty: 12500, projected_end: r2.projectedEndDate,
+      utilization_pct: calcUtil(12500, 22, p2Start, orders[1].ex_factory, directManpower(34, 6), 10, standards[1].target_eff, standards[1].learning_curve, r2.effectiveNetCapacityMin),
+      is_repeat_style: false, changeover_type: 'EASY_TO_CRITICAL' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(22, true)), prev_balance_shifted: true,
+    },
+    {
+      id: 'plan-3', line_id: 'line-c', order_style_id: 'ord-3', standard_id: 'std-3', shift_id: 'shift-ot',
+      start_date: p3Start, qty: 14000, projected_end: r3.projectedEndDate,
+      utilization_pct: calcUtil(14000, 12, p3Start, orders[2].ex_factory, directManpower(36, 6), 10, standards[2].target_eff, standards[2].learning_curve, r3.effectiveNetCapacityMin),
+      is_repeat_style: true, changeover_type: 'STANDARD' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(12, false)), prev_balance_shifted: false,
+    },
+    {
+      id: 'plan-4', line_id: 'line-d', order_style_id: 'ord-4', standard_id: 'std-4', shift_id: 'shift-day',
+      start_date: p4Start, qty: 8500, projected_end: r4.projectedEndDate,
+      utilization_pct: calcUtil(8500, 9.5, p4Start, orders[3].ex_factory, directManpower(32, 6), 8, standards[3].target_eff, standards[3].learning_curve, r4.effectiveNetCapacityMin),
+      is_repeat_style: false, changeover_type: 'STANDARD' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(9.5, false)), prev_balance_shifted: false,
+    },
+  ];
+
+  // Prior-day FULL_DAY history so Dashboard 6-day trend & Plan vs Actual board show realistic multi-day progress
+  const priorDailyProduction = [
+    ...r1.schedule
+      .filter((row) => row.date < TODAY_ISO && isWorkingDayIso(row.date, holidaySet))
+      .map((row, idx) => ({
+        id: `prod-hist-a-${idx}`,
+        client_sync_id: `sync-hist-a-${idx}`,
+        line_id: lines[0].id,
+        order_style_id: 'ord-1',
+        date: row.date,
+        hour_slot: FULL_DAY_SLOT,
+        good_qty: Math.round(row.plannedPcs * (idx === 0 ? 0.94 : 0.98)),
+        operators: lines[0].std_operators,
+        helpers: lines[0].std_helpers,
+        npt_min: idx === 0 ? 180 : 90,
+        npt_reason_name: idx === 0 ? 'Style Changeover / Feeding' : 'Machine Breakdown',
+        remarks: 'Prior day summary',
+        version: 1,
+        sync_status: 'SYNCED' as const,
+      })),
+    ...r3.schedule
+      .filter((row) => row.date < TODAY_ISO && isWorkingDayIso(row.date, holidaySet))
+      .map((row, idx) => ({
+        id: `prod-hist-c-${idx}`,
+        client_sync_id: `sync-hist-c-${idx}`,
+        line_id: lines[2].id,
+        order_style_id: 'ord-3',
+        date: row.date,
+        hour_slot: FULL_DAY_SLOT,
+        good_qty: Math.round(row.plannedPcs * (idx === 0 ? 0.9 : 0.96)),
+        operators: lines[2].std_operators,
+        helpers: lines[2].std_helpers,
+        npt_min: idx === 0 ? 210 : 100,
+        npt_reason_name: idx === 0 ? 'Bundle Waiting' : 'Thread Breakage',
+        remarks: 'Prior day summary',
+        version: 1,
+        sync_status: 'SYNCED' as const,
+      })),
   ];
 
   const slots = ['08:00-09:00', '09:00-10:00', '10:00-11:00', '11:00-12:00', '13:00-14:00', '14:00-15:00'];
@@ -118,24 +213,27 @@ export function buildSeedDataset(): ErpDataset {
     { line: lines[2], ord: 'ord-3', qtys: [102, 108, 104, 110, 106, 98], npts: [0, 0, 25, 0, 0, 70] },
   ];
 
-  const production = seedMatrix.flatMap((m, li) =>
-    slots.map((slot, si) => ({
-      id: `prod-${li}-${si}`,
-      client_sync_id: `sync-${li}-${si}`,
-      line_id: m.line.id,
-      order_style_id: m.ord,
-      date: TODAY_ISO,
-      hour_slot: slot,
-      good_qty: m.qtys[si],
-      operators: m.line.std_operators,
-      helpers: m.line.std_helpers,
-      npt_min: m.npts[si],
-      npt_reason_name: m.npts[si] > 0 ? reasons[(li + si) % reasons.length] : null,
-      remarks: m.npts[si] >= 80 ? 'Mechanic resolved' : '',
-      version: 1,
-      sync_status: 'SYNCED' as const,
-    })),
-  );
+  const production = [
+    ...priorDailyProduction,
+    ...seedMatrix.flatMap((m, li) =>
+      slots.map((slot, si) => ({
+        id: `prod-${li}-${si}`,
+        client_sync_id: `sync-${li}-${si}`,
+        line_id: m.line.id,
+        order_style_id: m.ord,
+        date: TODAY_ISO,
+        hour_slot: slot,
+        good_qty: m.qtys[si],
+        operators: m.line.std_operators,
+        helpers: m.line.std_helpers,
+        npt_min: m.npts[si],
+        npt_reason_name: m.npts[si] > 0 ? reasons[(li + si) % reasons.length] : null,
+        remarks: m.npts[si] >= 80 ? 'Mechanic resolved' : '',
+        version: 1,
+        sync_status: 'SYNCED' as const,
+      })),
+    ),
+  ];
 
   const qc: QcInspection[] = [
     { id: 'qc-1', client_sync_id: 'qc-sync-1', line_id: 'line-a', order_style_id: 'ord-1', date: TODAY_ISO, hour_slot: '09:00-10:00', checked: 400, pass_qty: 372, alter_qty: 20, reject_qty: 8, defects: { 'Broken Stitch': 14, 'Skip Stitch': 9, 'Open Seam': 7, 'Oil Stain': 4, Puckering: 2 }, version: 1 },

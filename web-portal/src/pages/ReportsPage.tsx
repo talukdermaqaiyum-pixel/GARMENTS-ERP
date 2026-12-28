@@ -1,9 +1,10 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts';
-import { Download } from 'lucide-react';
+import { Calendar, ChevronLeft, ChevronRight, Download } from 'lucide-react';
 import type { ErpDataset } from '../types/erp';
 import {
   achievementTone,
+  addDaysIso,
   alterPct,
   dailyTarget,
   dhuPct,
@@ -31,6 +32,8 @@ import { TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
 
 export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
+  const [selectedDate, setSelectedDate] = useState(TODAY_ISO);
+  const [paretoScope, setParetoScope] = useState<'date' | 'all'>('date');
   // All 10 working hour slots (lunch 12:00-13:00 skipped)
   const slots = [
     '08:00-09:00',
@@ -59,8 +62,8 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
   const lineSummary = useMemo(
     () =>
       data.lines.map((line) => {
-        const prod = data.production.filter((p) => p.line_id === line.id && p.date === TODAY_ISO);
-        const qc = data.qc.filter((q) => q.line_id === line.id && q.date === TODAY_ISO);
+        const prod = data.production.filter((p) => p.line_id === line.id && p.date === selectedDate);
+        const qc = data.qc.filter((q) => q.line_id === line.id && q.date === selectedDate);
         const good = prod.reduce((s, e) => s + e.good_qty, 0);
         let totalHours = 0;
         let opHours = 0;
@@ -104,7 +107,7 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           reject: rejectPct(rej, checked),
         };
       }),
-    [data],
+    [data, selectedDate],
   );
 
   const hasAnyDailySummary = useMemo(
@@ -114,7 +117,9 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
 
   const paretoData = useMemo(() => {
     const counts: Record<string, number> = {};
-    data.qc.forEach((q) => {
+    const scopedQc =
+      paretoScope === 'date' ? data.qc.filter((q) => q.date === selectedDate) : data.qc;
+    scopedQc.forEach((q) => {
       Object.entries(q.defects).forEach(([k, v]) => {
         counts[k] = (counts[k] ?? 0) + v;
       });
@@ -123,13 +128,13 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5)
       .map(([name, count]) => ({ name, count }));
-  }, [data.qc]);
+  }, [data.qc, paretoScope, selectedDate]);
 
   const handleExport = () => {
-    downloadCsv(`garments_mes_daily_report_${TODAY_ISO}.csv`, [
-      ['Line', 'Ops', 'Helpers', 'Total M', 'Good Qty', 'Gross Eff%', 'Net Eff%', 'NPT min', 'NPT%', 'Checked', 'DHU%', 'RFT%', 'Alter%', 'Reject%'],
+    downloadCsv(`garments_mes_daily_report_${selectedDate}.csv`, [
+      ['Date', 'Line', 'Ops', 'Helpers', 'Total M', 'Good Qty', 'Gross Eff%', 'Net Eff%', 'NPT min', 'NPT%', 'Checked', 'DHU%', 'RFT%', 'Alter%', 'Reject%'],
       ...lineSummary.map((r) => [
-        `Line ${r.line.code}`, r.ops, r.hlp, r.m, r.good,
+        selectedDate, `Line ${r.line.code}`, r.ops, r.hlp, r.m, r.good,
         fmtNum(r.grossEff), fmtNum(r.netEff), r.npt, fmtNum(r.nptP),
         r.checked, fmtNum(r.dhu), fmtNum(r.rft), fmtNum(r.alter), fmtNum(r.reject),
       ]),
@@ -151,8 +156,52 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           onClick={handleExport}
           className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white hover:bg-[#06636D]"
         >
-          <Download className="h-4 w-4" /> Export CSV
+          <Download className="h-4 w-4" /> Export CSV ({selectedDate})
         </button>
+      </div>
+
+      {/* Date Picker Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <Calendar className="h-4 w-4 text-teal-700" />
+          <span className="text-xs font-bold text-slate-700">Report Date:</span>
+          <button
+            type="button"
+            onClick={() => setSelectedDate((d) => addDaysIso(d, -1))}
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50"
+            aria-label="Previous day"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <input
+            type="date"
+            value={selectedDate}
+            onChange={(e) => {
+              if (e.target.value) setSelectedDate(e.target.value);
+            }}
+            className="min-h-[36px] rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-900"
+          />
+          <button
+            type="button"
+            onClick={() => setSelectedDate((d) => addDaysIso(d, 1))}
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50"
+            aria-label="Next day"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+          {selectedDate !== TODAY_ISO && (
+            <button
+              type="button"
+              onClick={() => setSelectedDate(TODAY_ISO)}
+              className="min-h-[36px] rounded-lg bg-slate-100 px-3 text-[11px] font-bold text-slate-700 hover:bg-slate-200"
+            >
+              Today
+            </button>
+          )}
+        </div>
+        <div className="text-xs text-slate-500">
+          Showing logs &amp; QC for <strong className="text-slate-800">{selectedDate}</strong>
+        </div>
       </div>
 
       {/* Line Efficiency & Quality Table */}
@@ -206,7 +255,7 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           <tbody className="divide-y divide-slate-100">
             {data.lines.map((line) => {
               const dailyEntries = data.production.filter(
-                (p) => p.line_id === line.id && isFullDaySlot(p.hour_slot) && p.date === TODAY_ISO,
+                (p) => p.line_id === line.id && isFullDaySlot(p.hour_slot) && p.date === selectedDate,
               );
               const dailyQty = dailyEntries.reduce((s, e) => s + e.good_qty, 0);
               const primaryDaily = dailyEntries[0];
@@ -218,8 +267,8 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
                 );
                 const shiftHours = getShiftHours(line.id, primaryDaily.order_style_id);
                 let curvePct = 100;
-                if (plan && plan.start_date <= TODAY_ISO) {
-                  const wd = workingDaysBetweenIso(plan.start_date, TODAY_ISO, holidaySet);
+                if (plan && plan.start_date <= selectedDate) {
+                  const wd = workingDaysBetweenIso(plan.start_date, selectedDate, holidaySet);
                   const ladder = standardPlanningLadder(smv, Boolean(plan.is_repeat_style));
                   if (wd >= 1 && ladder.length > 0) {
                     curvePct = ladder[Math.min(wd - 1, ladder.length - 1)];
@@ -262,7 +311,7 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
                         p.line_id === line.id &&
                         !isFullDaySlot(p.hour_slot) &&
                         p.hour_slot === slot &&
-                        p.date === TODAY_ISO,
+                        p.date === selectedDate,
                     );
                     if (!e) return <td key={slot} className="px-2 py-2 text-slate-300">—</td>;
                     const smv = getSmv(e.order_style_id);
@@ -271,8 +320,8 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
                       ? (data.shifts.find((sh) => sh.id === plan.shift_id)?.net_hours ?? 10)
                       : 10;
                     let curvePct = 100;
-                    if (plan && plan.start_date <= TODAY_ISO) {
-                      const wd = workingDaysBetweenIso(plan.start_date, TODAY_ISO, holidaySet);
+                    if (plan && plan.start_date <= selectedDate) {
+                      const wd = workingDaysBetweenIso(plan.start_date, selectedDate, holidaySet);
                       const ladder = standardPlanningLadder(smv, Boolean(plan.is_repeat_style));
                       if (wd >= 1 && ladder.length > 0) {
                         curvePct = ladder[Math.min(wd - 1, ladder.length - 1)];
@@ -304,18 +353,46 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
 
       {/* Defect Pareto Chart */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="text-sm font-bold text-slate-900">Top 5 Defect Pareto</h3>
-        <p className="mb-4 text-xs text-slate-500">Aggregated across logged QC inspections</p>
-        <div className="h-60 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={paretoData} layout="vertical" margin={{ left: 30 }}>
-              <XAxis type="number" tick={{ fontSize: 11 }} />
-              <YAxis type="category" dataKey="name" tick={{ fontSize: 11 }} width={110} />
-              <Tooltip />
-              <Bar dataKey="count" fill="#D97706" radius={[0, 6, 6, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">Top 5 Defect Pareto</h3>
+            <p className="text-xs text-slate-500">
+              {paretoScope === 'date' ? `Inspections logged on ${selectedDate}` : 'Aggregated across all dates'}
+            </p>
+          </div>
+          <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setParetoScope('date')}
+              className={`min-h-[32px] rounded-lg px-3 ${paretoScope === 'date' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'}`}
+            >
+              {selectedDate}
+            </button>
+            <button
+              type="button"
+              onClick={() => setParetoScope('all')}
+              className={`min-h-[32px] rounded-lg px-3 ${paretoScope === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'}`}
+            >
+              All Dates
+            </button>
+          </div>
         </div>
+        {paretoData.length > 0 ? (
+          <div className="h-60 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={paretoData} layout="vertical" margin={{ left: 30 }}>
+                <XAxis type="number" tick={{ fontSize: 11 }} />
+                <YAxis type="category" dataKey="name" tick={{ fontSize: 11 }} width={110} />
+                <Tooltip />
+                <Bar dataKey="count" fill="#D97706" radius={[0, 6, 6, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <div className="rounded-xl bg-slate-50 py-10 text-center text-xs text-slate-400">
+            No defect data logged for {selectedDate}. Switch to &quot;All Dates&quot; or pick another date.
+          </div>
+        )}
       </div>
     </div>
   );
