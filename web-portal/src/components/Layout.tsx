@@ -1,31 +1,32 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  LayoutDashboard,
+  Home,
   ClipboardList,
-  Calculator,
+  CalendarRange,
   GanttChartSquare,
   SlidersHorizontal,
   ShieldAlert,
   Factory,
-  CheckCircle2,
-  FileBarChart2,
-  Settings,
+  Tv,
+  LineChart,
+  Target,
+  Wrench,
   ShieldCheck,
+  BarChart3,
+  Settings,
+  FileCheck2,
   LogOut,
   Menu,
   X,
-  Target,
-  GitCommitHorizontal,
-  Wrench,
-  Upload,
-  Tv,
   Search,
+  Bell,
+  HelpCircle,
+  ChevronRight,
+  ChevronDown,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
 } from 'lucide-react';
 import type { ErpDataset, Profile, WebRoute } from '../types/erp';
-import { isSupabaseConfigured, supabaseConfigDiagnostic } from '../lib/supabaseClient';
 import { GlobalSearchModal } from './GlobalSearchModal';
 
 interface LayoutProps {
@@ -38,44 +39,50 @@ interface LayoutProps {
   children: React.ReactNode;
 }
 
-type NavGroupId = 'overview' | 'planning' | 'production' | 'admin';
-
 interface NavItem {
   id: WebRoute;
   label: string;
   icon: React.FC<{ className?: string }>;
-  group: NavGroupId;
+  section: 'WORKSPACE' | 'ADMINISTRATION';
   adminOnly?: boolean;
   liveDot?: boolean;
 }
 
-const NAV_GROUPS: Array<{ id: NavGroupId; label: string }> = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'planning', label: 'Planning & IE' },
-  { id: 'production', label: 'Floor & Quality' },
-  { id: 'admin', label: 'Reports & Admin' },
-];
-
 const NAV_ITEMS: NavItem[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, group: 'overview' },
-  { id: 'andon', label: 'Floor Andon TV', icon: Tv, group: 'overview', liveDot: true },
-
-  { id: 'orders', label: 'Orders & Styles', icon: ClipboardList, group: 'planning' },
-  { id: 'capacity', label: 'Capacity & Booking', icon: Calculator, group: 'planning' },
-  { id: 'loading', label: 'Line Loading Gantt', icon: GanttChartSquare, group: 'planning' },
-  { id: 'ie', label: 'IE Standards & OB', icon: SlidersHorizontal, group: 'planning' },
-  { id: 'sops', label: 'T&A & Risk Gates', icon: ShieldAlert, group: 'planning' },
-
-  { id: 'floor', label: 'Floor Operations', icon: Factory, group: 'production' },
-  { id: 'catchup', label: 'Plan vs Actual', icon: Target, group: 'production' },
-  { id: 'wip', label: 'WIP & Color/Size', icon: GitCommitHorizontal, group: 'production' },
-  { id: 'quality', label: 'Quality Control', icon: CheckCircle2, group: 'production' },
-  { id: 'machines', label: 'Machine Pool', icon: Wrench, group: 'production' },
-
-  { id: 'reports', label: 'Reports & PDF', icon: FileBarChart2, group: 'admin' },
-  { id: 'master', label: 'Master & Users', icon: Settings, group: 'admin' },
-  { id: 'audit', label: 'Audit Log', icon: ShieldCheck, group: 'admin', adminOnly: true },
+  { id: 'dashboard', label: 'Executive Dashboard', icon: Home, section: 'WORKSPACE' },
+  { id: 'orders', label: 'Orders & Styles', icon: ClipboardList, section: 'WORKSPACE' },
+  { id: 'capacity', label: 'Capacity & Booking', icon: CalendarRange, section: 'WORKSPACE' },
+  { id: 'loading', label: 'Line Loading Gantt', icon: GanttChartSquare, section: 'WORKSPACE' },
+  { id: 'ie', label: 'IE Standards & OB', icon: SlidersHorizontal, section: 'WORKSPACE' },
+  { id: 'sops', label: 'T&A, Risk & Samples', icon: ShieldAlert, section: 'WORKSPACE' },
+  { id: 'floor', label: 'Floor Operations', icon: Factory, section: 'WORKSPACE' },
+  { id: 'andon', label: 'Floor Andon TV', icon: Tv, section: 'WORKSPACE', liveDot: true },
+  { id: 'catchup', label: 'Plan vs Actual Board', icon: LineChart, section: 'WORKSPACE' },
+  { id: 'wip', label: 'WIP & Color/Size', icon: Target, section: 'WORKSPACE' },
+  { id: 'machines', label: 'Machine & Folder Pool', icon: Wrench, section: 'WORKSPACE' },
+  { id: 'quality', label: 'Quality Control', icon: ShieldCheck, section: 'WORKSPACE' },
+  { id: 'reports', label: 'Reports & KPIs', icon: BarChart3, section: 'WORKSPACE' },
+  { id: 'master', label: 'Master Data & SOPs', icon: Settings, section: 'ADMINISTRATION' },
+  { id: 'audit', label: 'Audit Log (Immutable)', icon: FileCheck2, section: 'ADMINISTRATION', adminOnly: true },
 ];
+
+/** Crisp vector sewing machine brand icon matching mockup */
+const SewingMachineLogoIcon: React.FC<{ className?: string }> = ({ className = 'h-5 w-5' }) => (
+  <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <rect x="4" y="20" width="20" height="3.2" rx="1.4" fill="currentColor" />
+    <path
+      d="M7.5 19.5V14.5C7.5 13.4 8.4 12.5 9.5 12.5H16.5V9.5C16.5 8.1 17.6 7 19 7H20.8C21.7 7 22.5 7.8 22.5 8.7V19.5"
+      stroke="currentColor"
+      strokeWidth="2.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path d="M10.2 12.5V16.8" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+    <circle cx="20.2" cy="11.2" r="1.4" fill="currentColor" />
+    <path d="M14.5 6.8V9.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    <rect x="12.6" y="4.8" width="3.8" height="2.2" rx="0.9" fill="currentColor" />
+  </svg>
+);
 
 export const Layout: React.FC<LayoutProps> = ({
   profile,
@@ -83,11 +90,12 @@ export const Layout: React.FC<LayoutProps> = ({
   activeRoute,
   onNavigate,
   onSignOut,
-  onOpenImport,
   children,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('mes_sidebar_collapsed') === '1';
@@ -100,16 +108,19 @@ export const Layout: React.FC<LayoutProps> = ({
     try {
       localStorage.setItem('mes_sidebar_collapsed', collapsed ? '1' : '0');
     } catch {
-      // ignore storage quota errors
+      // ignore storage errors
     }
   }, [collapsed]);
 
-  // Global Ctrl+K / Cmd+K shortcut
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((prev) => !prev);
+      }
+      if (e.key === 'Escape') {
+        setUserMenuOpen(false);
+        setHelpOpen(false);
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -117,247 +128,339 @@ export const Layout: React.FC<LayoutProps> = ({
   }, []);
 
   const visibleItems = NAV_ITEMS.filter((item) => !item.adminOnly || profile.role === 'admin');
+  const workspaceItems = visibleItems.filter((i) => i.section === 'WORKSPACE');
+  const adminItems = visibleItems.filter((i) => i.section === 'ADMINISTRATION');
   const currentItem = NAV_ITEMS.find((i) => i.id === activeRoute);
-  const currentGroupLabel = NAV_GROUPS.find((g) => g.id === currentItem?.group)?.label ?? 'Workspace';
-  const currentTitle = currentItem?.label ?? 'Dashboard';
 
-  const canImport = profile.role === 'admin' || profile.role === 'planner' || profile.role === 'ie';
-  const canLogFloor = profile.role === 'admin' || profile.role === 'supervisor';
+  const alertCount = useMemo(() => {
+    const draftSmv = data.standards.filter((s) => s.status === 'DRAFT').length;
+    const overbooked = data.plans.filter((p) => p.utilization_pct > 100).length;
+    const riskCount = data.riskAnalysis.filter(
+      (r) =>
+        r.pattern_status === 'RISK' ||
+        r.sample_status === 'RISK' ||
+        r.fabrics_status === 'RISK' ||
+        r.accessories_status === 'RISK' ||
+        r.machines_folders_status === 'RISK' ||
+        r.special_ops_status === 'RISK' ||
+        r.emb_print_status === 'RISK',
+    ).length;
+    return (draftSmv > 0 ? 1 : 0) + overbooked + (riskCount > 0 ? 1 : 0);
+  }, [data.standards, data.plans, data.riskAnalysis]);
 
-  const renderNavBtn = (item: NavItem, isCompact: boolean) => {
-    const Icon = item.icon;
-    const active = activeRoute === item.id;
-    return (
-      <button
-        key={item.id}
-        title={isCompact ? item.label : undefined}
-        onClick={() => {
-          onNavigate(item.id);
-          setMobileOpen(false);
-        }}
-        className={`group relative flex min-h-[38px] w-full items-center rounded-lg text-[13px] font-medium transition ${
-          isCompact ? 'justify-center px-0' : 'gap-2.5 px-3 text-left'
-        } ${
-          active
-            ? 'bg-gradient-to-r from-[#087F8C] to-[#0E687A] font-semibold text-white shadow-sm'
-            : 'text-slate-300 hover:bg-white/8 hover:text-white'
-        }`}
-      >
-        <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-white' : 'text-slate-400 group-hover:text-white'}`} />
-        {!isCompact && <span className="flex-1 truncate">{item.label}</span>}
-        {!isCompact && item.liveDot && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-300">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            Live
-          </span>
-        )}
-      </button>
-    );
-  };
+  const userInitial = (profile.full_name || profile.email || 'M').trim().charAt(0).toUpperCase();
+  const rolePretty = profile.role.charAt(0).toUpperCase() + profile.role.slice(1);
 
-  const renderSidebar = (isCompact: boolean) => (
-    <div className="flex h-full flex-col bg-[#121C2E] text-slate-200">
+  const renderSection = (title: string, items: NavItem[], isCollapsed: boolean) => (
+    <div key={title} className="mb-3.5">
+      {!isCollapsed ? (
+        <div className="mb-1.5 px-3 text-[10px] font-bold uppercase tracking-[0.12em] text-slate-400/75">
+          {title}
+        </div>
+      ) : (
+        <div className="mx-auto my-2 h-px w-8 bg-white/10" />
+      )}
+      <div className="space-y-0.5">
+        {items.map((item) => {
+          const Icon = item.icon;
+          const active = activeRoute === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => {
+                onNavigate(item.id);
+                setMobileOpen(false);
+              }}
+              title={isCollapsed ? item.label : undefined}
+              className={`group flex min-h-[38px] w-full items-center rounded-xl text-[13px] font-medium transition-all ${
+                isCollapsed ? 'justify-center px-2' : 'gap-3 px-3 py-2'
+              } ${
+                active
+                  ? 'bg-[#0D8A8C] font-semibold text-white shadow-[0_4px_14px_-2px_rgba(13,138,140,0.55)]'
+                  : 'text-slate-300/90 hover:bg-white/[0.06] hover:text-white'
+              }`}
+            >
+              <Icon
+                className={`h-[17px] w-[17px] shrink-0 transition-colors ${
+                  active ? 'text-white' : 'text-slate-400 group-hover:text-teal-300'
+                }`}
+              />
+              {!isCollapsed && (
+                <>
+                  <span className="flex-1 truncate text-left">{item.label}</span>
+                  {item.liveDot && (
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        active ? 'bg-emerald-200' : 'bg-emerald-400'
+                      }`}
+                    />
+                  )}
+                </>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  const sidebarContent = (isCollapsed: boolean) => (
+    <div className="flex h-full flex-col bg-[#0E1B2E] text-white select-none">
       {/* Brand Header */}
       <div
-        className={`flex h-16 items-center border-b border-white/10 ${
-          isCompact ? 'justify-center px-2' : 'justify-between px-4'
+        className={`flex items-center border-b border-white/[0.07] py-4 ${
+          isCollapsed ? 'justify-center px-2' : 'justify-between px-4'
         }`}
       >
         <button
           onClick={() => onNavigate('dashboard')}
-          className="flex min-w-0 items-center gap-2.5 text-left"
+          className="flex items-center gap-3 text-left"
           title="Garments MES Home"
         >
-          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-cyan-400 to-teal-700 text-base font-extrabold text-white shadow">
-            M
+          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-[#12A3A5] to-[#0B7678] text-white shadow-md shadow-teal-950/40">
+            <SewingMachineLogoIcon className="h-6 w-6" />
           </div>
-          {!isCompact && (
+          {!isCollapsed && (
             <div className="min-w-0">
-              <div className="truncate text-sm font-bold tracking-wide text-white">GARMENTS MES</div>
-              <div className="truncate text-[10px] tracking-[0.12em] text-slate-400">FACTORY ERP</div>
+              <div className="truncate text-[14px] font-extrabold tracking-wide text-white">
+                GARMENTS MES
+              </div>
+              <div className="truncate text-[10px] font-semibold tracking-[0.09em] text-slate-400">
+                PLANNING &amp; IE ERP
+              </div>
             </div>
           )}
         </button>
 
-        {!isCompact && (
+        {!isCollapsed && (
           <button
             onClick={() => setCollapsed(true)}
             title="Collapse sidebar"
-            className="hidden h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white lg:grid"
+            aria-label="Collapse sidebar"
+            className="hidden h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white lg:inline-flex"
           >
             <PanelLeftClose className="h-4 w-4" />
           </button>
         )}
       </div>
 
-      {/* Grouped Navigation */}
-      <div className="sidebar-scroll flex-1 overflow-y-auto px-2.5 py-3">
-        {isCompact && (
+      {isCollapsed && (
+        <div className="hidden justify-center pt-2 lg:flex">
           <button
             onClick={() => setCollapsed(false)}
             title="Expand sidebar"
-            className="mb-3 hidden h-9 w-full place-items-center rounded-lg bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white lg:grid"
+            aria-label="Expand sidebar"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white"
           >
             <PanelLeftOpen className="h-4 w-4" />
           </button>
-        )}
-
-        <div className="space-y-4">
-          {NAV_GROUPS.map((grp) => {
-            const grpItems = visibleItems.filter((i) => i.group === grp.id);
-            if (grpItems.length === 0) return null;
-            return (
-              <div key={grp.id}>
-                {!isCompact ? (
-                  <div className="px-3 pb-1.5 text-[10px] font-bold uppercase tracking-[0.13em] text-slate-500">
-                    {grp.label}
-                  </div>
-                ) : (
-                  <div className="mx-2 mb-1.5 border-t border-white/10 first:hidden" />
-                )}
-                <nav className="space-y-0.5">{grpItems.map((item) => renderNavBtn(item, isCompact))}</nav>
-              </div>
-            );
-          })}
         </div>
-      </div>
+      )}
 
-      {/* User Footer */}
-      <div className="border-t border-white/10 p-3">
-        <div className={`flex items-center ${isCompact ? 'justify-center' : 'justify-between gap-2'}`}>
-          {!isCompact && (
-            <div className="flex min-w-0 items-center gap-2.5">
-              <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-teal-600/30 text-xs font-bold text-teal-200">
-                {(profile.full_name || profile.email || 'U').slice(0, 2).toUpperCase()}
-              </div>
-              <div className="min-w-0">
-                <div className="truncate text-xs font-semibold text-white">{profile.full_name}</div>
-                <div className="truncate text-[10px] uppercase tracking-wider text-slate-400">{profile.role}</div>
-              </div>
+      {/* Navigation Links */}
+      <nav className="sidebar-scroll flex-1 overflow-y-auto px-3 py-4">
+        {renderSection('WORKSPACE', workspaceItems, isCollapsed)}
+        {adminItems.length > 0 && renderSection('ADMINISTRATION', adminItems, isCollapsed)}
+      </nav>
+
+      {/* Bottom Profile Footer */}
+      <div className="border-t border-white/[0.08] p-3">
+        <div
+          className={`flex items-center rounded-xl p-1.5 transition hover:bg-white/[0.05] ${
+            isCollapsed ? 'justify-center' : 'justify-between gap-2.5'
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[#14B8A6] to-[#0D8A8C] text-xs font-extrabold text-white shadow-inner">
+              {userInitial}
             </div>
+            {!isCollapsed && (
+              <div className="min-w-0">
+                <div className="truncate text-xs font-bold text-white">{profile.full_name}</div>
+                <div className="truncate text-[10px] text-slate-400">
+                  {rolePretty} · Planning &amp; IE
+                </div>
+              </div>
+            )}
+          </div>
+          {!isCollapsed && (
+            <button
+              onClick={onSignOut}
+              title="Sign out"
+              aria-label="Sign out"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
           )}
-          <button
-            onClick={onSignOut}
-            title="Sign out"
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>
         </div>
       </div>
     </div>
   );
 
   return (
-    <div className="flex min-h-screen bg-[#F6F8FB]">
+    <div className="flex min-h-screen">
       {/* Desktop Sidebar */}
       <aside
-        className={`no-print fixed inset-y-0 left-0 z-30 hidden transition-all duration-200 lg:block ${
-          collapsed ? 'w-[72px]' : 'w-60'
+        className={`no-print hidden shrink-0 transition-all duration-200 lg:sticky lg:top-0 lg:block lg:h-screen ${
+          collapsed ? 'w-[74px]' : 'w-60'
         }`}
       >
-        {renderSidebar(collapsed)}
+        {sidebarContent(collapsed)}
       </aside>
 
       {/* Mobile Drawer */}
       {mobileOpen && (
-        <div className="no-print fixed inset-0 z-40 flex lg:hidden">
-          <div className="w-64 shadow-2xl">{renderSidebar(false)}</div>
+        <div className="no-print fixed inset-0 z-50 flex lg:hidden">
+          <div className="w-64 shadow-2xl">{sidebarContent(false)}</div>
           <button
             aria-label="Close menu"
-            className="flex-1 bg-slate-900/50 backdrop-blur-[1px]"
+            className="flex-1 bg-slate-950/60 backdrop-blur-[2px]"
             onClick={() => setMobileOpen(false)}
-          >
-            <X className="m-4 h-6 w-6 text-white" />
-          </button>
+          />
         </div>
       )}
 
-      {/* Main Column */}
-      <div
-        className={`flex min-w-0 flex-1 flex-col transition-all duration-200 print:pl-0 ${
-          collapsed ? 'lg:pl-[72px]' : 'lg:pl-60'
-        }`}
-      >
-        {/* Clean Sticky Header */}
-        <header className="no-print sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur lg:px-7">
+      {/* Main Content Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Translucent Header Bar matching Mockup */}
+        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-slate-200/75 bg-[#E3EEF9]/85 px-4 backdrop-blur-md lg:px-7">
+          {/* Left: Mobile Menu + Breadcrumb */}
           <div className="flex min-w-0 items-center gap-3">
             <button
-              onClick={() => setMobileOpen(true)}
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 lg:hidden"
-              aria-label="Open navigation"
+              onClick={() => setMobileOpen((o) => !o)}
+              aria-label="Toggle navigation"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/80 text-slate-700 hover:bg-white lg:hidden"
             >
-              <Menu className="h-5 w-5" />
+              {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
-            <div className="min-w-0">
-              <div className="truncate text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                {currentGroupLabel}
-              </div>
-              <h1 className="truncate text-sm font-bold text-slate-900 sm:text-base">{currentTitle}</h1>
+            <div className="flex min-w-0 items-center gap-1.5 text-sm">
+              <span className="hidden text-slate-500 sm:inline">Workspace /</span>
+              <h1 className="truncate font-bold text-slate-900">
+                {currentItem?.label ?? 'Executive Dashboard'}
+              </h1>
             </div>
           </div>
 
-          {/* Center Search Trigger */}
-          <button
-            onClick={() => setSearchOpen(true)}
-            className="hidden max-w-sm flex-1 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-500 transition hover:border-slate-300 hover:bg-white md:flex"
-          >
-            <span className="flex items-center gap-2 truncate">
-              <Search className="h-3.5 w-3.5 text-slate-400" />
-              <span className="truncate">Search style, PO, line, or page...</span>
-            </span>
-            <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-400">
-              Ctrl K
-            </kbd>
-          </button>
-
-          {/* Right Quick Actions & Live Pill */}
-          <div className="flex items-center gap-2">
+          {/* Right: Search Input Pill + Bell + Help + User Avatar */}
+          <div className="flex items-center gap-2.5">
             <button
+              type="button"
               onClick={() => setSearchOpen(true)}
-              aria-label="Search"
-              className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 md:hidden"
+              className="inline-flex h-9 items-center gap-2.5 rounded-xl border border-slate-200/90 bg-white/90 px-3 text-xs text-slate-400 shadow-xs transition hover:border-teal-300 hover:bg-white sm:w-64 md:w-72"
             >
-              <Search className="h-4 w-4" />
+              <Search className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+              <span className="hidden flex-1 truncate text-left text-slate-500 sm:inline">
+                Search order, style, line...
+              </span>
+              <span className="hidden text-[11px] font-medium text-slate-400 sm:inline">
+                (Ctrl + K)
+              </span>
             </button>
 
-            {canLogFloor && activeRoute !== 'floor' && (
-              <button
-                onClick={() => onNavigate('floor')}
-                className="hidden min-h-[36px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-3 text-xs font-bold text-white shadow-sm hover:bg-[#06636D] sm:inline-flex"
-              >
-                <Plus className="h-3.5 w-3.5" /> Log Output
-              </button>
-            )}
-
-            {canImport && onOpenImport && (
-              <button
-                onClick={onOpenImport}
-                title="Import Excel or CSV"
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <Upload className="h-3.5 w-3.5 text-teal-700" />
-                <span className="hidden xl:inline">Import</span>
-              </button>
-            )}
-
-            <div
-              title={isSupabaseConfigured ? 'Connected to live Supabase PostgreSQL' : (supabaseConfigDiagnostic ?? 'Demo Mode')}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                isSupabaseConfigured
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-amber-200 bg-amber-50 text-amber-700'
-              }`}
+            {/* Notification Bell */}
+            <button
+              type="button"
+              onClick={() => onNavigate('dashboard')}
+              title={alertCount > 0 ? `${alertCount} active operational alert(s)` : 'No active alerts'}
+              aria-label="Operational alerts"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-full text-slate-700 transition hover:bg-white/80"
             >
-              <span
-                className={`h-2 w-2 rounded-full ${isSupabaseConfigured ? 'bg-emerald-500' : 'bg-amber-500'}`}
-              />
-              <span className="hidden sm:inline">{isSupabaseConfigured ? 'Live' : 'Demo'}</span>
+              <Bell className="h-[19px] w-[19px]" />
+              {alertCount > 0 && (
+                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-[#E3EEF9]" />
+              )}
+            </button>
+
+            {/* Help Button */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setHelpOpen((v) => !v);
+                  setUserMenuOpen(false);
+                }}
+                title="Quick shortcuts & SOP help"
+                aria-label="Help"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full text-slate-700 transition hover:bg-white/80"
+              >
+                <HelpCircle className="h-[19px] w-[19px]" />
+              </button>
+              {helpOpen && (
+                <div className="absolute right-0 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-3.5 text-xs shadow-xl">
+                  <div className="font-bold text-slate-900">Quick Tips</div>
+                  <ul className="mt-2 space-y-1.5 text-slate-600">
+                    <li>• Press <strong>Ctrl + K</strong> to jump to any order, line, or page.</li>
+                    <li>• Open <strong>Floor Andon TV</strong> for full-screen factory display.</li>
+                    <li>• Use <strong>Floor Operations → Daily Bulk</strong> for fast end-of-day entry.</li>
+                  </ul>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHelpOpen(false);
+                      onNavigate('master');
+                    }}
+                    className="mt-3 w-full rounded-lg bg-slate-100 py-1.5 font-semibold text-slate-700 hover:bg-slate-200"
+                  >
+                    Open Master Data &amp; SOPs
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Avatar Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setUserMenuOpen((v) => !v);
+                  setHelpOpen(false);
+                }}
+                aria-label="Account menu"
+                className="inline-flex items-center gap-1 rounded-full p-0.5 transition hover:bg-white/70"
+              >
+                <span className="grid h-8 w-8 place-items-center rounded-full bg-[#0F4C5C] text-xs font-extrabold text-white shadow-xs">
+                  {userInitial}
+                </span>
+                <ChevronDown className="hidden h-3.5 w-3.5 text-slate-600 sm:block" />
+              </button>
+
+              {userMenuOpen && (
+                <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-slate-200 bg-white p-2 text-xs shadow-xl">
+                  <div className="border-b border-slate-100 px-3 py-2">
+                    <div className="font-bold text-slate-900">{profile.full_name}</div>
+                    <div className="truncate text-[11px] text-slate-500">{profile.email}</div>
+                    <span className="mt-1.5 inline-block rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold uppercase text-indigo-700">
+                      Role: {profile.role}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onNavigate('master');
+                    }}
+                    className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Settings className="h-3.5 w-3.5 text-slate-400" /> Settings &amp; Users
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onSignOut();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-semibold text-red-600 hover:bg-red-50"
+                  >
+                    <LogOut className="h-3.5 w-3.5" /> Sign Out
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 lg:p-7 print:max-w-none print:p-0">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 lg:px-7 lg:py-5 print:max-w-none print:p-0">
           {children}
         </main>
       </div>
@@ -368,7 +471,6 @@ export const Layout: React.FC<LayoutProps> = ({
         data={data}
         role={profile.role}
         onNavigate={onNavigate}
-        onOpenImport={onOpenImport}
       />
     </div>
   );

@@ -5,7 +5,8 @@
 @layer base {
   body {
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
-    background-color: #f6f8fb;
+    background: linear-gradient(180deg, #ebf3fb 0%, #f2f7fd 45%, #f7faff 100%);
+    background-attachment: fixed;
     color: #0f172a;
     -webkit-font-smoothing: antialiased;
   }
@@ -13,6 +14,10 @@
 
 .tnum {
   font-variant-numeric: tabular-nums;
+}
+
+.mes-card {
+  box-shadow: 0 4px 20px -6px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 
 .sidebar-scroll::-webkit-scrollbar {

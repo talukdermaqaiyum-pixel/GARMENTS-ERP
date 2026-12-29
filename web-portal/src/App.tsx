@@ -1995,7 +1995,14 @@ export default function App() {
           Supabase notice: {syncError}
         </div>
       )}
-      {route === 'dashboard' && <DashboardPage data={data} onNavigate={setRoute} />}
+      {route === 'dashboard' && (
+        <DashboardPage
+          data={data}
+          profile={profile}
+          onNavigate={setRoute}
+          onOpenImport={() => setImportTarget(defaultImportTargetForRoute)}
+        />
+      )}
       {route === 'orders' && (
         <OrdersPage
           data={data}
