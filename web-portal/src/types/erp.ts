@@ -8,6 +8,7 @@ export type WebRoute =
   | 'ie'
   | 'sops'
   | 'floor'
+  | 'andon'
   | 'catchup'
   | 'wip'
   | 'machines'
@@ -91,6 +92,12 @@ export interface Profile {
   full_name: string;
   role: UserRole;
   active: boolean;
+}
+
+export interface UserLineAssignment {
+  id: string;
+  user_id: string;
+  line_id: string;
 }
 
 export interface OrderStyle {
@@ -257,5 +264,7 @@ export interface ErpDataset {
   poColorSizes: PoColorSize[];
   wipLogs: WipStageLog[];
   machinePool: MachineAsset[];
+  profiles: Profile[];
+  userLines: UserLineAssignment[];
   auditLogs: AuditLog[];
 }

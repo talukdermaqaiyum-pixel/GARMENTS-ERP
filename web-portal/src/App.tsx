@@ -9,6 +9,7 @@ import { LineLoadingPage } from './pages/LineLoadingPage';
 import { IeStandardsPage } from './pages/IeStandardsPage';
 import { PlanningSopsPage } from './pages/PlanningSopsPage';
 import { FloorOpsPage } from './pages/FloorOpsPage';
+import { AndonBoardPage } from './pages/AndonBoardPage';
 import { PlanVsActualPage } from './pages/PlanVsActualPage';
 import { WipPipelinePage } from './pages/WipPipelinePage';
 import { MachinePoolPage } from './pages/MachinePoolPage';
@@ -54,6 +55,8 @@ import type {
   SewingLine,
   Shift,
   TaMilestone,
+  UserLineAssignment,
+  UserRole,
   WebRoute,
   WipStageLog,
 } from './types/erp';
@@ -118,14 +121,20 @@ export default function App() {
       return;
     }
 
-    // Optional Migration 002 SOP, Migration 005 WIP & Migration 006 Machine Pool tables
-    const [taRes, riskRes, sampleRes, poCsRes, wipRes, machineRes] = await Promise.all([
+    // Optional Migration 002 SOP, Migration 005 WIP, Migration 006 Machine Pool & Admin User tables
+    const [taRes, riskRes, sampleRes, poCsRes, wipRes, machineRes, profilesRes, userLinesRes] = await Promise.all([
       supabase.from('ta_milestones').select('*').order('seq'),
       supabase.from('risk_analysis_items').select('*'),
       supabase.from('sample_plan_items').select('*').order('plan_date'),
       supabase.from('po_color_sizes').select('*'),
       supabase.from('wip_stage_logs').select('*').order('date', { ascending: false }),
       supabase.from('machine_pool').select('*').order('code'),
+      activeProfile.role === 'admin'
+        ? supabase.from('profiles').select('user_id, email, full_name, role, active').order('email')
+        : Promise.resolve({ data: [activeProfile], error: null }),
+      activeProfile.role === 'admin'
+        ? supabase.from('user_lines').select('id, user_id, line_id')
+        : Promise.resolve({ data: [], error: null }),
     ]);
     const isMissingTableErr = (err: { code?: string; message?: string } | null) =>
       Boolean(err && (err.code === '42P01' || err.code === 'PGRST205' || err.message?.includes('schema cache')));
@@ -233,6 +242,8 @@ export default function App() {
       poColorSizes: !poCsRes.error ? ((poCsRes.data ?? []) as PoColorSize[]) : [],
       wipLogs: !wipRes.error ? ((wipRes.data ?? []) as WipStageLog[]) : [],
       machinePool: !machineRes.error ? ((machineRes.data ?? []) as MachineAsset[]) : [],
+      profiles: !profilesRes.error ? ((profilesRes.data ?? []) as Profile[]) : prev.profiles,
+      userLines: !userLinesRes.error ? ((userLinesRes.data ?? []) as UserLineAssignment[]) : prev.userLines,
       auditLogs,
     }));
   }, []);
@@ -1874,6 +1885,99 @@ export default function App() {
     }));
   };
 
+  const handleUpdateUserProfile = async (
+    targetUserId: string,
+    updates: { role?: UserRole; active?: boolean },
+  ) => {
+    if (profile.role !== 'admin') return;
+    if (targetUserId === profile.user_id) {
+      alert('You cannot modify your own admin role or deactivate your own account.');
+      return;
+    }
+    const oldUser = data.profiles.find((p) => p.user_id === targetUserId);
+
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase
+        .from('profiles')
+        .update(updates)
+        .eq('user_id', targetUserId);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => ({
+      ...prev,
+      profiles: prev.profiles.map((p) =>
+        p.user_id === targetUserId ? { ...p, ...updates } : p,
+      ),
+      auditLogs: appendAudit(
+        prev,
+        'profiles',
+        targetUserId,
+        'UPDATE_USER',
+        oldUser ? { role: oldUser.role, active: oldUser.active } : null,
+        updates,
+      ),
+    }));
+  };
+
+  const handleToggleUserLine = async (
+    targetUserId: string,
+    lineId: string,
+    assign: boolean,
+  ) => {
+    if (profile.role !== 'admin') return;
+
+    if (isSupabaseConfigured && supabase) {
+      if (assign) {
+        const { error } = await supabase
+          .from('user_lines')
+          .upsert({ user_id: targetUserId, line_id: lineId }, { onConflict: 'user_id,line_id' });
+        if (error) {
+          alert(error.message);
+          return;
+        }
+      } else {
+        const { error } = await supabase
+          .from('user_lines')
+          .delete()
+          .eq('user_id', targetUserId)
+          .eq('line_id', lineId);
+        if (error) {
+          alert(error.message);
+          return;
+        }
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => {
+      if (assign) {
+        const exists = prev.userLines.some(
+          (ul) => ul.user_id === targetUserId && ul.line_id === lineId,
+        );
+        if (exists) return prev;
+        return {
+          ...prev,
+          userLines: [...prev.userLines, { id: `ul-${Date.now()}`, user_id: targetUserId, line_id: lineId }],
+          auditLogs: appendAudit(prev, 'user_lines', targetUserId, 'ASSIGN_LINE', null, { line_id: lineId }),
+        };
+      }
+      return {
+        ...prev,
+        userLines: prev.userLines.filter(
+          (ul) => !(ul.user_id === targetUserId && ul.line_id === lineId),
+        ),
+        auditLogs: appendAudit(prev, 'user_lines', targetUserId, 'UNASSIGN_LINE', { line_id: lineId }, null),
+      };
+    });
+  };
+
   const defaultImportTargetForRoute: ImportTargetType =
     route === 'machines' ? 'machines' : route === 'ie' ? 'ob' : route === 'wip' ? 'color_size' : 'orders';
 
@@ -1950,6 +2054,13 @@ export default function App() {
           onSyncPending={handleSyncPending}
         />
       )}
+      {route === 'andon' && (
+        <AndonBoardPage
+          data={data}
+          onNavigate={setRoute}
+          onRefreshLive={isSupabaseConfigured ? () => loadFromSupabase(profile) : undefined}
+        />
+      )}
       {route === 'catchup' && <PlanVsActualPage data={data} onNavigate={setRoute} />}
       {route === 'wip' && (
         <WipPipelinePage
@@ -1985,10 +2096,14 @@ export default function App() {
         <MasterDataPage
           data={data}
           role={profile.role}
+          currentUserId={profile.user_id}
           onAddLine={handleAddLine}
           onAddShift={handleAddShift}
           onAddHoliday={handleAddHoliday}
           onDeleteHoliday={handleDeleteHoliday}
+          onUpdateUserProfile={handleUpdateUserProfile}
+          onToggleUserLine={handleToggleUserLine}
+          onRefreshUsers={isSupabaseConfigured ? () => loadFromSupabase(profile) : undefined}
         />
       )}
       {route === 'audit' && <AuditLogPage data={data} role={profile.role} />}

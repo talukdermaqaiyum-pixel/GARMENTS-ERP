@@ -20,6 +20,7 @@ import type {
   RiskAnalysisItem,
   SamplePlanItem,
   TaMilestone,
+  UserLineAssignment,
   WipStageLog,
 } from '../types/erp';
 
@@ -339,6 +340,12 @@ export function buildSeedDataset(): ErpDataset {
     { id: 'aud-4', table_name: 'qc_inspections', record_id: 'qc-1', action: 'UPSERT_OFFLINE', old_value: null, new_value: { line: 'A', checked: 400, pass: 372, alter: 20, reject: 8 }, changed_by: 'qc.a@factory.com', occurred_at: `${TODAY_ISO} 10:08:12` },
   ];
 
+  const userLines: UserLineAssignment[] = [
+    { id: 'ul-1', user_id: 'usr-sup', line_id: 'line-a' },
+    { id: 'ul-2', user_id: 'usr-qc', line_id: 'line-a' },
+    { id: 'ul-3', user_id: 'usr-qc', line_id: 'line-b' },
+  ];
+
   return {
     floors: [
       { id: 'floor-1f', name: 'Floor 1 (Woven)' },
@@ -359,6 +366,8 @@ export function buildSeedDataset(): ErpDataset {
     poColorSizes,
     wipLogs,
     machinePool,
+    profiles: [...SEEDED_PROFILES],
+    userLines,
     auditLogs,
   };
 }

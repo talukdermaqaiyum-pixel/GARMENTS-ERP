@@ -19,6 +19,7 @@ import {
   GitCommitHorizontal,
   Wrench,
   Upload,
+  Tv,
 } from 'lucide-react';
 import type { Profile, WebRoute } from '../types/erp';
 import { isSupabaseConfigured, supabaseConfigDiagnostic } from '../lib/supabaseClient';
@@ -49,6 +50,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'ie', label: 'IE Standards & OB', icon: SlidersHorizontal, section: 'workspace' },
   { id: 'sops', label: 'T&A, Risk & Samples', icon: ShieldAlert, section: 'workspace' },
   { id: 'floor', label: 'Floor Operations', icon: Factory, section: 'workspace' },
+  { id: 'andon', label: 'Floor Andon TV', icon: Tv, section: 'workspace' },
   { id: 'catchup', label: 'Plan vs Actual Board', icon: Target, section: 'workspace' },
   { id: 'wip', label: 'WIP & Color/Size', icon: GitCommitHorizontal, section: 'workspace' },
   { id: 'machines', label: 'Machine & Folder Pool', icon: Wrench, section: 'workspace' },

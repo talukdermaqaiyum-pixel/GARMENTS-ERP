@@ -3,23 +3,32 @@ import { BookOpen, CalendarOff, Plus, Trash2 } from 'lucide-react';
 import type { ErpDataset, SewingLine, Shift, UserRole } from '../types/erp';
 import { computeShiftNetHours, directManpower } from '../lib/ieFormulas';
 import { StatusBadge } from '../components/StatusBadge';
+import { UserManagementPanel } from '../components/UserManagementPanel';
 
 interface Props {
   data: ErpDataset;
   role: UserRole;
+  currentUserId: string;
   onAddLine: (line: Omit<SewingLine, 'id'>) => void;
   onAddShift: (shift: Omit<Shift, 'id'>) => void;
   onAddHoliday: (date: string, name: string) => void;
   onDeleteHoliday: (id: string) => void;
+  onUpdateUserProfile: (userId: string, updates: { role?: UserRole; active?: boolean }) => Promise<void> | void;
+  onToggleUserLine: (userId: string, lineId: string, assigned: boolean) => Promise<void> | void;
+  onRefreshUsers?: () => Promise<void> | void;
 }
 
 export const MasterDataPage: React.FC<Props> = ({
   data,
   role,
+  currentUserId,
   onAddLine,
   onAddShift,
   onAddHoliday,
   onDeleteHoliday,
+  onUpdateUserProfile,
+  onToggleUserLine,
+  onRefreshUsers,
 }) => {
   const isAdmin = role === 'admin';
   const [lineCode, setLineCode] = useState('');
@@ -84,6 +93,19 @@ export const MasterDataPage: React.FC<Props> = ({
           Manage sewing lines, shifts, holidays, and review the active Production &amp; Planning Department calculation standards.
         </p>
       </div>
+
+      {/* Admin User Approval, Role & Line Access Manager */}
+      {isAdmin && (
+        <UserManagementPanel
+          currentUserId={currentUserId}
+          profiles={data.profiles}
+          lines={data.lines}
+          userLines={data.userLines}
+          onUpdateUserProfile={onUpdateUserProfile}
+          onToggleUserLine={onToggleUserLine}
+          onRefreshUsers={onRefreshUsers}
+        />
+      )}
 
       {/* Sewing Lines & Shifts */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
