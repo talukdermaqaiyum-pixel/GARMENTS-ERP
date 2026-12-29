@@ -22,6 +22,7 @@ enum class ErpModule(val title: String) {
     LINE_LOADING("Line Loading"),
     IE_STANDARDS("IE Standards"),
     FLOOR_ENTRY("Floor Entry"),
+    WIP_PIPELINE("WIP Pipeline"),
     QUALITY("Quality Control"),
     SYNC_QUEUE("Sync Queue"),
     REPORTS("Reports & Export"),
@@ -36,6 +37,7 @@ object RbacPolicy {
     fun canWritePlans(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER
     fun canWriteAndApproveIe(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.IE
     fun canWriteProduction(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.SUPERVISOR
+    fun canWriteWip(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER || role == UserRole.SUPERVISOR
     fun canWriteQuality(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.QC
     fun canViewAudit(role: UserRole): Boolean = role == UserRole.ADMIN
     fun isLineScoped(role: UserRole): Boolean = role == UserRole.SUPERVISOR || role == UserRole.QC
@@ -47,6 +49,7 @@ object RbacPolicy {
             ErpModule.ORDERS,
             ErpModule.CAPACITY,
             ErpModule.LINE_LOADING,
+            ErpModule.WIP_PIPELINE,
             ErpModule.IE_STANDARDS,
             ErpModule.QUALITY,
             ErpModule.REPORTS,
@@ -57,6 +60,7 @@ object RbacPolicy {
             ErpModule.ORDERS,
             ErpModule.CAPACITY,
             ErpModule.LINE_LOADING,
+            ErpModule.WIP_PIPELINE,
             ErpModule.IE_STANDARDS,
             ErpModule.QUALITY,
             ErpModule.REPORTS,
@@ -64,6 +68,7 @@ object RbacPolicy {
         )
         UserRole.SUPERVISOR -> listOf(
             ErpModule.FLOOR_ENTRY,
+            ErpModule.WIP_PIPELINE,
             ErpModule.SYNC_QUEUE,
             ErpModule.DASHBOARD,
             ErpModule.LINE_LOADING,
@@ -82,6 +87,7 @@ object RbacPolicy {
             ErpModule.ORDERS,
             ErpModule.CAPACITY,
             ErpModule.LINE_LOADING,
+            ErpModule.WIP_PIPELINE,
             ErpModule.IE_STANDARDS,
             ErpModule.QUALITY,
             ErpModule.REPORTS,

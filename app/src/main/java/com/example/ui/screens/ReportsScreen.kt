@@ -97,7 +97,8 @@ fun ReportsScreen(
                         val rows = todayProd.map { e ->
                             val smv = state.latestStandardForOrder(e.orderStyleId)?.smv ?: 18.0
                             val m = IeFormulaEngine.directManpower(e.operators, e.helpers)
-                            val gross = IeFormulaEngine.grossAvailableMinutes(m, 1.0)
+                            val hrs = IeFormulaEngine.entryWorkingHours(e.hourSlot, state.activeShift?.netHours ?: 10.0)
+                            val gross = IeFormulaEngine.grossAvailableMinutes(m, hrs)
                             val net = IeFormulaEngine.netAvailableMinutes(gross, e.nptMin.toDouble())
                             val earned = IeFormulaEngine.earnedMinutes(e.goodQty, smv)
                             listOf(

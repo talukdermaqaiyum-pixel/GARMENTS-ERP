@@ -1984,6 +1984,7 @@ export default function App() {
   return (
     <Layout
       profile={profile}
+      data={data}
       activeRoute={route}
       onNavigate={setRoute}
       onSignOut={handleSignOut}

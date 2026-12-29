@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -14,6 +14,7 @@ import {
   Grid3x3,
   Package,
   Pencil,
+  Plus,
   Save,
   Scissors,
   Trash2,
@@ -61,10 +62,10 @@ export const WipPipelinePage: React.FC<Props> = ({
   onDeleteColorSize,
 }) => {
   const canWriteWip = role === 'admin' || role === 'planner' || role === 'supervisor';
-  const formRef = useRef<HTMLFormElement | null>(null);
 
   const [tab, setTab] = useState<'pipeline' | 'matrix'>('pipeline');
   const [matrixOrderId, setMatrixOrderId] = useState(data.orders[0]?.id ?? '');
+  const [showLogModal, setShowLogModal] = useState(false);
 
   // Stage log form state
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -180,6 +181,13 @@ export const WipPipelinePage: React.FC<Props> = ({
   const resetEdit = () => {
     setEditingId(null);
     setRemarks('');
+    setShowLogModal(false);
+  };
+
+  const openCreateModal = () => {
+    setEditingId(null);
+    setRemarks('');
+    setShowLogModal(true);
   };
 
   const handleStartEdit = (log: WipStageLog) => {
@@ -190,7 +198,7 @@ export const WipPipelinePage: React.FC<Props> = ({
     setDate(log.date);
     setQty(log.qty);
     setRemarks(log.remarks ?? '');
-    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setShowLogModal(true);
   };
 
   const handleDelete = (log: WipStageLog) => {
@@ -303,13 +311,24 @@ export const WipPipelinePage: React.FC<Props> = ({
             </button>
           </div>
           {tab === 'pipeline' && (
-            <button
-              type="button"
-              onClick={handleExportWip}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white hover:bg-[#06636D]"
-            >
-              <Download className="h-4 w-4" /> Export WIP CSV
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleExportWip}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Download className="h-4 w-4" /> Export CSV
+              </button>
+              {canWriteWip && (
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white shadow-sm hover:bg-[#06636D]"
+                >
+                  <Plus className="h-4 w-4" /> Log WIP Stage
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -393,138 +412,166 @@ export const WipPipelinePage: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Funnel Chart + Stage Entry Form */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-3">
-              <h3 className="text-sm font-bold text-slate-900">Factory Stage Flow Summary</h3>
-              <p className="mb-4 text-xs text-slate-500">
-                Cumulative pieces across all active orders (Sewing pulled automatically from Floor Ops).
-              </p>
-              <div className="h-60 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={funnelData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis dataKey="stage" tick={{ fontSize: 11, fill: '#475569' }} />
-                    <YAxis tick={{ fontSize: 11, fill: '#64748B' }} />
-                    <Tooltip />
-                    <Bar dataKey="qty" name="Total Pcs" fill="#087F8C" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
+          {/* Full-width Stage Flow Chart */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Factory Stage Flow Summary</h3>
+                <p className="text-xs text-slate-500">
+                  Cumulative pieces across active orders (Sewing updates automatically from Floor Operations).
+                </p>
               </div>
+              {canWriteWip && (
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 text-xs font-bold text-teal-800 hover:bg-teal-100"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add Stage Entry
+                </button>
+              )}
             </div>
+            <div className="h-52 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={funnelData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                  <XAxis dataKey="stage" tick={{ fontSize: 11, fill: '#475569' }} />
+                  <YAxis tick={{ fontSize: 11, fill: '#64748B' }} />
+                  <Tooltip />
+                  <Bar dataKey="qty" name="Total Pcs" fill="#087F8C" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
 
-            <form
-              ref={formRef}
-              onSubmit={handleSubmit}
-              className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2"
+          {/* Log / Edit WIP Stage Modal */}
+          {showLogModal && canWriteWip && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+              onClick={resetEdit}
             >
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900">
-                  {editingId ? 'Edit Stage Log' : 'Log WIP Stage Qty'}
-                </h3>
-                {editingId ? (
+              <form
+                onSubmit={handleSubmit}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+              >
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      {editingId ? 'Edit WIP Stage Log' : 'Log WIP Stage Qty'}
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Record Cutting, Line Input, Finishing, Packing, or Shipment quantities.
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={resetEdit}
-                    className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
+                    aria-label="Close modal"
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                   >
-                    <X className="h-3 w-3" /> Cancel
+                    <X className="h-4 w-4" />
                   </button>
-                ) : (
-                  <StatusBadge label={canWriteWip ? 'Write' : 'Read Only'} tone={canWriteWip ? 'success' : 'neutral'} />
-                )}
-              </div>
+                </div>
 
-              <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <label className="col-span-2 block">
-                  <span className="font-semibold text-slate-700">Order / Style</span>
-                  <select
-                    value={safeOrderId}
-                    onChange={(e) => {
-                      setOrderId(e.target.value);
-                      setColor('ALL');
-                    }}
-                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
-                  >
-                    {data.orders.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        {o.style_id} ({o.po_no}) — {o.buyer}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="font-semibold text-slate-700">Stage</span>
-                  <select
-                    value={stage}
-                    onChange={(e) => setStage(e.target.value as ManualWipStage)}
-                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
-                  >
-                    {MANUAL_STAGES.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="font-semibold text-slate-700">Color</span>
-                  <select
-                    value={color}
-                    onChange={(e) => setColor(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
-                  >
-                    <option value="ALL">ALL Colors</option>
-                    {availableColors.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="font-semibold text-slate-700">Date</span>
-                  <input
-                    type="date"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
-                    required
-                  />
-                </label>
-                <label className="block">
-                  <span className="font-semibold text-slate-700">Qty (pcs)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={qty}
-                    onChange={(e) => setQty(Number(e.target.value))}
-                    className="tnum mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-bold"
-                    required
-                  />
-                </label>
-                <label className="col-span-2 block">
-                  <span className="font-semibold text-slate-700">Remarks</span>
-                  <input
-                    value={remarks}
-                    onChange={(e) => setRemarks(e.target.value)}
-                    placeholder="Optional batch / carton / challan note"
-                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
-                  />
-                </label>
-              </div>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <label className="col-span-2 block">
+                    <span className="font-semibold text-slate-700">Order / Style</span>
+                    <select
+                      value={safeOrderId}
+                      onChange={(e) => {
+                        setOrderId(e.target.value);
+                        setColor('ALL');
+                      }}
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                    >
+                      {data.orders.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.style_id} ({o.po_no}) — {o.buyer}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="font-semibold text-slate-700">Stage</span>
+                    <select
+                      value={stage}
+                      onChange={(e) => setStage(e.target.value as ManualWipStage)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                    >
+                      {MANUAL_STAGES.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="font-semibold text-slate-700">Color</span>
+                    <select
+                      value={color}
+                      onChange={(e) => setColor(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                    >
+                      <option value="ALL">ALL Colors</option>
+                      {availableColors.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="font-semibold text-slate-700">Date</span>
+                    <input
+                      type="date"
+                      value={date}
+                      onChange={(e) => setDate(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                      required
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-semibold text-slate-700">Qty (pcs)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={qty}
+                      onChange={(e) => setQty(Number(e.target.value))}
+                      className="tnum mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-bold"
+                      required
+                    />
+                  </label>
+                  <label className="col-span-2 block">
+                    <span className="font-semibold text-slate-700">Remarks</span>
+                    <input
+                      value={remarks}
+                      onChange={(e) => setRemarks(e.target.value)}
+                      placeholder="Optional batch / carton / challan note"
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                    />
+                  </label>
+                </div>
 
-              {canWriteWip && (
-                <button
-                  type="submit"
-                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-[#087F8C] text-xs font-bold text-white hover:bg-[#06636D]"
-                >
-                  <Save className="h-4 w-4" />
-                  {editingId ? 'Update Stage Entry' : `Save ${stageLabel(stage)} Entry`}
-                </button>
-              )}
-            </form>
-          </div>
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={resetEdit}
+                    className="min-h-[40px] rounded-lg border border-slate-200 px-4 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-[#087F8C] px-5 text-xs font-bold text-white shadow-sm hover:bg-[#06636D]"
+                  >
+                    <Save className="h-4 w-4" />
+                    {editingId ? 'Update Stage Entry' : `Save ${stageLabel(stage)} Entry`}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
 
           {/* Order-wise WIP Table */}
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">

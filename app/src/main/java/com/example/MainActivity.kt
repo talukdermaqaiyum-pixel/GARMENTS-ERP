@@ -33,6 +33,7 @@ import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SignInScreen
 import com.example.ui.screens.SyncQueueScreen
 import com.example.ui.screens.UsersAuditScreen
+import com.example.ui.screens.WipPipelineScreen
 import com.example.ui.theme.GarmentsMesTheme
 import com.example.ui.theme.TealPrimary
 
@@ -72,6 +73,8 @@ private fun GarmentsMesRoot(
         AuthState.SignedOut -> {
             SignInScreen(
                 errorMessage = authError,
+                isSupabaseConfigured = state.isSupabaseConfigured,
+                isSyncing = state.isSyncing,
                 onEmailSignIn = viewModel::signInWithEmail,
                 onGoogleSignIn = viewModel::signInWithGoogle,
                 onClearError = viewModel::clearAuthError,
@@ -130,7 +133,15 @@ private fun GarmentsMesRoot(
                     ErpModule.FLOOR_ENTRY -> FloorEntryScreen(
                         state = state,
                         isExpanded = isExpanded,
+                        onDateChange = viewModel::setDateFilter,
                         onSaveEntry = viewModel::saveHourlyEntry,
+                        onDeleteEntry = viewModel::deleteHourlyEntry,
+                    )
+                    ErpModule.WIP_PIPELINE -> WipPipelineScreen(
+                        state = state,
+                        isExpanded = isExpanded,
+                        onSaveWip = viewModel::saveWipLog,
+                        onDeleteWip = viewModel::deleteWipLog,
                     )
                     ErpModule.QUALITY -> QualityScreen(
                         state = state,
@@ -141,6 +152,7 @@ private fun GarmentsMesRoot(
                         state = state,
                         isExpanded = isExpanded,
                         onSyncNow = viewModel::syncNow,
+                        onPullCloud = viewModel::pullFromCloud,
                         onSimulateConflict = viewModel::triggerTestConflict,
                         onResolveConflict = viewModel::resolveConflict,
                     )

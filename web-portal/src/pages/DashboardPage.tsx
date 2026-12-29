@@ -8,7 +8,19 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { AlertTriangle, CheckCircle2, Factory, Gauge, Layers, Plus, CalendarRange, FileBarChart2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Circle,
+  Factory,
+  Gauge,
+  Layers,
+  Plus,
+  Sparkles,
+  Tv,
+  X,
+} from 'lucide-react';
 import type { ErpDataset, WebRoute } from '../types/erp';
 import {
   addDaysIso,
@@ -43,6 +55,7 @@ interface Props {
 
 export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
   const [floorFilter, setFloorFilter] = useState('ALL');
+  const [hideGuide, setHideGuide] = useState(false);
 
   const filteredLines = useMemo(
     () => data.lines.filter((l) => floorFilter === 'ALL' || l.floor_id === floorFilter),
@@ -103,7 +116,6 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
       0,
     );
 
-    // Weighted utilization: sum(required minutes) / sum(capacity minutes before Ex-Factory)
     let totalReqMin = 0;
     let totalCapMin = 0;
     activePlans.forEach((p) => {
@@ -147,7 +159,6 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
     };
   }, [todayProd, todayQc, activePlans, data.lines, data.shifts, data.orders, data.plans, data.standards, holidaySet]);
 
-  // Real last-6-working-days trend computed from active plans ramp-up schedules + logged production
   const trendData = useMemo(() => {
     const workingDates: string[] = [];
     let cursor = TODAY_ISO;
@@ -199,10 +210,12 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
     });
   }, [activePlans, data.lines, data.shifts, data.production, lineIds, holidaySet]);
 
+  const hasChartData = trendData.some((d) => d.actual > 0 || d.target > 0);
   const capLevel = capacityStatus(totals.avgUtil);
   const draftCount = data.standards.filter(
     (s) => s.status === 'DRAFT' && (floorFilter === 'ALL' || floorOrderIds.has(s.order_style_id)),
   ).length;
+  const approvedCount = data.standards.filter((s) => s.status === 'APPROVED').length;
   const riskAlerts = data.riskAnalysis.filter(
     (r) =>
       lineIds.has(r.line_id) &&
@@ -214,6 +227,42 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
         r.special_ops_status === 'RISK' ||
         r.emb_print_status === 'RISK'),
   ).length;
+
+  const totalAlerts = totals.overbookedPlans.length + totals.latePlans.length + (riskAlerts > 0 ? 1 : 0) + (draftCount > 0 ? 1 : 0);
+
+  // Daily workflow guide (auto-shown when user has pending setup or 0 production logged today)
+  const workflowSteps: Array<{
+    title: string;
+    detail: string;
+    done: boolean;
+    route: WebRoute;
+  }> = [
+    {
+      title: '1. Buyer Orders',
+      detail: data.orders.length > 0 ? `${data.orders.length} orders active` : 'Add your first PO',
+      done: data.orders.length > 0,
+      route: 'orders',
+    },
+    {
+      title: '2. Approve SMV',
+      detail: draftCount > 0 ? `${draftCount} draft awaiting IE` : `${approvedCount} styles approved`,
+      done: approvedCount > 0 && draftCount === 0,
+      route: 'ie',
+    },
+    {
+      title: '3. Load Sewing Lines',
+      detail: activePlans.length > 0 ? `${activePlans.length} lines scheduled` : 'Assign styles to lines',
+      done: activePlans.length > 0,
+      route: 'loading',
+    },
+    {
+      title: '4. Log Today’s Output',
+      detail: todayProd.length > 0 ? `${fmtInt(totals.good)} pcs logged` : 'Enter hourly or daily output',
+      done: todayProd.length > 0,
+      route: 'floor',
+    },
+  ];
+  const showWorkflowGuide = !hideGuide && workflowSteps.some((s) => !s.done);
 
   const sortedSnapshot = useMemo(() => {
     return [...floorOrders]
@@ -227,14 +276,12 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      {/* Clean Page Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">
-            Management Overview
-          </div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Factory Performance Dashboard</h2>
-          <p className="text-xs text-slate-500">
-            Helper-inclusive manpower (M = operators + helpers) · Peak Plan Eff% (65/55/50) · Net efficiency ≥ Gross when NPT &gt; 0.
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Factory Overview</h2>
+          <p className="mt-0.5 text-sm text-slate-500">
+            Live sewing output, efficiency, quality &amp; delivery health for <span className="font-semibold text-slate-700">{TODAY_ISO}</span>
           </p>
         </div>
 
@@ -242,7 +289,8 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
           <select
             value={floorFilter}
             onChange={(e) => setFloorFilter(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+            aria-label="Filter by floor"
+            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-sm focus:border-teal-600 focus:outline-none"
           >
             <option value="ALL">All Floors</option>
             {data.floors.map((f) => (
@@ -251,32 +299,77 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
               </option>
             ))}
           </select>
+
           {onNavigate && (
             <>
               <button
+                onClick={() => onNavigate('andon')}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
+              >
+                <Tv className="h-3.5 w-3.5 text-teal-700" /> Andon TV
+              </button>
+              <button
                 onClick={() => onNavigate('orders')}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-3.5 text-xs font-bold text-white hover:bg-[#06636D]"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#087F8C] px-3.5 text-xs font-bold text-white shadow-sm hover:bg-[#06636D]"
               >
                 <Plus className="h-3.5 w-3.5" /> New Order
-              </button>
-              <button
-                onClick={() => onNavigate('loading')}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <CalendarRange className="h-3.5 w-3.5" /> Line Gantt
-              </button>
-              <button
-                onClick={() => onNavigate('reports')}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <FileBarChart2 className="h-3.5 w-3.5" /> Reports
               </button>
             </>
           )}
         </div>
       </div>
 
-      {/* KPI Cards */}
+      {/* Guided Daily Workflow Strip (eliminates blank-dashboard confusion) */}
+      {showWorkflowGuide && onNavigate && (
+        <div className="rounded-2xl border border-teal-200/80 bg-gradient-to-r from-teal-50/90 via-white to-slate-50 p-4 shadow-sm">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#087F8C] text-white">
+                <Sparkles className="h-3.5 w-3.5" />
+              </span>
+              <div>
+                <h3 className="text-xs font-bold text-slate-900">Quick Daily Workflow</h3>
+                <p className="text-[11px] text-slate-500">Click any pending step below to keep today’s factory metrics live</p>
+              </div>
+            </div>
+            <button
+              onClick={() => setHideGuide(true)}
+              title="Dismiss checklist"
+              className="grid h-7 w-7 place-items-center rounded-md text-slate-400 hover:bg-slate-200/60 hover:text-slate-700"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            {workflowSteps.map((step) => (
+              <button
+                key={step.title}
+                onClick={() => onNavigate(step.route)}
+                className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition ${
+                  step.done
+                    ? 'border-emerald-200/70 bg-emerald-50/50 hover:bg-emerald-50'
+                    : 'border-slate-200 bg-white shadow-sm hover:border-teal-400 hover:bg-teal-50/40'
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {step.done ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                  ) : (
+                    <Circle className="h-4 w-4 shrink-0 text-amber-500" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold text-slate-900">{step.title}</div>
+                    <div className="truncate text-[11px] text-slate-500">{step.detail}</div>
+                  </div>
+                </div>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Clickable KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
           label="Good Output Today"
@@ -285,19 +378,26 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
             totals.dailyCount > 0 && totals.hourlyCount > 0
               ? `${totals.hourlyCount} hourly · ${totals.dailyCount} daily`
               : totals.dailyCount > 0
-                ? `${totals.dailyCount} daily line ${totals.dailyCount === 1 ? 'summary' : 'summaries'}`
-                : `${totals.hourlyCount} logged hour slots`
+                ? `${totals.dailyCount} daily ${totals.dailyCount === 1 ? 'entry' : 'entries'}`
+                : `${totals.hourlyCount} hourly entries`
           }
           icon={Factory}
           iconClass="bg-teal-50 text-teal-700"
+          onClick={onNavigate ? () => onNavigate('floor') : undefined}
         />
         <KpiCard
-          label="Net / Gross Efficiency"
+          label="Net Efficiency"
           value={fmtPct(totals.netEff)}
           sub={`Gross ${fmtPct(totals.grossEff)} · NPT ${fmtPct(totals.nptPctVal)}`}
           icon={Gauge}
           iconClass="bg-emerald-50 text-emerald-700"
-          badge={<StatusBadge label={totals.netEff >= 65 ? 'On Target' : 'Watch'} tone={totals.netEff >= 65 ? 'success' : 'warning'} />}
+          badge={
+            <StatusBadge
+              label={todayProd.length === 0 ? 'No logs' : totals.netEff >= 65 ? 'On Target' : 'Watch'}
+              tone={todayProd.length === 0 ? 'neutral' : totals.netEff >= 65 ? 'success' : 'warning'}
+            />
+          }
+          onClick={onNavigate ? () => onNavigate('catchup') : undefined}
         />
         <KpiCard
           label="Quality (DHU %)"
@@ -305,7 +405,13 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
           sub={`${totals.defects} defects / ${totals.checked} checked`}
           icon={CheckCircle2}
           iconClass={totals.dhu <= 8 ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}
-          badge={<StatusBadge label={totals.dhu <= 8 ? 'Good' : 'Review'} tone={totals.dhu <= 8 ? 'success' : 'danger'} />}
+          badge={
+            <StatusBadge
+              label={totals.checked === 0 ? 'Pending' : totals.dhu <= 8 ? 'Good' : 'Review'}
+              tone={totals.checked === 0 ? 'neutral' : totals.dhu <= 8 ? 'success' : 'danger'}
+            />
+          }
+          onClick={onNavigate ? () => onNavigate('quality') : undefined}
         />
         <KpiCard
           label="Capacity Utilization"
@@ -319,23 +425,25 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
               tone={capLevel === 'OVERBOOKED' ? 'danger' : capLevel === 'HIGH' ? 'warning' : 'success'}
             />
           }
+          onClick={onNavigate ? () => onNavigate('capacity') : undefined}
         />
       </div>
 
-      {/* Chart + Alerts */}
+      {/* Chart + Actionable Alerts */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
-          <div className="mb-4 flex items-center justify-between">
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm lg:col-span-2">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Production Output vs Target (Last 6 Working Days)</h3>
-              <p className="text-xs text-slate-500">Live from active ramp-up plans &amp; floor logs (Fridays/holidays excluded)</p>
+              <h3 className="text-sm font-bold text-slate-900">Output vs Target (Last 6 Working Days)</h3>
+              <p className="text-xs text-slate-500">Fridays and factory holidays automatically excluded</p>
             </div>
-            <div className="flex items-center gap-3 text-[11px] text-slate-500">
-              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#087F8C]" /> Actual</span>
-              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-amber-500" /> Target</span>
+            <div className="flex items-center gap-4 text-[11px] font-medium text-slate-500">
+              <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-[#087F8C]" /> Actual</span>
+              <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" /> Target</span>
             </div>
           </div>
-          <div className="h-64 w-full">
+
+          <div className="relative h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={trendData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
@@ -346,13 +454,30 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
                 <Line type="monotone" dataKey="actual" stroke="#087F8C" strokeWidth={3} dot={{ r: 4, fill: '#087F8C' }} />
               </LineChart>
             </ResponsiveContainer>
+            {!hasChartData && onNavigate && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center rounded-xl bg-white/75 backdrop-blur-[1px]">
+                <p className="text-xs font-semibold text-slate-600">No production output logged in the last 6 days yet</p>
+                <button
+                  onClick={() => onNavigate('floor')}
+                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[#087F8C] px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-[#06636D]"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Log Today’s Output
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-900">Operational Alerts</h3>
-          <p className="mb-4 text-xs text-slate-500">Computed from plans, Risk Matrix &amp; SMV gate</p>
-          <div className="space-y-3">
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
+          <div className="mb-4 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Action Needed</h3>
+              <p className="text-xs text-slate-500">Click any alert to resolve it</p>
+            </div>
+            {totalAlerts > 0 && <StatusBadge label={`${totalAlerts}`} tone="warning" />}
+          </div>
+
+          <div className="space-y-2.5">
             {totals.overbookedPlans.map((p) => {
               const line = data.lines.find((l) => l.id === p.line_id);
               const ord = data.orders.find((o) => o.id === p.order_style_id);
@@ -360,8 +485,9 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
                 <AlertItem
                   key={p.id}
                   tone="danger"
-                  title={`Overbooked Line ${line?.code} (${fmtPct(p.utilization_pct)})`}
-                  body={`${ord?.style_id} exceeds available net capacity (>100%).`}
+                  title={`Line ${line?.code} Overbooked (${fmtPct(p.utilization_pct)})`}
+                  body={`${ord?.style_id} exceeds available line capacity.`}
+                  onClick={onNavigate ? () => onNavigate('loading') : undefined}
                 />
               );
             })}
@@ -371,34 +497,55 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
                 <AlertItem
                   key={`late-${p.id}`}
                   tone="danger"
-                  title={`Ex-factory Risk: ${ord?.style_id}`}
-                  body={`Projected end ${p.projected_end} exceeds ex-factory ${ord?.ex_factory}.`}
+                  title={`Delivery Risk: ${ord?.style_id}`}
+                  body={`Ends ${p.projected_end} vs Ex-Factory ${ord?.ex_factory}.`}
+                  onClick={onNavigate ? () => onNavigate('loading') : undefined}
                 />
               );
             })}
             {riskAlerts > 0 && (
               <AlertItem
                 tone="danger"
-                title={`${riskAlerts} Readiness Gate Risk(s)`}
-                body="Flagged in Weekly Planning Risk Analysis (M/C folders / Special ops)."
+                title={`${riskAlerts} Pre-Production Risk(s)`}
+                body="Open T&A & Risk Gates to review blockers."
+                onClick={onNavigate ? () => onNavigate('sops') : undefined}
               />
             )}
             {draftCount > 0 && (
               <AlertItem
                 tone="warning"
-                title={`${draftCount} Draft SMV awaiting approval`}
-                body="Blocked from Line Loading Gantt until approved by IE."
+                title={`${draftCount} Draft SMV Pending Approval`}
+                body="Approve SMV in IE Standards to unlock line loading."
+                onClick={onNavigate ? () => onNavigate('ie') : undefined}
               />
+            )}
+            {totalAlerts === 0 && (
+              <div className="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-emerald-900">
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+                <div>
+                  <div className="text-xs font-bold">All Clear!</div>
+                  <div className="text-[11px] text-emerald-700">No overbooked lines, late schedules, or draft SMVs.</div>
+                </div>
+              </div>
             )}
           </div>
         </div>
       </div>
 
-      {/* Line Efficiency + Order Snapshot */}
+      {/* Line Performance + Order Snapshot */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-900">Line Performance (Net Efficiency)</h3>
-          <p className="mb-4 text-xs text-slate-500">Active manpower (operators + helpers)</p>
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
+          <div className="mb-4 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Line Performance Today</h3>
+              <p className="text-xs text-slate-500">Output &amp; net efficiency by sewing line</p>
+            </div>
+            {onNavigate && (
+              <button onClick={() => onNavigate('floor')} className="text-xs font-bold text-[#087F8C] hover:underline">
+                Floor Ops →
+              </button>
+            )}
+          </div>
           <div className="space-y-3">
             {filteredLines.map((line) => {
               const lp = todayProd.filter((p) => p.line_id === line.id);
@@ -416,19 +563,21 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
               const npt = lp.reduce((s, e) => s + e.npt_min, 0);
               const eff = netEfficiencyPct(earned, netAvailableMinutes(gross, npt));
               return (
-                <div key={line.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                <div key={line.id} className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
                   <div className="mb-2 flex items-center justify-between text-xs font-semibold">
                     <span className="text-slate-900">
-                      Line {line.code} · {line.std_operators}+{line.std_helpers} ({directManpower(line.std_operators, line.std_helpers)}M)
+                      Line {line.code} <span className="font-normal text-slate-500">· {directManpower(line.std_operators, line.std_helpers)} workers</span>
                     </span>
                     <span className="tnum text-slate-700">
-                      {fmtInt(good)} pcs · {fmtPct(eff)}
+                      {fmtInt(good)} pcs · <span className="font-bold">{fmtPct(eff)}</span>
                     </span>
                   </div>
-                  <div className="h-2.5 overflow-hidden rounded-full bg-slate-200">
+                  <div className="h-2 overflow-hidden rounded-full bg-slate-200">
                     <div
-                      className={`h-full rounded-full ${eff >= 65 ? 'bg-emerald-500' : eff >= 55 ? 'bg-amber-500' : 'bg-red-500'}`}
-                      style={{ width: `${Math.min(100, Math.max(4, eff))}%` }}
+                      className={`h-full rounded-full transition-all ${
+                        good === 0 ? 'bg-slate-300' : eff >= 65 ? 'bg-emerald-500' : eff >= 55 ? 'bg-amber-500' : 'bg-red-500'
+                      }`}
+                      style={{ width: `${good === 0 ? 0 : Math.min(100, Math.max(4, eff))}%` }}
                     />
                   </div>
                 </div>
@@ -437,11 +586,11 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
           <div className="mb-4 flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Order Snapshot</h3>
-              <p className="text-xs text-slate-500">Critical buyer orders &amp; ex-factory schedule</p>
+              <h3 className="text-sm font-bold text-slate-900">Upcoming Shipments</h3>
+              <p className="text-xs text-slate-500">Next buyer orders by ex-factory date</p>
             </div>
             {onNavigate && (
               <button onClick={() => onNavigate('orders')} className="text-xs font-bold text-[#087F8C] hover:underline">
@@ -453,11 +602,11 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
                 <tr>
-                  <th className="pb-2">Style</th>
-                  <th className="pb-2">Buyer</th>
-                  <th className="pb-2 text-right">Qty</th>
-                  <th className="pb-2 text-right">Ex-Factory</th>
-                  <th className="pb-2 text-right">Status</th>
+                  <th className="pb-2.5">Style</th>
+                  <th className="pb-2.5">Buyer</th>
+                  <th className="pb-2.5 text-right">Qty</th>
+                  <th className="pb-2.5 text-right">Ex-Factory</th>
+                  <th className="pb-2.5 text-right">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -471,12 +620,16 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
                           ? 'warning'
                           : 'neutral';
                   return (
-                    <tr key={o.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 font-bold text-slate-900">{o.style_id}</td>
-                      <td className="py-2.5 text-slate-600">{o.buyer}</td>
-                      <td className="tnum py-2.5 text-right font-semibold">{fmtInt(o.qty)}</td>
-                      <td className="tnum py-2.5 text-right text-slate-600">{o.ex_factory}</td>
-                      <td className="py-2.5 text-right">
+                    <tr
+                      key={o.id}
+                      onClick={onNavigate ? () => onNavigate('orders') : undefined}
+                      className={onNavigate ? 'cursor-pointer hover:bg-slate-50' : 'hover:bg-slate-50'}
+                    >
+                      <td className="py-3 font-bold text-slate-900">{o.style_id}</td>
+                      <td className="py-3 text-slate-600">{o.buyer}</td>
+                      <td className="tnum py-3 text-right font-semibold">{fmtInt(o.qty)}</td>
+                      <td className="tnum py-3 text-right text-slate-600">{o.ex_factory}</td>
+                      <td className="py-3 text-right">
                         <StatusBadge label={o.status} tone={statusTone} />
                       </td>
                     </tr>
@@ -484,7 +637,7 @@ export const DashboardPage: React.FC<Props> = ({ data, onNavigate }) => {
                 })}
                 {sortedSnapshot.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="py-6 text-center text-slate-400">
+                    <td colSpan={5} className="py-8 text-center text-slate-400">
                       No orders loaded on this floor yet.
                     </td>
                   </tr>
@@ -505,8 +658,16 @@ const KpiCard: React.FC<{
   icon: React.FC<{ className?: string }>;
   iconClass: string;
   badge?: React.ReactNode;
-}> = ({ label, value, sub, icon: Icon, iconClass, badge }) => (
-  <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+  onClick?: () => void;
+}> = ({ label, value, sub, icon: Icon, iconClass, badge, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={!onClick}
+    className={`group rounded-2xl border border-slate-200/90 bg-white p-5 text-left shadow-sm transition ${
+      onClick ? 'cursor-pointer hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-md' : ''
+    }`}
+  >
     <div className="flex items-center justify-between">
       <span className="text-xs font-semibold text-slate-500">{label}</span>
       <span className={`grid h-9 w-9 place-items-center rounded-xl ${iconClass}`}>
@@ -514,23 +675,41 @@ const KpiCard: React.FC<{
       </span>
     </div>
     <div className="tnum mt-3 text-2xl font-extrabold tracking-tight text-slate-900">{value}</div>
-    <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-      {badge}
-      <span>{sub}</span>
+    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+      <div className="flex flex-wrap items-center gap-2">
+        {badge}
+        <span>{sub}</span>
+      </div>
+      {onClick && (
+        <ArrowRight className="h-3.5 w-3.5 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-teal-600" />
+      )}
     </div>
-  </div>
+  </button>
 );
 
-const AlertItem: React.FC<{ tone: 'danger' | 'warning'; title: string; body: string }> = ({ tone, title, body }) => (
-  <div
-    className={`flex gap-2.5 rounded-xl border p-3 text-xs ${
-      tone === 'danger' ? 'border-red-200 bg-red-50 text-red-900' : 'border-amber-200 bg-amber-50 text-amber-900'
+const AlertItem: React.FC<{
+  tone: 'danger' | 'warning';
+  title: string;
+  body: string;
+  onClick?: () => void;
+}> = ({ tone, title, body, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={!onClick}
+    className={`flex w-full items-start justify-between gap-2.5 rounded-xl border p-3 text-left text-xs transition ${
+      tone === 'danger'
+        ? 'border-red-200 bg-red-50/90 text-red-900 hover:bg-red-100/70'
+        : 'border-amber-200 bg-amber-50/90 text-amber-900 hover:bg-amber-100/70'
     }`}
   >
-    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-    <div>
-      <div className="font-semibold">{title}</div>
-      <div className="mt-0.5 text-[11px] opacity-85">{body}</div>
+    <div className="flex gap-2.5">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+      <div>
+        <div className="font-semibold">{title}</div>
+        <div className="mt-0.5 text-[11px] opacity-85">{body}</div>
+      </div>
     </div>
-  </div>
+    {onClick && <ArrowRight className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-60" />}
+  </button>
 );

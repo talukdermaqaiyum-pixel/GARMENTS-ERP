@@ -33,6 +33,7 @@ class ErpRepository(private val db: GarmentsDatabase) {
 
     val production: Flow<List<HourlyProductionEntity>> = floor.observeProduction()
     val qcInspections: Flow<List<QcInspectionEntity>> = floor.observeQcInspections()
+    val wipLogs: Flow<List<WipStageLogEntity>> = floor.observeWipLogs()
     val auditLogs: Flow<List<AuditLogEntity>> = floor.observeAuditLogs()
 
     suspend fun findProfileByEmail(email: String): UserProfileEntity? =
@@ -220,6 +221,22 @@ class ErpRepository(private val db: GarmentsDatabase) {
         )
     }
 
+    suspend fun deleteHourlyProduction(entry: HourlyProductionEntity, actor: String, accessToken: String?) =
+        withContext(Dispatchers.IO) {
+            if (accessToken != null && SupabaseRemoteClient.isConfigured && entry.syncStatus == SyncStatus.SYNCED) {
+                SupabaseRemoteClient.deleteHourlyProduction(accessToken, entry.id)
+            }
+            floor.deleteProduction(entry.id)
+            audit(
+                "hourly_production",
+                entry.id,
+                "DELETE",
+                "L${entry.lineCode} ${entry.styleCode} ${entry.hourSlot} good=${entry.goodQty}",
+                null,
+                actor,
+            )
+        }
+
     suspend fun saveQcInspection(entry: QcInspectionEntity, actor: String) = withContext(Dispatchers.IO) {
         floor.upsertQcInspection(entry)
         audit(
@@ -232,54 +249,233 @@ class ErpRepository(private val db: GarmentsDatabase) {
         )
     }
 
+    suspend fun saveWipLog(entry: WipStageLogEntity, actor: String) = withContext(Dispatchers.IO) {
+        floor.upsertWipLog(entry)
+        audit(
+            "wip_stage_logs",
+            entry.id,
+            "UPSERT_OFFLINE",
+            null,
+            "${entry.styleCode} ${entry.stage} color=${entry.color} qty=${entry.qty} date=${entry.dateIso}",
+            actor,
+        )
+    }
+
+    suspend fun deleteWipLog(entry: WipStageLogEntity, actor: String, accessToken: String?) =
+        withContext(Dispatchers.IO) {
+            if (accessToken != null && SupabaseRemoteClient.isConfigured && entry.syncStatus == SyncStatus.SYNCED) {
+                SupabaseRemoteClient.deleteWipStageLog(accessToken, entry.id)
+            }
+            floor.deleteWipLog(entry.id)
+            audit("wip_stage_logs", entry.id, "DELETE", "${entry.styleCode} ${entry.stage} qty=${entry.qty}", null, actor)
+        }
+
+    /**
+     * Pulls latest live workspace from Supabase and merges into Room while preserving any
+     * unsynced local PENDING / FAILED / CONFLICT entries so floor data is never lost.
+     */
+    suspend fun pullFromSupabase(accessToken: String, isAdmin: Boolean, actor: String): Result<Int> =
+        withContext(Dispatchers.IO) {
+            SupabaseRemoteClient.pullWorkspaceSnapshot(accessToken, isAdmin).map { snap ->
+                val unsyncedProdKeys = (floor.getProductionBySyncStatus(SyncStatus.PENDING) +
+                    floor.getProductionBySyncStatus(SyncStatus.FAILED) +
+                    floor.getProductionBySyncStatus(SyncStatus.CONFLICT))
+                    .map { "${it.lineId}|${it.orderStyleId}|${it.dateIso}|${it.hourSlot}" }
+                    .toSet()
+                val unsyncedQcKeys = (floor.getQcBySyncStatus(SyncStatus.PENDING) +
+                    floor.getQcBySyncStatus(SyncStatus.FAILED) +
+                    floor.getQcBySyncStatus(SyncStatus.CONFLICT))
+                    .map { "${it.lineId}|${it.orderStyleId}|${it.dateIso}|${it.hourSlot}" }
+                    .toSet()
+                val unsyncedWipIds = (floor.getWipBySyncStatus(SyncStatus.PENDING) +
+                    floor.getWipBySyncStatus(SyncStatus.FAILED))
+                    .map { it.id }
+                    .toSet()
+
+                master.clearFloors()
+                snap.floors.forEach { master.insertFloor(it) }
+                master.clearLines()
+                snap.lines.forEach { master.insertLine(it) }
+                master.clearShifts()
+                snap.shifts.forEach { master.insertShift(it) }
+                master.clearHolidays()
+                snap.holidays.forEach { master.insertHoliday(it) }
+                master.clearDefectTypes()
+                snap.defectTypes.forEach { master.insertDefectType(it) }
+                master.clearNptReasons()
+                snap.nptReasons.forEach { master.insertNptReason(it) }
+                snap.profiles.forEach { master.insertProfile(it) }
+
+                planning.clearPlans()
+                planning.clearOperations()
+                planning.clearStandards()
+                planning.clearOrders()
+                snap.orders.forEach { planning.upsertOrder(it) }
+                snap.standards.forEach { planning.insertStandard(it) }
+                snap.operations.forEach { planning.insertOperation(it) }
+                snap.plans.forEach { planning.insertPlan(it) }
+
+                floor.clearSyncedProduction()
+                snap.production.forEach { row ->
+                    val key = "${row.lineId}|${row.orderStyleId}|${row.dateIso}|${row.hourSlot}"
+                    if (key !in unsyncedProdKeys) {
+                        floor.upsertProduction(row)
+                    }
+                }
+
+                floor.clearSyncedQc()
+                snap.qcInspections.forEach { row ->
+                    val key = "${row.lineId}|${row.orderStyleId}|${row.dateIso}|${row.hourSlot}"
+                    if (key !in unsyncedQcKeys) {
+                        floor.upsertQcInspection(row)
+                    }
+                }
+
+                floor.clearSyncedWipLogs()
+                snap.wipLogs.forEach { row ->
+                    if (row.id !in unsyncedWipIds) {
+                        floor.upsertWipLog(row)
+                    }
+                }
+
+                val totalPulled = snap.orders.size + snap.production.size + snap.qcInspections.size + snap.wipLogs.size
+                audit("supabase_sync", UUID.randomUUID().toString(), "PULL_SNAPSHOT", null, "orders=${snap.orders.size},prod=${snap.production.size},qc=${snap.qcInspections.size},wip=${snap.wipLogs.size}", actor)
+                totalPulled
+            }
+        }
+
     /**
      * Executes idempotent sync queue processing per TRD v1.1 Section 6.
-     * In production, each pending entry invokes Supabase RPC `upsert_offline_production_log`
-     * returning INSERTED, DUPLICATE, or CONFLICT.
+     * When Supabase secrets are configured and user has a live session token, pushes directly
+     * to Supabase (`upsert_offline_production_log` RPC, `qc_inspections`, and `wip_stage_logs`).
+     * Otherwise marks entries locally in preview mode.
      */
-    suspend fun syncPendingQueue(isOnline: Boolean, actor: String): SyncSummary = withContext(Dispatchers.IO) {
-        if (!isOnline) return@withContext SyncSummary(0, 0, 0)
-        var syncedCount = 0
-        var conflictCount = 0
-        val pendingProd = floor.getProductionBySyncStatus(SyncStatus.PENDING) +
-            floor.getProductionBySyncStatus(SyncStatus.FAILED)
-        pendingProd.forEach { entry ->
-            if (entry.serverSnapshot != null && entry.syncStatus != SyncStatus.SYNCED) {
-                floor.upsertProduction(entry.copy(syncStatus = SyncStatus.CONFLICT, updatedAt = ErpDate.timestampNow()))
-                conflictCount++
-            } else {
-                floor.upsertProduction(
-                    entry.copy(
-                        syncStatus = SyncStatus.SYNCED,
-                        version = entry.version + 1,
-                        updatedAt = ErpDate.timestampNow(),
-                    )
-                )
-                syncedCount++
+    suspend fun syncPendingQueue(isOnline: Boolean, actor: String, accessToken: String? = null): SyncSummary =
+        withContext(Dispatchers.IO) {
+            if (!isOnline) return@withContext SyncSummary(0, 0, 0)
+            var syncedCount = 0
+            var conflictCount = 0
+            var failedCount = 0
+
+            val liveCloud = SupabaseRemoteClient.isConfigured && !accessToken.isNullOrBlank()
+            val nptIdByName = if (liveCloud) master.getAllNptReasons().associate { it.name to it.id } else emptyMap()
+            val defectIdByName = if (liveCloud) master.getAllDefectTypes().associate { it.name to it.id } else emptyMap()
+
+            val pendingProd = floor.getProductionBySyncStatus(SyncStatus.PENDING) +
+                floor.getProductionBySyncStatus(SyncStatus.FAILED)
+            pendingProd.forEach { entry ->
+                if (liveCloud && accessToken != null) {
+                    val baseVer = (entry.version - 1).coerceAtLeast(0)
+                    when (val res = SupabaseRemoteClient.pushHourlyProduction(accessToken, entry, entry.nptReasonName?.let { nptIdByName[it] }, baseVer)) {
+                        is RemoteProdSyncResult.Synced -> {
+                            floor.upsertProduction(
+                                entry.copy(
+                                    syncStatus = SyncStatus.SYNCED,
+                                    version = res.version,
+                                    serverSnapshot = null,
+                                    updatedAt = ErpDate.timestampNow(),
+                                )
+                            )
+                            syncedCount++
+                        }
+                        is RemoteProdSyncResult.Conflict -> {
+                            floor.upsertProduction(
+                                entry.copy(
+                                    syncStatus = SyncStatus.CONFLICT,
+                                    serverSnapshot = "goodQty=${res.serverGoodQty}|nptMin=${res.serverNptMin}|version=${res.serverVersion}",
+                                    updatedAt = ErpDate.timestampNow(),
+                                )
+                            )
+                            conflictCount++
+                        }
+                        is RemoteProdSyncResult.Failed -> {
+                            floor.upsertProduction(entry.copy(syncStatus = SyncStatus.FAILED, updatedAt = ErpDate.timestampNow()))
+                            failedCount++
+                        }
+                    }
+                } else {
+                    if (entry.serverSnapshot != null && entry.syncStatus != SyncStatus.SYNCED) {
+                        floor.upsertProduction(entry.copy(syncStatus = SyncStatus.CONFLICT, updatedAt = ErpDate.timestampNow()))
+                        conflictCount++
+                    } else {
+                        floor.upsertProduction(
+                            entry.copy(
+                                syncStatus = SyncStatus.SYNCED,
+                                version = entry.version + 1,
+                                updatedAt = ErpDate.timestampNow(),
+                            )
+                        )
+                        syncedCount++
+                    }
+                }
             }
-        }
-        val pendingQc = floor.getQcBySyncStatus(SyncStatus.PENDING) +
-            floor.getQcBySyncStatus(SyncStatus.FAILED)
-        pendingQc.forEach { entry ->
-            if (entry.serverSnapshot != null && entry.syncStatus != SyncStatus.SYNCED) {
-                floor.upsertQcInspection(entry.copy(syncStatus = SyncStatus.CONFLICT, updatedAt = ErpDate.timestampNow()))
-                conflictCount++
-            } else {
-                floor.upsertQcInspection(
-                    entry.copy(
-                        syncStatus = SyncStatus.SYNCED,
-                        version = entry.version + 1,
-                        updatedAt = ErpDate.timestampNow(),
-                    )
-                )
-                syncedCount++
+
+            val pendingQc = floor.getQcBySyncStatus(SyncStatus.PENDING) +
+                floor.getQcBySyncStatus(SyncStatus.FAILED)
+            pendingQc.forEach { entry ->
+                if (liveCloud && accessToken != null) {
+                    val res = SupabaseRemoteClient.pushQcInspection(accessToken, entry, defectIdByName)
+                    if (res.isSuccess) {
+                        floor.upsertQcInspection(
+                            entry.copy(
+                                syncStatus = SyncStatus.SYNCED,
+                                version = entry.version + 1,
+                                serverSnapshot = null,
+                                updatedAt = ErpDate.timestampNow(),
+                            )
+                        )
+                        syncedCount++
+                    } else {
+                        floor.upsertQcInspection(entry.copy(syncStatus = SyncStatus.FAILED, updatedAt = ErpDate.timestampNow()))
+                        failedCount++
+                    }
+                } else {
+                    if (entry.serverSnapshot != null && entry.syncStatus != SyncStatus.SYNCED) {
+                        floor.upsertQcInspection(entry.copy(syncStatus = SyncStatus.CONFLICT, updatedAt = ErpDate.timestampNow()))
+                        conflictCount++
+                    } else {
+                        floor.upsertQcInspection(
+                            entry.copy(
+                                syncStatus = SyncStatus.SYNCED,
+                                version = entry.version + 1,
+                                updatedAt = ErpDate.timestampNow(),
+                            )
+                        )
+                        syncedCount++
+                    }
+                }
             }
+
+            val pendingWip = floor.getWipBySyncStatus(SyncStatus.PENDING) +
+                floor.getWipBySyncStatus(SyncStatus.FAILED)
+            pendingWip.forEach { entry ->
+                if (liveCloud && accessToken != null) {
+                    val res = SupabaseRemoteClient.pushWipStageLog(accessToken, entry)
+                    if (res.isSuccess) {
+                        floor.upsertWipLog(entry.copy(syncStatus = SyncStatus.SYNCED, updatedAt = ErpDate.timestampNow()))
+                        syncedCount++
+                    } else {
+                        floor.upsertWipLog(entry.copy(syncStatus = SyncStatus.FAILED, updatedAt = ErpDate.timestampNow()))
+                        failedCount++
+                    }
+                } else {
+                    floor.upsertWipLog(entry.copy(syncStatus = SyncStatus.SYNCED, updatedAt = ErpDate.timestampNow()))
+                    syncedCount++
+                }
+            }
+
+            if (syncedCount > 0 || conflictCount > 0 || failedCount > 0) {
+                audit(
+                    "sync_queue",
+                    UUID.randomUUID().toString(),
+                    if (liveCloud) "SYNC_SUPABASE" else "SYNC_BATCH",
+                    null,
+                    "synced=$syncedCount,conflicts=$conflictCount,failed=$failedCount",
+                    actor,
+                )
+            }
+            SyncSummary(syncedCount, conflictCount, failedCount)
         }
-        if (syncedCount > 0 || conflictCount > 0) {
-            audit("sync_queue", UUID.randomUUID().toString(), "SYNC_BATCH", null, "synced=$syncedCount,conflicts=$conflictCount", actor)
-        }
-        SyncSummary(syncedCount, conflictCount, 0)
-    }
 
     /** Creates a controlled conflict scenario so managers/QA can verify conflict resolution UI. */
     suspend fun simulateProductionConflict(entry: HourlyProductionEntity, actor: String) = withContext(Dispatchers.IO) {
@@ -540,6 +736,21 @@ class ErpRepository(private val db: GarmentsDatabase) {
             ),
         )
         qcSeed.forEach { floor.upsertQcInspection(it) }
+
+        // Seed realistic WIP Stage Logs (Sewing is auto-derived from hourly_production!)
+        val wipSeed = listOf(
+            WipStageLogEntity("wip-1", o1.id, o1.styleId, "CUTTING", "Navy", ErpDate.addDays(today, -3), 4200, "Initial cut panel batch", SyncStatus.SYNCED, now),
+            WipStageLogEntity("wip-2", o1.id, o1.styleId, "INPUT", "Navy", ErpDate.addDays(today, -2), 3600, "Fed to Line A", SyncStatus.SYNCED, now),
+            WipStageLogEntity("wip-3", o1.id, o1.styleId, "FINISHING", "Navy", ErpDate.addDays(today, -1), 1950, "Wash + Ironing", SyncStatus.SYNCED, now),
+            WipStageLogEntity("wip-4", o1.id, o1.styleId, "PACKING", "Navy", today, 1400, "Carton packing", SyncStatus.SYNCED, now),
+            WipStageLogEntity("wip-5", o1.id, o1.styleId, "SHIPMENT", "Navy", today, 850, "Partial 1st dispatch", SyncStatus.SYNCED, now),
+            WipStageLogEntity("wip-6", o2.id, o2.styleId, "CUTTING", "Khaki", ErpDate.addDays(today, -1), 2400, "Cut batch #1", SyncStatus.SYNCED, now),
+            WipStageLogEntity("wip-7", o2.id, o2.styleId, "INPUT", "Khaki", today, 1500, "Line B input", SyncStatus.SYNCED, now),
+            WipStageLogEntity("wip-8", o3.id, o3.styleId, "CUTTING", "White", ErpDate.addDays(today, -2), 3100, "Oxford cutting", SyncStatus.SYNCED, now),
+            WipStageLogEntity("wip-9", o3.id, o3.styleId, "INPUT", "White", ErpDate.addDays(today, -1), 2100, "Line C input", SyncStatus.SYNCED, now),
+            WipStageLogEntity("wip-10", o3.id, o3.styleId, "FINISHING", "White", today, 520, "Finishing check", SyncStatus.PENDING, now),
+        )
+        wipSeed.forEach { floor.upsertWipLog(it) }
 
         // Initial audit trail entries
         audit("system", "seed-v1", "INITIALIZE", null, "Seeded Lines A-D, 4 shifts, 5 orders, OB for ST-1045 (18.00 min)", "system")

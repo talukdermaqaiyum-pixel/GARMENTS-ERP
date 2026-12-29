@@ -338,4 +338,67 @@ object IeFormulaEngine {
         val attendance = (1.0 - absenteeismPct.coerceAtLeast(0.0) / 100.0).coerceAtLeast(0.0)
         return (moHours * attendance * efficiencyPct) / 100.0
     }
+
+    // -------------------------------------------------------------------------
+    // Daily Total (FULL_DAY) Slot & End-to-End WIP Pipeline (Synced with Web Portal)
+    // -------------------------------------------------------------------------
+
+    const val FULL_DAY_SLOT = "FULL_DAY"
+
+    fun entryWorkingHours(hourSlot: String, shiftHours: Double = 10.0): Double =
+        if (hourSlot == FULL_DAY_SLOT || hourSlot == "DAY-TOTAL") shiftHours.coerceAtLeast(1.0) else 1.0
+
+    data class WipBalances(
+        val cutQty: Int,
+        val inputQty: Int,
+        val sewQty: Int,
+        val finishQty: Int,
+        val packQty: Int,
+        val shipQty: Int,
+        val cutToInputWip: Int,
+        val sewingWip: Int,
+        val finishingWip: Int,
+        val packingWip: Int,
+        val readyToShipWip: Int,
+        val totalFloorWip: Int,
+        val shipPct: Double,
+        val hasOverflow: Boolean,
+    )
+
+    fun computeWipBalances(
+        orderQty: Int,
+        cutQty: Int,
+        inputQty: Int,
+        sewQty: Int,
+        finishQty: Int,
+        packQty: Int,
+        shipQty: Int,
+    ): WipBalances {
+        val cutToInput = cutQty - inputQty
+        val sewingWip = inputQty - sewQty
+        val finishingWip = sewQty - finishQty
+        val packingWip = finishQty - packQty
+        val readyToShip = packQty - shipQty
+        val totalWip = listOf(cutToInput, sewingWip, finishingWip, packingWip, readyToShip)
+            .sumOf { it.coerceAtLeast(0) }
+        val shipPct = if (orderQty > 0) (shipQty.toDouble() / orderQty.toDouble()) * 100.0 else 0.0
+        val overflow = cutToInput < 0 || sewingWip < 0 || finishingWip < 0 || packingWip < 0 || readyToShip < 0
+        return WipBalances(
+            cutQty = cutQty,
+            inputQty = inputQty,
+            sewQty = sewQty,
+            finishQty = finishQty,
+            packQty = packQty,
+            shipQty = shipQty,
+            cutToInputWip = cutToInput,
+            sewingWip = sewingWip,
+            finishingWip = finishingWip,
+            packingWip = packingWip,
+            readyToShipWip = readyToShip,
+            totalFloorWip = totalWip,
+            shipPct = shipPct,
+            hasOverflow = overflow,
+        )
+    }
 }
+

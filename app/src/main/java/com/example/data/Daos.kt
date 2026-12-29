@@ -71,6 +71,30 @@ interface MasterDao {
 
     @Query("SELECT COUNT(*) FROM sewing_lines")
     suspend fun countLines(): Int
+
+    @Query("SELECT * FROM defect_types")
+    suspend fun getAllDefectTypes(): List<DefectTypeEntity>
+
+    @Query("SELECT * FROM npt_reasons")
+    suspend fun getAllNptReasons(): List<NptReasonEntity>
+
+    @Query("DELETE FROM units_floors")
+    suspend fun clearFloors()
+
+    @Query("DELETE FROM sewing_lines")
+    suspend fun clearLines()
+
+    @Query("DELETE FROM shifts")
+    suspend fun clearShifts()
+
+    @Query("DELETE FROM holidays")
+    suspend fun clearHolidays()
+
+    @Query("DELETE FROM defect_types")
+    suspend fun clearDefectTypes()
+
+    @Query("DELETE FROM npt_reasons")
+    suspend fun clearNptReasons()
 }
 
 @Dao
@@ -81,8 +105,14 @@ interface PlanningDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertOrder(order: OrderStyleEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOrder(order: OrderStyleEntity)
+
     @Update
     suspend fun updateOrder(order: OrderStyleEntity)
+
+    @Query("DELETE FROM orders_styles")
+    suspend fun clearOrders()
 
     @Query("SELECT * FROM ie_style_standards ORDER BY version DESC")
     fun observeStandards(): Flow<List<IeStyleStandardEntity>>
@@ -93,6 +123,9 @@ interface PlanningDao {
     @Update
     suspend fun updateStandard(standard: IeStyleStandardEntity)
 
+    @Query("DELETE FROM ie_style_standards")
+    suspend fun clearStandards()
+
     @Query("SELECT * FROM ob_operations ORDER BY seq ASC")
     fun observeOperations(): Flow<List<ObOperationEntity>>
 
@@ -102,6 +135,9 @@ interface PlanningDao {
     @Query("DELETE FROM ob_operations WHERE id = :id")
     suspend fun deleteOperation(id: String)
 
+    @Query("DELETE FROM ob_operations")
+    suspend fun clearOperations()
+
     @Query("SELECT * FROM line_loading_plans ORDER BY lineCode, startDateIso")
     fun observePlans(): Flow<List<LineLoadingPlanEntity>>
 
@@ -110,6 +146,9 @@ interface PlanningDao {
 
     @Query("DELETE FROM line_loading_plans WHERE id = :id")
     suspend fun deletePlan(id: String)
+
+    @Query("DELETE FROM line_loading_plans")
+    suspend fun clearPlans()
 }
 
 @Dao
@@ -120,6 +159,12 @@ interface FloorDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProduction(entry: HourlyProductionEntity)
 
+    @Query("DELETE FROM hourly_production WHERE id = :id")
+    suspend fun deleteProduction(id: String)
+
+    @Query("DELETE FROM hourly_production WHERE syncStatus = 'SYNCED'")
+    suspend fun clearSyncedProduction()
+
     @Query("SELECT * FROM hourly_production WHERE syncStatus = :status")
     suspend fun getProductionBySyncStatus(status: String): List<HourlyProductionEntity>
 
@@ -129,8 +174,26 @@ interface FloorDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertQcInspection(entry: QcInspectionEntity)
 
+    @Query("DELETE FROM qc_inspections WHERE syncStatus = 'SYNCED'")
+    suspend fun clearSyncedQc()
+
     @Query("SELECT * FROM qc_inspections WHERE syncStatus = :status")
     suspend fun getQcBySyncStatus(status: String): List<QcInspectionEntity>
+
+    @Query("SELECT * FROM wip_stage_logs ORDER BY dateIso DESC, updatedAt DESC")
+    fun observeWipLogs(): Flow<List<WipStageLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWipLog(entry: WipStageLogEntity)
+
+    @Query("DELETE FROM wip_stage_logs WHERE id = :id")
+    suspend fun deleteWipLog(id: String)
+
+    @Query("DELETE FROM wip_stage_logs WHERE syncStatus = 'SYNCED'")
+    suspend fun clearSyncedWipLogs()
+
+    @Query("SELECT * FROM wip_stage_logs WHERE syncStatus = :status")
+    suspend fun getWipBySyncStatus(status: String): List<WipStageLogEntity>
 
     @Query("SELECT * FROM audit_logs ORDER BY occurredAt DESC")
     fun observeAuditLogs(): Flow<List<AuditLogEntity>>

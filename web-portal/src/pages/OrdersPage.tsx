@@ -228,11 +228,11 @@ export const OrdersPage: React.FC<Props> = ({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">
-            Order Confirmation &amp; Register
+            Order Register
           </div>
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">Orders &amp; Styles</h2>
           <p className="text-xs text-slate-500">
-            Auto-lifecycle: Open → In Planning (IE) → Planned (Line Load) → Running (Output / Start Date) → Completed. Manual override enabled for Admin/Planner.
+            Manage buyer POs, ex-factory delivery dates, SMV readiness, and sewing line assignments.
           </p>
         </div>
 

@@ -222,3 +222,19 @@ data class AuditLogEntity(
     val changedBy: String,
     val occurredAt: String,
 )
+
+/** End-to-End WIP Stage Log matching Supabase `wip_stage_logs` (SEWING is auto-derived from hourly_production). */
+@Entity(tableName = "wip_stage_logs")
+data class WipStageLogEntity(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val orderStyleId: String,
+    val styleCode: String,
+    val stage: String, // CUTTING, INPUT, FINISHING, PACKING, SHIPMENT
+    val color: String = "ALL",
+    val dateIso: String,
+    val qty: Int,
+    val remarks: String = "",
+    val syncStatus: String = SyncStatus.PENDING,
+    val updatedAt: String,
+)
+

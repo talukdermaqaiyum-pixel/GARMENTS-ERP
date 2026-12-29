@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.CheckCircle
@@ -101,6 +102,7 @@ fun moduleIcon(module: ErpModule): ImageVector = when (module) {
     ErpModule.LINE_LOADING -> Icons.Filled.Timeline
     ErpModule.IE_STANDARDS -> Icons.Filled.Engineering
     ErpModule.FLOOR_ENTRY -> Icons.Filled.Factory
+    ErpModule.WIP_PIPELINE -> Icons.Filled.AccountTree
     ErpModule.QUALITY -> Icons.Filled.CheckCircle
     ErpModule.SYNC_QUEUE -> Icons.Filled.Sync
     ErpModule.REPORTS -> Icons.Filled.Assessment
@@ -155,6 +157,7 @@ fun ErpAppShell(
                             showMenuButton = false,
                             onMenuClick = {},
                             onToggleOffline = onToggleOffline,
+                            onSyncNow = onSyncNow,
                             onSyncClick = { onNavigate(ErpModule.SYNC_QUEUE) },
                         )
                     },
@@ -207,6 +210,7 @@ fun ErpAppShell(
                             showMenuButton = true,
                             onMenuClick = { scope.launch { drawerState.open() } },
                             onToggleOffline = onToggleOffline,
+                            onSyncNow = onSyncNow,
                             onSyncClick = { onNavigate(ErpModule.SYNC_QUEUE) },
                         )
                     },
@@ -288,6 +292,7 @@ private fun ErpTopBar(
     showMenuButton: Boolean,
     onMenuClick: () -> Unit,
     onToggleOffline: () -> Unit,
+    onSyncNow: () -> Unit,
     onSyncClick: () -> Unit,
 ) {
     Surface(
@@ -325,14 +330,28 @@ private fun ErpTopBar(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            "${state.currentRole.label} · ${state.selectedDateIso}",
+                            "${if (state.isSupabaseConnected) "Supabase Live" else "Local"} · ${state.currentRole.label} · ${state.selectedDateIso}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = InkMuted,
+                            color = if (state.isSupabaseConnected) StatusSuccess else InkMuted,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (state.isSupabaseConnected && state.isOnline) {
+                        IconButton(
+                            onClick = onSyncNow,
+                            enabled = !state.isSyncing,
+                            modifier = Modifier.testTag("topbar_sync_btn"),
+                        ) {
+                            Icon(
+                                Icons.Filled.Sync,
+                                contentDescription = "Sync with Supabase now",
+                                tint = TealPrimary,
+                            )
+                        }
+                    }
                     // Online/offline toggle button (48dp touch target)
                     IconButton(onClick = onToggleOffline, modifier = Modifier.testTag("network_toggle_btn")) {
                         Icon(
@@ -541,9 +560,9 @@ private fun SidebarItem(
 }
 
 private fun pickBottomTabs(role: UserRole, available: List<ErpModule>): List<ErpModule> = when (role) {
-    UserRole.SUPERVISOR -> listOf(ErpModule.FLOOR_ENTRY, ErpModule.SYNC_QUEUE, ErpModule.DASHBOARD, ErpModule.REPORTS)
+    UserRole.SUPERVISOR -> listOf(ErpModule.FLOOR_ENTRY, ErpModule.WIP_PIPELINE, ErpModule.SYNC_QUEUE, ErpModule.DASHBOARD)
     UserRole.QC -> listOf(ErpModule.QUALITY, ErpModule.SYNC_QUEUE, ErpModule.DASHBOARD, ErpModule.REPORTS)
-    else -> listOf(ErpModule.DASHBOARD, ErpModule.ORDERS, ErpModule.IE_STANDARDS, ErpModule.FLOOR_ENTRY, ErpModule.REPORTS)
+    else -> listOf(ErpModule.DASHBOARD, ErpModule.ORDERS, ErpModule.WIP_PIPELINE, ErpModule.FLOOR_ENTRY, ErpModule.REPORTS)
 }.filter { it in available }
 
 private fun shortTabTitle(module: ErpModule): String = when (module) {
@@ -553,6 +572,7 @@ private fun shortTabTitle(module: ErpModule): String = when (module) {
     ErpModule.LINE_LOADING -> "Gantt"
     ErpModule.IE_STANDARDS -> "IE / SMV"
     ErpModule.FLOOR_ENTRY -> "Floor"
+    ErpModule.WIP_PIPELINE -> "WIP"
     ErpModule.QUALITY -> "QC"
     ErpModule.SYNC_QUEUE -> "Sync"
     ErpModule.REPORTS -> "Reports"

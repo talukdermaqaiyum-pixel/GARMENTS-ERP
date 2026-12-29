@@ -99,6 +99,7 @@ fun DashboardScreen(
         state.qcInspections.filter { it.dateIso == state.selectedDateIso && it.lineId in lineIds }
     }
 
+    val shiftHours = state.activeShift?.netHours ?: 10.0
     // Exact formula engine aggregations (NO hardcoded numbers!)
     val totalGoodOutput = todayProd.sumOf { it.goodQty }
     val totalEarnedMin = todayProd.sumOf { entry ->
@@ -106,7 +107,10 @@ fun DashboardScreen(
         IeFormulaEngine.earnedMinutes(entry.goodQty, smv)
     }
     val totalGrossMin = todayProd.sumOf { entry ->
-        IeFormulaEngine.grossAvailableMinutes(IeFormulaEngine.directManpower(entry.operators, entry.helpers), 1.0)
+        IeFormulaEngine.grossAvailableMinutes(
+            IeFormulaEngine.directManpower(entry.operators, entry.helpers),
+            IeFormulaEngine.entryWorkingHours(entry.hourSlot, shiftHours),
+        )
     }
     val totalNptMin = todayProd.sumOf { it.nptMin.toDouble() }
     val totalNetMin = IeFormulaEngine.netAvailableMinutes(totalGrossMin, totalNptMin)
@@ -131,7 +135,10 @@ fun DashboardScreen(
             IeFormulaEngine.earnedMinutes(e.goodQty, state.latestStandardForOrder(e.orderStyleId)?.smv ?: 18.0)
         }
         val gross = lp.sumOf { e ->
-            IeFormulaEngine.grossAvailableMinutes(IeFormulaEngine.directManpower(e.operators, e.helpers), 1.0)
+            IeFormulaEngine.grossAvailableMinutes(
+                IeFormulaEngine.directManpower(e.operators, e.helpers),
+                IeFormulaEngine.entryWorkingHours(e.hourSlot, shiftHours),
+            )
         }
         val net = IeFormulaEngine.netAvailableMinutes(gross, lp.sumOf { it.nptMin.toDouble() })
         Triple(line, IeFormulaEngine.netEfficiencyPct(earned, net), lp.sumOf { it.goodQty })

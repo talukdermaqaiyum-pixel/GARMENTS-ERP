@@ -15,10 +15,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,10 +37,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.HourlyProductionEntity
 import com.example.data.OrderStyleEntity
 import com.example.data.SewingLineEntity
+import com.example.domain.ErpDate
 import com.example.domain.IeFormulaEngine
 import com.example.domain.RbacPolicy
 import com.example.ui.ErpUiState
@@ -55,6 +62,7 @@ import com.example.ui.theme.StatusDangerBg
 import com.example.ui.theme.StatusDangerText
 import com.example.ui.theme.StatusSuccessBg
 import com.example.ui.theme.StatusSuccessText
+import com.example.ui.theme.StatusWarning
 import com.example.ui.theme.StatusWarningBg
 import com.example.ui.theme.StatusWarningText
 
@@ -68,10 +76,12 @@ private val HOUR_SLOTS = listOf(
 fun FloorEntryScreen(
     state: ErpUiState,
     isExpanded: Boolean,
+    onDateChange: (String) -> Unit,
     onSaveEntry: (
         line: SewingLineEntity, order: OrderStyleEntity, hourSlot: String,
         goodQty: Int, operators: Int, helpers: Int, nptMin: Int, nptReason: String?, remarks: String,
     ) -> Unit,
+    onDeleteEntry: (HourlyProductionEntity) -> Unit,
 ) {
     val accessibleLines = state.accessibleLines()
     var selectedLineId by remember(accessibleLines) { mutableStateOf(accessibleLines.firstOrNull()?.id ?: "") }
@@ -80,6 +90,7 @@ fun FloorEntryScreen(
     var selectedOrderId by remember(state.orders) { mutableStateOf(state.orders.firstOrNull()?.id ?: "") }
     val selectedOrder = state.orders.firstOrNull { it.id == selectedOrderId } ?: state.orders.firstOrNull()
 
+    var isFullDayMode by remember { mutableStateOf(false) }
     var hourSlot by remember { mutableStateOf("15:00-16:00") }
     var goodQty by remember { mutableIntStateOf(80) }
     var operators by remember(selectedLine?.id) { mutableIntStateOf(selectedLine?.stdOperators ?: 30) }
@@ -91,14 +102,25 @@ fun FloorEntryScreen(
     val canWrite = RbacPolicy.canWriteProduction(state.currentRole)
     val std = selectedOrder?.let { state.latestStandardForOrder(it.id) }
     val directM = IeFormulaEngine.directManpower(operators, helpers)
+    val shiftHours = state.activeShift?.netHours ?: 10.0
     val hourlyTgt = IeFormulaEngine.hourlyTarget(
         manpower = directM,
-        workingHours = state.activeShift?.netHours ?: 10.0,
+        workingHours = shiftHours,
         targetEffPct = std?.targetEffPct ?: 70.0,
         learningCurvePct = 100.0,
         smvMin = std?.smv ?: 18.0,
     ).coerceAtLeast(1)
-    val achPct = (goodQty.toDouble() / hourlyTgt.toDouble()) * 100.0
+    val dailyTgt = IeFormulaEngine.dailyTarget(
+        manpower = directM,
+        workingHours = shiftHours,
+        targetEffPct = std?.targetEffPct ?: 70.0,
+        learningCurvePct = 100.0,
+        smvMin = std?.smv ?: 18.0,
+    ).coerceAtLeast(1)
+
+    val activeTarget = if (isFullDayMode) dailyTgt else hourlyTgt
+    val effectiveSlot = if (isFullDayMode) IeFormulaEngine.FULL_DAY_SLOT else hourSlot
+    val achPct = (goodQty.toDouble() / activeTarget.toDouble()) * 100.0
     val achLevel = IeFormulaEngine.achievementLevel(achPct)
 
     val recentLogs = remember(state.production, selectedLine?.id, state.selectedDateIso) {
@@ -116,22 +138,26 @@ fun FloorEntryScreen(
     ) {
         PageHeader(
             eyebrow = "Android Floor Operations",
-            title = "Hourly Production Entry",
-            subtitle = "3-tap ergonomic logging saved offline with UUID client_sync_id (M = operators + helpers).",
+            title = if (isFullDayMode) "Daily Production Entry" else "Hourly Production Entry",
+            subtitle = "Hourly or Full-Day bulk logging synced to Supabase with UUID client_sync_id (M = op + hlp).",
         )
 
         if (!canWrite) {
             ErpAlertBanner(
                 title = "Read-Only Access (${state.currentRole.label})",
-                message = "Only Supervisors and Admins can submit hourly production entries.",
+                message = "Only Supervisors and Admins can submit floor production entries.",
                 tone = PillTone.INFO,
             )
         }
 
         val formPanel: @Composable (Modifier) -> Unit = { mod ->
             ErpPanel(
-                title = "Log Hour Output",
-                subtitle = "Live target: $hourlyTgt pcs/hr · M=$directM ($operators op + $helpers hlp)",
+                title = if (isFullDayMode) "Log Daily Total (FULL_DAY)" else "Log Hour Output",
+                subtitle = if (isFullDayMode) {
+                    "Daily target: $dailyTgt pcs (${shiftHours}h) · M=$directM ($operators op + $helpers hlp)"
+                } else {
+                    "Hourly target: $hourlyTgt pcs/hr · M=$directM ($operators op + $helpers hlp)"
+                },
                 modifier = mod,
                 headerAction = {
                     val (bg, fg, label) = when (achLevel) {
@@ -147,6 +173,62 @@ fun FloorEntryScreen(
                 },
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Date Picker Stepper
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { onDateChange(ErpDate.addDays(state.selectedDateIso, -1)) },
+                                modifier = Modifier.testTag("floor_prev_day_btn"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous day")
+                            }
+                            Text(
+                                "${state.selectedDateIso} (${ErpDate.weekdayShort(state.selectedDateIso)})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = InkPrimary,
+                            )
+                            IconButton(
+                                onClick = { onDateChange(ErpDate.addDays(state.selectedDateIso, 1)) },
+                                modifier = Modifier.testTag("floor_next_day_btn"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next day")
+                            }
+                        }
+                        OutlinedButton(onClick = { onDateChange(ErpDate.today()) }) {
+                            Text("Today")
+                        }
+                    }
+
+                    // Entry Mode Toggle: Hourly vs Daily Total (FULL_DAY)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !isFullDayMode,
+                            onClick = {
+                                if (isFullDayMode) {
+                                    isFullDayMode = false
+                                    goodQty = hourlyTgt
+                                }
+                            },
+                            label = { Text("Hourly Slot") },
+                            modifier = Modifier.testTag("mode_hourly_chip"),
+                        )
+                        FilterChip(
+                            selected = isFullDayMode,
+                            onClick = {
+                                if (!isFullDayMode) {
+                                    isFullDayMode = true
+                                    goodQty = dailyTgt
+                                }
+                            },
+                            label = { Text("Daily Total (FULL_DAY)") },
+                            modifier = Modifier.testTag("mode_full_day_chip"),
+                        )
+                    }
+
                     Text("Line", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         accessibleLines.forEach { l ->
@@ -169,19 +251,21 @@ fun FloorEntryScreen(
                         }
                     }
 
-                    Text("Hour Slot", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HOUR_SLOTS.forEach { s ->
-                            FilterChip(selected = hourSlot == s, onClick = { hourSlot = s }, label = { Text(s) })
+                    if (!isFullDayMode) {
+                        Text("Hour Slot", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HOUR_SLOTS.forEach { s ->
+                                FilterChip(selected = hourSlot == s, onClick = { hourSlot = s }, label = { Text(s) })
+                            }
                         }
                     }
 
                     FloorStepper(
-                        label = "Good Output (pcs)",
+                        label = if (isFullDayMode) "Full-Day Good Output (pcs)" else "Good Output (pcs)",
                         value = goodQty,
                         onValueChange = { goodQty = it },
-                        step = 1,
-                        quickAdd = 10,
+                        step = if (isFullDayMode) 10 else 1,
+                        quickAdd = if (isFullDayMode) 50 else 10,
                         testTagPrefix = "floor_good_qty",
                     )
 
@@ -235,13 +319,17 @@ fun FloorEntryScreen(
                     )
 
                     PrimaryActionButton(
-                        text = if (state.isOnline) "Save Hourly Entry (Queue Sync)" else "Save Offline to Room Queue",
+                        text = if (state.isOnline) {
+                            if (isFullDayMode) "Save Daily Total (Queue Sync)" else "Save Hourly Entry (Queue Sync)"
+                        } else {
+                            "Save Offline to Room Queue"
+                        },
                         icon = Icons.Filled.Save,
                         enabled = canWrite && selectedLine != null && selectedOrder != null,
                         onClick = {
                             val l = selectedLine ?: return@PrimaryActionButton
                             val o = selectedOrder ?: return@PrimaryActionButton
-                            onSaveEntry(l, o, hourSlot, goodQty, operators, helpers, nptMin, selectedNptReason, remarks)
+                            onSaveEntry(l, o, effectiveSlot, goodQty, operators, helpers, nptMin, selectedNptReason, remarks)
                             remarks = ""
                         },
                         modifier = Modifier.fillMaxWidth().testTag("save_floor_entry_btn"),
@@ -252,12 +340,12 @@ fun FloorEntryScreen(
 
         val summaryPanel: @Composable (Modifier) -> Unit = { mod ->
             ErpPanel(
-                title = "Today's Entries · Line ${selectedLine?.code ?: "-"}",
-                subtitle = "Sync badge shows PENDING / SYNCED / CONFLICT status per entry",
+                title = "${state.selectedDateIso} Entries · Line ${selectedLine?.code ?: "-"}",
+                subtitle = "Total: ${FormatUtils.intComma(recentLogs.sumOf { it.goodQty })} pcs · Tap trash to delete",
                 modifier = mod,
             ) {
                 if (recentLogs.isEmpty()) {
-                    Text("No hourly logs yet for this line today.", style = MaterialTheme.typography.bodySmall, color = InkMuted)
+                    Text("No production logs for this line on ${state.selectedDateIso}.", style = MaterialTheme.typography.bodySmall, color = InkMuted)
                 } else {
                     Column {
                         recentLogs.forEachIndexed { idx, entry ->
@@ -266,19 +354,29 @@ fun FloorEntryScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            "${if (entry.hourSlot == IeFormulaEngine.FULL_DAY_SLOT) "FULL DAY" else entry.hourSlot} · ${entry.styleCode}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = InkPrimary,
+                                        )
+                                        StatusPill(entry.syncStatus, syncStatusTone(entry.syncStatus))
+                                    }
                                     Text(
-                                        "${entry.hourSlot} · ${entry.styleCode}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = InkPrimary,
-                                    )
-                                    Text(
-                                        "Good: ${entry.goodQty} pcs · M=${entry.operators + entry.helpers} (${entry.operators}+${entry.helpers}) · NPT ${entry.nptMin}m${entry.nptReasonName?.let { " ($it)" } ?: ""}",
+                                        "Good: ${FormatUtils.intComma(entry.goodQty)} pcs · M=${entry.operators + entry.helpers} (${entry.operators}+${entry.helpers}) · NPT ${entry.nptMin}m${entry.nptReasonName?.let { " ($it)" } ?: ""}",
                                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                         color = InkMuted,
                                     )
                                 }
-                                StatusPill(entry.syncStatus, syncStatusTone(entry.syncStatus))
+                                if (canWrite) {
+                                    IconButton(
+                                        onClick = { onDeleteEntry(entry) },
+                                        modifier = Modifier.testTag("delete_prod_${entry.id.take(8)}"),
+                                    ) {
+                                        Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete entry", tint = StatusWarning)
+                                    }
+                                }
                             }
                             if (idx < recentLogs.lastIndex) HorizontalDivider(color = BorderLine)
                         }

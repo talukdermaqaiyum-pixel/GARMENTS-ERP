@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -62,6 +63,7 @@ fun SyncQueueScreen(
     state: ErpUiState,
     isExpanded: Boolean,
     onSyncNow: () -> Unit,
+    onPullCloud: () -> Unit,
     onSimulateConflict: (HourlyProductionEntity) -> Unit,
     onResolveConflict: (HourlyProductionEntity, keepLocal: Boolean) -> Unit,
 ) {
@@ -76,6 +78,9 @@ fun SyncQueueScreen(
     val qcRows = remember(state.qcInspections, statusFilter) {
         state.qcInspections.filter { statusFilter == "ALL" || it.syncStatus == statusFilter }
     }
+    val wipRows = remember(state.wipLogs, statusFilter) {
+        state.wipLogs.filter { statusFilter == "ALL" || it.syncStatus == statusFilter }
+    }
 
     Column(
         modifier = Modifier
@@ -85,23 +90,43 @@ fun SyncQueueScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         PageHeader(
-            eyebrow = "Offline-First Sync Engine",
+            eyebrow = if (state.isSupabaseConnected) "Supabase Live · Bi-Directional Sync" else "Offline-First Sync Engine",
             title = "Sync Queue & Conflicts",
-            subtitle = "UUID client_sync_id prevents duplicates (INSERTED / DUPLICATE / CONFLICT contract).",
+            subtitle = if (state.isSupabaseConnected) {
+                "Connected to live Supabase PostgreSQL${state.lastSyncedAt?.let { " · Last sync $it" } ?: ""}."
+            } else {
+                "Local Room queue ready — add SUPABASE_URL & SUPABASE_ANON_KEY in Secrets for live sync."
+            },
             actions = {
-                PrimaryActionButton(
-                    text = "Sync Now",
-                    icon = Icons.Filled.Sync,
-                    enabled = state.isOnline,
-                    onClick = onSyncNow,
-                    modifier = Modifier.testTag("sync_now_btn"),
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.isSupabaseConnected) {
+                        OutlinedButton(
+                            onClick = onPullCloud,
+                            enabled = state.isOnline && !state.isSyncing,
+                            modifier = Modifier.testTag("pull_cloud_btn"),
+                        ) {
+                            Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Pull")
+                        }
+                    }
+                    PrimaryActionButton(
+                        text = if (state.isSyncing) "Syncing..." else "Sync Now",
+                        icon = Icons.Filled.Sync,
+                        enabled = state.isOnline && !state.isSyncing,
+                        onClick = onSyncNow,
+                        modifier = Modifier.testTag("sync_now_btn"),
+                    )
+                }
             },
         )
 
         ErpAlertBanner(
-            title = if (state.isOnline) "Network Connected (${state.pendingSyncCount} Pending · ${state.conflictCount} Conflict)"
-            else "Offline — Queued Locally (${state.pendingSyncCount} Pending)",
+            title = when {
+                !state.isOnline -> "Offline — Queued Locally (${state.pendingSyncCount} Pending)"
+                state.isSupabaseConnected -> "Supabase Live Connected (${state.pendingSyncCount} Pending · ${state.conflictCount} Conflict)"
+                else -> "Local Room Preview (${state.pendingSyncCount} Pending · ${state.conflictCount} Conflict)"
+            },
             message = "Sign-out is automatically blocked while PENDING records remain unsynced so no floor data is lost.",
             tone = when {
                 state.conflictCount > 0 -> PillTone.DANGER
@@ -176,6 +201,28 @@ fun SyncQueueScreen(
                             StatusPill(q.syncStatus, syncStatusTone(q.syncStatus))
                         }
                         if (idx < qcRows.lastIndex) HorizontalDivider(color = BorderLine)
+                    }
+                }
+            }
+        }
+        ErpPanel(title = "WIP Stage Queue (${wipRows.size})", subtitle = "Synchronized with web portal `wip_stage_logs` table") {
+            if (wipRows.isEmpty()) {
+                ErpEmptyState(Icons.Filled.CloudDone, "No WIP items", "No WIP stage logs match this filter.")
+            } else {
+                Column {
+                    wipRows.take(12).forEachIndexed { idx, w ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${w.styleCode} · ${w.stage} (${w.color})", style = MaterialTheme.typography.titleSmall, color = InkPrimary)
+                                Text("${w.dateIso} · ${w.qty} pcs", style = MaterialTheme.typography.bodySmall, color = InkSecondary)
+                            }
+                            StatusPill(w.syncStatus, syncStatusTone(w.syncStatus))
+                        }
+                        if (idx < wipRows.take(12).lastIndex) HorizontalDivider(color = BorderLine)
                     }
                 }
             }

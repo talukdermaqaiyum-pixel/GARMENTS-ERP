@@ -71,6 +71,7 @@ export const FloorOpsPage: React.FC<Props> = ({
   const [offlineMode, setOfflineMode] = useState(false);
   const [selectedDate, setSelectedDate] = useState(TODAY_ISO);
   const [entryMode, setEntryMode] = useState<'hourly' | 'daily'>('hourly');
+  const [showSingleDailyForm, setShowSingleDailyForm] = useState(false);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [lineId, setLineId] = useState(data.lines[0]?.id ?? '');
@@ -342,13 +343,13 @@ export const FloorOpsPage: React.FC<Props> = ({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">
-            Floor Operations (Offline-First)
+            Floor Operations
           </div>
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">
             Hourly &amp; Daily Production Entry
           </h2>
           <p className="text-xs text-slate-500">
-            Date-aware floor logging with Hourly &amp; Daily Line-wise Bulk modes, live Target vs Actual context, Edit/Delete, and helper-inclusive manpower.
+            Log hourly or full-day sewing output by line, style, and date.
           </p>
         </div>
 
@@ -452,7 +453,33 @@ export const FloorOpsPage: React.FC<Props> = ({
         />
       )}
 
+      {/* Compact toggle bar when in Daily Bulk mode and single form is collapsed */}
+      {entryMode === 'daily' && !editingEntry && !showSingleDailyForm && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs shadow-sm">
+          <div className="flex flex-wrap items-center gap-2 text-slate-600">
+            <span>Need to record NPT reason or remarks for one line?</span>
+            <button
+              type="button"
+              onClick={() => setShowSingleDailyForm(true)}
+              className="font-bold text-teal-700 underline-offset-2 hover:underline"
+            >
+              Open single-line daily form
+            </button>
+          </div>
+          {pendingCount > 0 && (
+            <button
+              type="button"
+              onClick={onSyncPending}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#162238] px-3 text-xs font-bold text-white hover:bg-slate-800"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Sync {pendingCount} Pending
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Single Entry Form + Context/Sync Sidebar */}
+      {(entryMode === 'hourly' || Boolean(editingEntry) || showSingleDailyForm) && (
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
         <form
           ref={formRef}
@@ -468,6 +495,15 @@ export const FloorOpsPage: React.FC<Props> = ({
                   : 'Log Hourly Output'}
             </h3>
             <div className="flex items-center gap-2">
+              {entryMode === 'daily' && !editingEntry && showSingleDailyForm && (
+                <button
+                  type="button"
+                  onClick={() => setShowSingleDailyForm(false)}
+                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  <X className="h-3.5 w-3.5" /> Hide
+                </button>
+              )}
               {editingEntry && (
                 <button
                   type="button"
@@ -759,15 +795,14 @@ export const FloorOpsPage: React.FC<Props> = ({
           </div>
 
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h3 className="text-sm font-bold text-slate-900">Sync Queue &amp; Deduplication</h3>
+            <h3 className="text-sm font-bold text-slate-900">Sync Status</h3>
             <p className="text-[11px] text-slate-500">
-              Updates existing slots cleanly; new logs use idempotent{' '}
-              <code className="font-mono text-[10px]">upsert_offline_production_log</code>.
+              Saves entries automatically and prevents duplicates when reconnecting.
             </p>
             <div className="space-y-2 text-xs">
               <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
                 <span className="text-slate-600">Connection State</span>
-                <StatusBadge label={offlineMode ? 'Offline Simulated' : 'Online'} tone={offlineMode ? 'warning' : 'success'} />
+                <StatusBadge label={offlineMode ? 'Offline Queue' : 'Online'} tone={offlineMode ? 'warning' : 'success'} />
               </div>
               <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
                 <span className="text-slate-600">Pending Local Entries</span>
@@ -790,6 +825,7 @@ export const FloorOpsPage: React.FC<Props> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* Upgraded Log Table */}
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">

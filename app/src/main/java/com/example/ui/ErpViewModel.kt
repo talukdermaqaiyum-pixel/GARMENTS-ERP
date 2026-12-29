@@ -20,9 +20,11 @@ import com.example.data.OrderStyleEntity
 import com.example.data.QcInspectionEntity
 import com.example.data.SewingLineEntity
 import com.example.data.ShiftEntity
+import com.example.data.SupabaseRemoteClient
 import com.example.data.SyncStatus
 import com.example.data.UnitFloorEntity
 import com.example.data.UserProfileEntity
+import com.example.data.WipStageLogEntity
 import com.example.domain.ErpDate
 import com.example.domain.ErpModule
 import com.example.domain.IeFormulaEngine
@@ -53,6 +55,10 @@ data class ErpUiState(
     val selectedShiftId: String = "shift-ot",
     val simulatedOffline: Boolean = false,
     val deviceOnline: Boolean = true,
+    val isSupabaseConfigured: Boolean = SupabaseRemoteClient.isConfigured,
+    val isSupabaseConnected: Boolean = false,
+    val isSyncing: Boolean = false,
+    val lastSyncedAt: String? = null,
     val toastMessage: String? = null,
     val floors: List<UnitFloorEntity> = emptyList(),
     val lines: List<SewingLineEntity> = emptyList(),
@@ -67,13 +73,15 @@ data class ErpUiState(
     val plans: List<LineLoadingPlanEntity> = emptyList(),
     val production: List<HourlyProductionEntity> = emptyList(),
     val qcInspections: List<QcInspectionEntity> = emptyList(),
+    val wipLogs: List<WipStageLogEntity> = emptyList(),
     val auditLogs: List<AuditLogEntity> = emptyList(),
 ) {
     val isOnline: Boolean get() = deviceOnline && !simulatedOffline
     val holidayDates: Set<String> get() = holidays.map { it.dateIso }.toSet()
     val pendingSyncCount: Int
         get() = production.count { it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.FAILED } +
-            qcInspections.count { it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.FAILED }
+            qcInspections.count { it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.FAILED } +
+            wipLogs.count { it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.FAILED }
     val conflictCount: Int
         get() = production.count { it.syncStatus == SyncStatus.CONFLICT } +
             qcInspections.count { it.syncStatus == SyncStatus.CONFLICT }
@@ -107,12 +115,16 @@ private data class SessionMeta(
     val selectedShiftId: String = "shift-ot",
     val simulatedOffline: Boolean = false,
     val deviceOnline: Boolean = true,
+    val isSupabaseConnected: Boolean = false,
+    val isSyncing: Boolean = false,
+    val lastSyncedAt: String? = null,
     val toastMessage: String? = null,
 )
 
 class ErpViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = ErpRepository(GarmentsDatabase.getInstance(application))
     private val session = MutableStateFlow(SessionMeta(deviceOnline = checkNetwork(application)))
+    private var supabaseAccessToken: String? = null
 
     private val _authError = MutableStateFlow<String?>(null)
     val authError: StateFlow<String?> = _authError.asStateFlow()
@@ -141,9 +153,10 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         repo.plans,
         repo.production,
         repo.qcInspections,
+        repo.wipLogs,
         repo.auditLogs,
-    ) { plans, prod, qc, logs ->
-        FloorBundle(plans, prod, qc, logs)
+    ) { plans, prod, qc, wip, logs ->
+        FloorBundle(plans, prod, qc, wip, logs)
     }
 
     val uiState: StateFlow<ErpUiState> = combine(
@@ -160,6 +173,10 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             selectedShiftId = meta.selectedShiftId,
             simulatedOffline = meta.simulatedOffline,
             deviceOnline = meta.deviceOnline,
+            isSupabaseConfigured = SupabaseRemoteClient.isConfigured,
+            isSupabaseConnected = meta.isSupabaseConnected,
+            isSyncing = meta.isSyncing,
+            lastSyncedAt = meta.lastSyncedAt,
             toastMessage = meta.toastMessage,
             floors = m.floors,
             lines = m.lines,
@@ -174,6 +191,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             plans = f.plans,
             production = f.prod,
             qcInspections = f.qc,
+            wipLogs = f.wip,
             auditLogs = f.logs,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ErpUiState())
@@ -223,13 +241,53 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (password.trim().length < 3) {
-            _authError.value = "Enter your password (use 'demo' for seeded accounts)."
+            _authError.value = if (SupabaseRemoteClient.isConfigured) {
+                "Enter your Supabase account password."
+            } else {
+                "Enter your password (use 'demo' for seeded accounts)."
+            }
             return
         }
         viewModelScope.launch {
+            if (SupabaseRemoteClient.isConfigured && uiState.value.isOnline) {
+                session.update { it.copy(isSyncing = true) }
+                val remote = SupabaseRemoteClient.signInWithPassword(clean, password)
+                if (remote.isSuccess) {
+                    val supa = remote.getOrThrow()
+                    supabaseAccessToken = supa.accessToken
+                    if (!supa.profile.active) {
+                        _authError.value = null
+                        session.update { it.copy(auth = AuthState.PendingApproval(supa.profile), isSyncing = false, isSupabaseConnected = false) }
+                        return@launch
+                    }
+                    val role = UserRole.fromCode(supa.profile.roleCode)
+                    val pulled = repo.pullFromSupabase(supa.accessToken, role == UserRole.ADMIN, supa.profile.fullName)
+                    _authError.value = null
+                    session.update {
+                        it.copy(
+                            auth = AuthState.Authenticated(supa.profile, role),
+                            activeModule = RbacPolicy.defaultStartModule(role),
+                            isSupabaseConnected = true,
+                            isSyncing = false,
+                            lastSyncedAt = if (pulled.isSuccess) ErpDate.timestampNow() else it.lastSyncedAt,
+                            toastMessage = if (pulled.isSuccess) {
+                                "Supabase Live · Signed in as ${supa.profile.fullName} (${role.label})"
+                            } else {
+                                "Signed in as ${supa.profile.fullName} (sync retry available)"
+                            },
+                        )
+                    }
+                    return@launch
+                } else {
+                    session.update { it.copy(isSyncing = false) }
+                    _authError.value = remote.exceptionOrNull()?.message ?: "Supabase sign-in failed."
+                    return@launch
+                }
+            }
+
+            // Local Room fallback when Supabase secrets aren't configured or offline
             val profile = repo.findProfileByEmail(clean)
             if (profile == null) {
-                // New account defaults to inactive pending admin approval (PRD A0)
                 val created = repo.registerPendingAccount(clean, clean.substringBefore("@"), "email")
                 _authError.value = null
                 session.update { it.copy(auth = AuthState.PendingApproval(created)) }
@@ -247,7 +305,8 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     auth = AuthState.Authenticated(profile, role),
                     activeModule = RbacPolicy.defaultStartModule(role),
-                    toastMessage = "Signed in as ${profile.fullName} · ${role.label}",
+                    isSupabaseConnected = false,
+                    toastMessage = "Local Preview · ${profile.fullName} (${role.label})",
                 )
             }
         }
@@ -267,7 +326,8 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     auth = AuthState.Authenticated(profile, role),
                     activeModule = RbacPolicy.defaultStartModule(role),
-                    toastMessage = "Google Sign-In · ${profile.fullName} (${role.label})",
+                    isSupabaseConnected = false,
+                    toastMessage = "Local Preview · ${profile.fullName} (${role.label})",
                 )
             }
         }
@@ -282,12 +342,14 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         val actor = state.currentUser?.fullName ?: "User"
         viewModelScope.launch {
             repo.audit("auth", state.currentUser?.userId ?: "", "LOGOUT", null, "Session ended", actor)
-            session.update { it.copy(auth = AuthState.SignedOut, toastMessage = "Signed out safely.") }
+            supabaseAccessToken = null
+            session.update { it.copy(auth = AuthState.SignedOut, isSupabaseConnected = false, toastMessage = "Signed out safely.") }
         }
     }
 
     fun backToSignIn() {
-        session.update { it.copy(auth = AuthState.SignedOut) }
+        supabaseAccessToken = null
+        session.update { it.copy(auth = AuthState.SignedOut, isSupabaseConnected = false) }
     }
 
     fun createOrder(
@@ -516,6 +578,93 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deleteHourlyEntry(entry: HourlyProductionEntity) {
+        val state = uiState.value
+        if (!RbacPolicy.canWriteProduction(state.currentRole)) {
+            showToast("Only Supervisors and Admins can delete production entries.")
+            return
+        }
+        val actor = state.currentUser?.email ?: "supervisor"
+        viewModelScope.launch {
+            repo.deleteHourlyProduction(entry, actor, supabaseAccessToken)
+            showToast("Deleted Line ${entry.lineCode} · ${entry.hourSlot}.")
+        }
+    }
+
+    fun saveWipLog(
+        order: OrderStyleEntity,
+        stage: String,
+        color: String,
+        dateIso: String,
+        qty: Int,
+        remarks: String,
+    ) {
+        val state = uiState.value
+        if (!RbacPolicy.canWriteWip(state.currentRole)) {
+            showToast("Only Admin, Planner, or Supervisor can log WIP stages.")
+            return
+        }
+        if (qty <= 0) {
+            showToast("Enter quantity greater than 0.")
+            return
+        }
+        val actor = state.currentUser?.email ?: "supervisor"
+        val entry = WipStageLogEntity(
+            orderStyleId = order.id,
+            styleCode = order.styleId,
+            stage = stage,
+            color = color.trim().ifEmpty { "ALL" },
+            dateIso = dateIso,
+            qty = qty,
+            remarks = remarks.trim(),
+            syncStatus = SyncStatus.PENDING,
+            updatedAt = ErpDate.timestampNow(),
+        )
+        viewModelScope.launch {
+            repo.saveWipLog(entry, actor)
+            showToast("Saved ${order.styleId} $stage ($qty pcs) — PENDING sync.")
+        }
+    }
+
+    fun deleteWipLog(entry: WipStageLogEntity) {
+        val state = uiState.value
+        if (!RbacPolicy.canWriteWip(state.currentRole)) return
+        val actor = state.currentUser?.email ?: "supervisor"
+        viewModelScope.launch {
+            repo.deleteWipLog(entry, actor, supabaseAccessToken)
+            showToast("Removed ${entry.styleCode} ${entry.stage} log.")
+        }
+    }
+
+    fun pullFromCloud() {
+        val state = uiState.value
+        val token = supabaseAccessToken
+        if (!state.isOnline) {
+            showToast("Device is offline — reconnect to pull latest data.")
+            return
+        }
+        if (!SupabaseRemoteClient.isConfigured || token.isNullOrBlank()) {
+            showToast("Configure SUPABASE_URL & SUPABASE_ANON_KEY in Secrets to pull live cloud data.")
+            return
+        }
+        val actor = state.currentUser?.fullName ?: "User"
+        viewModelScope.launch {
+            session.update { it.copy(isSyncing = true) }
+            val result = repo.pullFromSupabase(token, state.currentRole == UserRole.ADMIN, actor)
+            session.update {
+                it.copy(
+                    isSyncing = false,
+                    lastSyncedAt = if (result.isSuccess) ErpDate.timestampNow() else it.lastSyncedAt,
+                    toastMessage = if (result.isSuccess) {
+                        "Pulled latest live factory data from Supabase."
+                    } else {
+                        "Cloud pull failed: ${result.exceptionOrNull()?.message ?: "network error"}"
+                    },
+                )
+            }
+        }
+    }
+
     fun syncNow() {
         val state = uiState.value
         if (!state.isOnline) {
@@ -523,15 +672,29 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val actor = state.currentUser?.fullName ?: "User"
+        val token = supabaseAccessToken
         viewModelScope.launch {
-            val summary = repo.syncPendingQueue(true, actor)
-            showToast(
-                when {
-                    summary.synced == 0 && summary.conflicts == 0 -> "All records are already synced."
-                    summary.conflicts > 0 -> "Synced ${summary.synced}; ${summary.conflicts} conflict(s) need review."
-                    else -> "Synced ${summary.synced} record(s) idempotently (zero duplicates)."
-                }
-            )
+            session.update { it.copy(isSyncing = true) }
+            val summary = repo.syncPendingQueue(true, actor, token)
+            var pulledOk = false
+            if (SupabaseRemoteClient.isConfigured && !token.isNullOrBlank()) {
+                pulledOk = repo.pullFromSupabase(token, state.currentRole == UserRole.ADMIN, actor).isSuccess
+            }
+            val msg = when {
+                summary.failed > 0 -> "Synced ${summary.synced}; ${summary.failed} failed (check connection/RLS)."
+                summary.conflicts > 0 -> "Synced ${summary.synced}; ${summary.conflicts} conflict(s) need review."
+                summary.synced == 0 && pulledOk -> "Cloud refreshed — all records are up to date."
+                summary.synced == 0 -> "All records are already synced."
+                SupabaseRemoteClient.isConfigured && !token.isNullOrBlank() -> "Synced ${summary.synced} record(s) to Supabase Live!"
+                else -> "Synced ${summary.synced} record(s) locally (zero duplicates)."
+            }
+            session.update {
+                it.copy(
+                    isSyncing = false,
+                    lastSyncedAt = ErpDate.timestampNow(),
+                    toastMessage = msg,
+                )
+            }
         }
     }
 
@@ -651,6 +814,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         val plans: List<LineLoadingPlanEntity>,
         val prod: List<HourlyProductionEntity>,
         val qc: List<QcInspectionEntity>,
+        val wip: List<WipStageLogEntity>,
         val logs: List<AuditLogEntity>,
     )
 }

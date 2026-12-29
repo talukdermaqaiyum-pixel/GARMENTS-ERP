@@ -87,14 +87,16 @@ import com.example.ui.theme.TealPrimary
 @Composable
 fun SignInScreen(
     errorMessage: String?,
+    isSupabaseConfigured: Boolean,
+    isSyncing: Boolean,
     onEmailSignIn: (email: String, password: String) -> Unit,
     onGoogleSignIn: (email: String) -> Unit,
     onClearError: () -> Unit,
 ) {
-    var email by remember { mutableStateOf("admin@factory.com") }
-    var password by remember { mutableStateOf("demo") }
+    var email by remember { mutableStateOf(if (isSupabaseConfigured) "" else "admin@factory.com") }
+    var password by remember { mutableStateOf(if (isSupabaseConfigured) "" else "demo") }
     var showPassword by remember { mutableStateOf(false) }
-    var showDemoAccounts by remember { mutableStateOf(true) }
+    var showDemoAccounts by remember { mutableStateOf(!isSupabaseConfigured) }
     var showForgotDialog by remember { mutableStateOf(false) }
 
     Box(
@@ -154,10 +156,24 @@ fun SignInScreen(
                 shadowElevation = 6.dp,
             ) {
                 Column(modifier = Modifier.padding(22.dp)) {
-                    Text("Sign in to workspace", style = MaterialTheme.typography.headlineSmall, color = InkPrimary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Sign in to workspace", style = MaterialTheme.typography.headlineSmall, color = InkPrimary)
+                        StatusPill(
+                            label = if (isSupabaseConfigured) "Supabase Live" else "Local Preview",
+                            tone = if (isSupabaseConfigured) PillTone.SUCCESS else PillTone.INFO,
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Access level and assigned sewing lines are verified from your factory profile.",
+                        if (isSupabaseConfigured) {
+                            "Sign in with your Supabase factory email & password to sync live with the web portal."
+                        } else {
+                            "Access level and assigned sewing lines are verified from your factory profile."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = InkMuted,
                     )
@@ -207,6 +223,7 @@ fun SignInScreen(
 
                     Button(
                         onClick = { onEmailSignIn(email, password) },
+                        enabled = !isSyncing,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -214,23 +231,25 @@ fun SignInScreen(
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
                     ) {
-                        Text("Sign in", fontWeight = FontWeight.Bold)
+                        Text(if (isSyncing) "Connecting to Supabase..." else "Sign in", fontWeight = FontWeight.Bold)
                     }
 
-                    Spacer(Modifier.height(10.dp))
+                    if (!isSupabaseConfigured) {
+                        Spacer(Modifier.height(10.dp))
 
-                    OutlinedButton(
-                        onClick = { onGoogleSignIn(email.ifBlank { "admin@factory.com" }) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("google_login_button"),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, BorderLine),
-                    ) {
-                        Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = InkSecondary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Continue with Google", color = InkPrimary, fontWeight = FontWeight.SemiBold)
+                        OutlinedButton(
+                            onClick = { onGoogleSignIn(email.ifBlank { "admin@factory.com" }) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("google_login_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, BorderLine),
+                        ) {
+                            Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = InkSecondary)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Quick Local Preview Sign-In", color = InkPrimary, fontWeight = FontWeight.SemiBold)
+                        }
                     }
 
                     Spacer(Modifier.height(16.dp))

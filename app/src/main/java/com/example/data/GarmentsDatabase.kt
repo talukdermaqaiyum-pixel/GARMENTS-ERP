@@ -21,8 +21,9 @@ import androidx.room.RoomDatabase
         DefectTypeEntity::class,
         NptReasonEntity::class,
         AuditLogEntity::class,
+        WipStageLogEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class GarmentsDatabase : RoomDatabase() {
@@ -40,7 +41,7 @@ abstract class GarmentsDatabase : RoomDatabase() {
                     context.applicationContext,
                     GarmentsDatabase::class.java,
                     "garments_mes_v1.db",
-                ).build().also { INSTANCE = it }
+                ).fallbackToDestructiveMigration(true).build().also { INSTANCE = it }
             }
     }
 }
