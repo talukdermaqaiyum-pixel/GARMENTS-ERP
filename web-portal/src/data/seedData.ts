@@ -13,6 +13,7 @@ import {
 } from '../lib/ieFormulas';
 import type {
   ErpDataset,
+  MachineAsset,
   PoColorSize,
   Profile,
   QcInspection,
@@ -316,6 +317,21 @@ export function buildSeedDataset(): ErpDataset {
     { id: 'wip-13', order_style_id: 'ord-3', stage: 'PACKING', color: 'ALL', date: TODAY_ISO, qty: 950, remarks: 'Ready in FG store' },
   ];
 
+  const machinePool: MachineAsset[] = [
+    { id: 'mc-1', code: 'MC-SNLS', name: 'Single Needle Lockstitch (Auto Trimmer)', category: 'MACHINE', machine_type: 'SNLS', total_qty: 75, in_maintenance_qty: 3, allocated_manual_qty: 38, location: 'Floor 1 & 2', remarks: 'Juki DDL-9000C fleet' },
+    { id: 'mc-2', code: 'MC-DNLS', name: 'Double Needle Lockstitch (Split Bar)', category: 'MACHINE', machine_type: 'DNLS', total_qty: 16, in_maintenance_qty: 1, allocated_manual_qty: 10, location: 'Floor 1', remarks: 'Placket & pocket topstitch' },
+    { id: 'mc-3', code: 'MC-4TOL', name: '4-Thread Overlock', category: 'MACHINE', machine_type: '4T OL', total_qty: 28, in_maintenance_qty: 2, allocated_manual_qty: 16, location: 'Floor 1 & 2', remarks: 'Pegasus M900 series' },
+    { id: 'mc-4', code: 'MC-5TOL', name: '5-Thread Safety Overlock', category: 'MACHINE', machine_type: '5T OL', total_qty: 22, in_maintenance_qty: 1, allocated_manual_qty: 14, location: 'Floor 1', remarks: 'Woven sleeve & outseam' },
+    { id: 'mc-5', code: 'MC-FOFA', name: 'Feed-of-the-Arm (Chainstitch)', category: 'MACHINE', machine_type: 'FOFA', total_qty: 14, in_maintenance_qty: 2, allocated_manual_qty: 10, location: 'Floor 1', remarks: '2 units awaiting looper spare — tight capacity' },
+    { id: 'mc-6', code: 'MC-BHBA', name: 'Buttonhole & Button Attach Set', category: 'MACHINE', machine_type: 'BH/BA', total_qty: 12, in_maintenance_qty: 0, allocated_manual_qty: 6, location: 'Finishing / Line End', remarks: 'Brother HE-800C' },
+    { id: 'mc-7', code: 'MC-BART', name: 'Electronic Bartack', category: 'MACHINE', machine_type: 'Bartack', total_qty: 14, in_maintenance_qty: 1, allocated_manual_qty: 11, location: 'Floor 1 & 2', remarks: 'Cargo & 5-pkt reinforcement' },
+    { id: 'mc-8', code: 'MC-FLAT', name: 'Flatlock (Cylinder Bed)', category: 'MACHINE', machine_type: 'Flatlock', total_qty: 18, in_maintenance_qty: 1, allocated_manual_qty: 8, location: 'Floor 2 (Knit)', remarks: 'Ready for ST-1048 Pique Polo' },
+    { id: 'fd-1', code: 'FD-WELT', name: 'Cargo Pocket Welt Folder (18mm)', category: 'FOLDER', machine_type: 'SNLS', total_qty: 4, in_maintenance_qty: 1, allocated_manual_qty: 4, location: 'IE Folder Crib', remarks: 'Shortage for Line B Cargo changeover — fabricate 2 spare' },
+    { id: 'fd-2', code: 'FD-PLKT', name: 'Front Placket Folder (32mm)', category: 'FOLDER', machine_type: 'DNLS', total_qty: 8, in_maintenance_qty: 0, allocated_manual_qty: 4, location: 'IE Folder Crib', remarks: 'Standard woven shirt' },
+    { id: 'fd-3', code: 'FD-BLOOP', name: 'Belt Loop Folder (12mm)', category: 'FOLDER', machine_type: 'Kansai', total_qty: 6, in_maintenance_qty: 0, allocated_manual_qty: 4, location: 'IE Folder Crib', remarks: '5-Pkt & Cargo' },
+    { id: 'fd-4', code: 'FD-HEM', name: 'Bottom Hem Scroll Guide (10mm)', category: 'FOLDER', machine_type: 'SNLS', total_qty: 10, in_maintenance_qty: 0, allocated_manual_qty: 5, location: 'IE Folder Crib', remarks: 'Shirt bottom hem' },
+  ];
+
   const auditLogs = [
     { id: 'aud-1', table_name: 'ie_style_standards', record_id: 'std-1', action: 'APPROVE', old_value: { status: 'DRAFT', smv: 18.0 }, new_value: { status: 'APPROVED', smv: 18.0, peak_eff: 55 }, changed_by: 'Tanvir Ahmed', occurred_at: `${TODAY_ISO} 08:15:00` },
     { id: 'aud-2', table_name: 'line_loading_plans', record_id: 'plan-2', action: 'INSERT', old_value: null, new_value: { line: 'B', style: 'ST-1046', feeding_min: 528, changeover: 'EASY_TO_CRITICAL' }, changed_by: 'Nusrat Jahan', occurred_at: `${TODAY_ISO} 08:42:18` },
@@ -342,6 +358,7 @@ export function buildSeedDataset(): ErpDataset {
     samplePlan,
     poColorSizes,
     wipLogs,
+    machinePool,
     auditLogs,
   };
 }

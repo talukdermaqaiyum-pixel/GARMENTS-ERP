@@ -11,10 +11,19 @@ import { PlanningSopsPage } from './pages/PlanningSopsPage';
 import { FloorOpsPage } from './pages/FloorOpsPage';
 import { PlanVsActualPage } from './pages/PlanVsActualPage';
 import { WipPipelinePage } from './pages/WipPipelinePage';
+import { MachinePoolPage } from './pages/MachinePoolPage';
 import { QualityPage } from './pages/QualityPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { MasterDataPage } from './pages/MasterDataPage';
 import { AuditLogPage } from './pages/AuditLogPage';
+import { ExcelImportModal } from './components/ExcelImportModal';
+import type {
+  ImportTargetType,
+  ParsedColorSizeImport,
+  ParsedMachineImport,
+  ParsedObImport,
+  ParsedOrderImport,
+} from './lib/spreadsheetImport';
 import { buildSeedDataset, TODAY_ISO } from './data/seedData';
 import {
   calculateRampUp,
@@ -34,6 +43,7 @@ import type {
   HourlyProduction,
   IeStyleStandard,
   LineLoadingPlan,
+  MachineAsset,
   ObOperation,
   OrderStyle,
   PoColorSize,
@@ -63,6 +73,8 @@ export default function App() {
   const [nptReasonIdByName, setNptReasonIdByName] = useState<Record<string, string>>({});
   const [defectTypeIdByName, setDefectTypeIdByName] = useState<Record<string, string>>({});
   const [wipTablesMissing, setWipTablesMissing] = useState(false);
+  const [machineTableMissing, setMachineTableMissing] = useState(false);
+  const [importTarget, setImportTarget] = useState<ImportTargetType | null>(null);
 
   const loadFromSupabase = useCallback(async (activeProfile: Profile) => {
     if (!isSupabaseConfigured || !supabase || !activeProfile.active) return;
@@ -106,17 +118,19 @@ export default function App() {
       return;
     }
 
-    // Optional Migration 002 SOP & Migration 005 WIP tables
-    const [taRes, riskRes, sampleRes, poCsRes, wipRes] = await Promise.all([
+    // Optional Migration 002 SOP, Migration 005 WIP & Migration 006 Machine Pool tables
+    const [taRes, riskRes, sampleRes, poCsRes, wipRes, machineRes] = await Promise.all([
       supabase.from('ta_milestones').select('*').order('seq'),
       supabase.from('risk_analysis_items').select('*'),
       supabase.from('sample_plan_items').select('*').order('plan_date'),
       supabase.from('po_color_sizes').select('*'),
       supabase.from('wip_stage_logs').select('*').order('date', { ascending: false }),
+      supabase.from('machine_pool').select('*').order('code'),
     ]);
     const isMissingTableErr = (err: { code?: string; message?: string } | null) =>
       Boolean(err && (err.code === '42P01' || err.code === 'PGRST205' || err.message?.includes('schema cache')));
     setWipTablesMissing(isMissingTableErr(poCsRes.error) || isMissingTableErr(wipRes.error));
+    setMachineTableMissing(isMissingTableErr(machineRes.error));
 
     const nptReasonById = new Map((nptReasonsRes.data ?? []).map((r) => [r.id as string, r.name as string]));
     const defectTypeById = new Map((defectTypesRes.data ?? []).map((d) => [d.id as string, d.name as string]));
@@ -218,6 +232,7 @@ export default function App() {
       samplePlan: !sampleRes.error ? ((sampleRes.data ?? []) as SamplePlanItem[]) : prev.samplePlan,
       poColorSizes: !poCsRes.error ? ((poCsRes.data ?? []) as PoColorSize[]) : [],
       wipLogs: !wipRes.error ? ((wipRes.data ?? []) as WipStageLog[]) : [],
+      machinePool: !machineRes.error ? ((machineRes.data ?? []) as MachineAsset[]) : [],
       auditLogs,
     }));
   }, []);
@@ -1468,6 +1483,200 @@ export default function App() {
     }));
   };
 
+  const handleSaveMachine = async (asset: Omit<MachineAsset, 'id'>, editId?: string) => {
+    const existing = editId ? data.machinePool.find((m) => m.id === editId) : undefined;
+    if (isSupabaseConfigured && supabase) {
+      if (machineTableMissing) {
+        alert('Please run supabase/migrations/006_machine_folder_pool.sql in Supabase SQL Editor first.');
+        return;
+      }
+      if (existing) {
+        const { error } = await supabase.from('machine_pool').update(asset).eq('id', existing.id);
+        if (error) {
+          alert(error.message);
+          return;
+        }
+      } else {
+        const { error } = await supabase.from('machine_pool').upsert(asset, { onConflict: 'code' });
+        if (error) {
+          alert(error.message);
+          return;
+        }
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => {
+      const target =
+        existing ?? prev.machinePool.find((m) => m.code.toUpperCase() === asset.code.toUpperCase());
+      if (target) {
+        return {
+          ...prev,
+          machinePool: prev.machinePool.map((m) => (m.id === target.id ? { ...asset, id: target.id } : m)),
+          auditLogs: appendAudit(prev, 'machine_pool', target.id, 'UPDATE', { ...target }, { ...asset }),
+        };
+      }
+      const id = `mc-${Date.now()}`;
+      return {
+        ...prev,
+        machinePool: [...prev.machinePool, { ...asset, id }],
+        auditLogs: appendAudit(prev, 'machine_pool', id, 'INSERT', null, { ...asset }),
+      };
+    });
+  };
+
+  const handleDeleteMachine = async (id: string) => {
+    const old = data.machinePool.find((m) => m.id === id);
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('machine_pool').delete().eq('id', id);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+    setData((prev) => ({
+      ...prev,
+      machinePool: prev.machinePool.filter((m) => m.id !== id),
+      auditLogs: appendAudit(prev, 'machine_pool', id, 'DELETE', old ? { ...old } : null, null),
+    }));
+  };
+
+  const handleImportOrders = async (rows: ParsedOrderImport[]) => {
+    for (const row of rows) {
+      await handleAddOrder(row.order, row.initialSmv);
+    }
+  };
+
+  const handleImportOb = async (standardId: string, rows: ParsedObImport[]) => {
+    if (isSupabaseConfigured && supabase) {
+      const existing = data.operations.filter((o) => o.standard_id === standardId);
+      let nextSeq = existing.reduce((m, o) => Math.max(m, o.seq), 0);
+      const payloads = rows.map((r) => ({
+        standard_id: standardId,
+        seq: ++nextSeq,
+        name: r.op.name,
+        machine: r.op.machine,
+        smv: r.op.smv,
+        workers: r.op.workers,
+        is_critical: Boolean(r.op.is_critical),
+      }));
+      let { error } = await supabase.from('ob_operations').insert(payloads);
+      if (isMissingColumnError(error)) {
+        const stripped = payloads.map(({ is_critical: _ic, ...rest }) => rest);
+        const retry = await supabase.from('ob_operations').insert(stripped);
+        error = retry.error;
+      }
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      const newSum = [...existing, ...rows.map((r) => r.op)].reduce((s, o) => s + o.smv, 0);
+      await supabase
+        .from('ie_style_standards')
+        .update({ smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null })
+        .eq('id', standardId);
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => {
+      const existing = prev.operations.filter((o) => o.standard_id === standardId);
+      let nextSeq = existing.reduce((m, o) => Math.max(m, o.seq), 0);
+      const added: ObOperation[] = rows.map((r, i) => ({
+        ...r.op,
+        id: `ob-imp-${Date.now()}-${i}`,
+        standard_id: standardId,
+        seq: ++nextSeq,
+      }));
+      const newSum = [...existing, ...added].reduce((s, o) => s + o.smv, 0);
+      return {
+        ...prev,
+        operations: [...prev.operations, ...added],
+        standards: prev.standards.map((s) =>
+          s.id === standardId
+            ? { ...s, smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null }
+            : s,
+        ),
+      };
+    });
+  };
+
+  const handleImportColorSize = async (orderId: string, rows: ParsedColorSizeImport[]) => {
+    if (isSupabaseConfigured && supabase) {
+      if (wipTablesMissing) {
+        alert('Please run supabase/migrations/005_wip_and_color_size.sql in Supabase SQL Editor first.');
+        return;
+      }
+      const payload = rows.map((r) => ({
+        order_style_id: orderId,
+        color: r.color,
+        size: r.size,
+        qty: r.qty,
+      }));
+      const { error } = await supabase
+        .from('po_color_sizes')
+        .upsert(payload, { onConflict: 'order_style_id,color,size' });
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => {
+      let next = [...prev.poColorSizes];
+      rows.forEach((r, idx) => {
+        const match = next.find(
+          (c) =>
+            c.order_style_id === orderId &&
+            c.color.toLowerCase() === r.color.toLowerCase() &&
+            c.size.toLowerCase() === r.size.toLowerCase(),
+        );
+        if (match) {
+          next = next.map((c) => (c.id === match.id ? { ...c, qty: r.qty } : c));
+        } else {
+          next.push({ id: `cs-imp-${Date.now()}-${idx}`, order_style_id: orderId, color: r.color, size: r.size, qty: r.qty });
+        }
+      });
+      return { ...prev, poColorSizes: next };
+    });
+  };
+
+  const handleImportMachines = async (rows: ParsedMachineImport[]) => {
+    if (isSupabaseConfigured && supabase) {
+      if (machineTableMissing) {
+        alert('Please run supabase/migrations/006_machine_folder_pool.sql in Supabase SQL Editor first.');
+        return;
+      }
+      const { error } = await supabase
+        .from('machine_pool')
+        .upsert(rows.map((r) => r.asset), { onConflict: 'code' });
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => {
+      let next = [...prev.machinePool];
+      rows.forEach((r, idx) => {
+        const match = next.find((m) => m.code.toUpperCase() === r.asset.code.toUpperCase());
+        if (match) {
+          next = next.map((m) => (m.id === match.id ? { ...r.asset, id: match.id } : m));
+        } else {
+          next.push({ ...r.asset, id: `mc-imp-${Date.now()}-${idx}` });
+        }
+      });
+      return { ...prev, machinePool: next };
+    });
+  };
+
   const handleAddTa = async (item: Omit<TaMilestone, 'id'>) => {
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase.from('ta_milestones').insert(item);
@@ -1665,10 +1874,19 @@ export default function App() {
     }));
   };
 
+  const defaultImportTargetForRoute: ImportTargetType =
+    route === 'machines' ? 'machines' : route === 'ie' ? 'ob' : route === 'wip' ? 'color_size' : 'orders';
+
   return (
-    <Layout profile={profile} activeRoute={route} onNavigate={setRoute} onSignOut={handleSignOut}>
+    <Layout
+      profile={profile}
+      activeRoute={route}
+      onNavigate={setRoute}
+      onSignOut={handleSignOut}
+      onOpenImport={() => setImportTarget(defaultImportTargetForRoute)}
+    >
       {syncError && (
-        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+        <div className="no-print mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
           Supabase notice: {syncError}
         </div>
       )}
@@ -1683,6 +1901,7 @@ export default function App() {
           onDeleteOrder={handleDeleteOrder}
           onQuickAssignLine={handleQuickAssignLine}
           onQuickOpenIe={handleQuickOpenIe}
+          onOpenImport={() => setImportTarget('orders')}
         />
       )}
       {route === 'capacity' && <CapacityPage data={data} />}
@@ -1743,6 +1962,16 @@ export default function App() {
           onDeleteColorSize={handleDeleteColorSize}
         />
       )}
+      {route === 'machines' && (
+        <MachinePoolPage
+          data={data}
+          role={profile.role}
+          machineTableMissing={isSupabaseConfigured && machineTableMissing}
+          onSaveMachine={handleSaveMachine}
+          onDeleteMachine={handleDeleteMachine}
+          onOpenImport={() => setImportTarget('machines')}
+        />
+      )}
       {route === 'quality' && (
         <QualityPage
           data={data}
@@ -1763,6 +1992,18 @@ export default function App() {
         />
       )}
       {route === 'audit' && <AuditLogPage data={data} role={profile.role} />}
+
+      {importTarget && (
+        <ExcelImportModal
+          data={data}
+          initialTarget={importTarget}
+          onClose={() => setImportTarget(null)}
+          onImportOrders={handleImportOrders}
+          onImportOb={handleImportOb}
+          onImportColorSize={handleImportColorSize}
+          onImportMachines={handleImportMachines}
+        />
+      )}
     </Layout>
   );
 }

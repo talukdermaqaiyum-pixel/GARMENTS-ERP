@@ -10,6 +10,7 @@ export type WebRoute =
   | 'floor'
   | 'catchup'
   | 'wip'
+  | 'machines'
   | 'quality'
   | 'reports'
   | 'master'
@@ -19,6 +20,20 @@ export type StyleComplexity = 'BASIC' | 'SEMI_CRITICAL' | 'CRITICAL';
 export type ChangeoverType = 'STANDARD' | 'EASY_TO_CRITICAL';
 export type GateStatus = 'OK' | 'WATCH' | 'RISK' | 'PENDING';
 export type ManualWipStage = 'CUTTING' | 'INPUT' | 'FINISHING' | 'PACKING' | 'SHIPMENT';
+export type MachineAssetCategory = 'MACHINE' | 'FOLDER';
+
+export interface MachineAsset {
+  id: string;
+  code: string;
+  name: string;
+  category: MachineAssetCategory;
+  machine_type: string;
+  total_qty: number;
+  in_maintenance_qty: number;
+  allocated_manual_qty: number;
+  location: string;
+  remarks: string;
+}
 
 export interface PoColorSize {
   id: string;
@@ -241,5 +256,6 @@ export interface ErpDataset {
   samplePlan: SamplePlanItem[];
   poColorSizes: PoColorSize[];
   wipLogs: WipStageLog[];
+  machinePool: MachineAsset[];
   auditLogs: AuditLog[];
 }

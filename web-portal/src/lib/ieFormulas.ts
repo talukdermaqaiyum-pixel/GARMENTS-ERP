@@ -622,6 +622,40 @@ export function computeWipBalances(params: {
   };
 }
 
+export interface MachinePoolStatus {
+  availableQty: number;
+  effectiveDemand: number;
+  surplusOrShortage: number;
+  utilizationPct: number;
+  isShortage: boolean;
+}
+
+/**
+ * Pure Machine & Folder Pool readiness calculator:
+ * - availableQty = max(0, totalQty - inMaintenanceQty)
+ * - effectiveDemand = obAutoDemand + manualAllocatedQty
+ * - surplusOrShortage = availableQty - effectiveDemand (< 0 indicates shortage)
+ */
+export function computeMachinePoolStatus(params: {
+  totalQty: number;
+  inMaintenanceQty: number;
+  obAutoDemand: number;
+  manualAllocatedQty: number;
+}): MachinePoolStatus {
+  const availableQty = Math.max(0, params.totalQty - Math.max(0, params.inMaintenanceQty));
+  const effectiveDemand = Math.max(0, params.obAutoDemand) + Math.max(0, params.manualAllocatedQty);
+  const surplusOrShortage = availableQty - effectiveDemand;
+  const utilizationPct =
+    availableQty > 0 ? (effectiveDemand / availableQty) * 100 : effectiveDemand > 0 ? 100 : 0;
+  return {
+    availableQty,
+    effectiveDemand,
+    surplusOrShortage,
+    utilizationPct,
+    isShortage: surplusOrShortage < 0,
+  };
+}
+
 export const fmtInt = (n: number) => Math.round(n).toLocaleString('en-US');
 export const fmtNum = (n: number, d = 2) => n.toFixed(d);
 export const fmtPct = (n: number, d = 1) => `${n.toFixed(d)}%`;

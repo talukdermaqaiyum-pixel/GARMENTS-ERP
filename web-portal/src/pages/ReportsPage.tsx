@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts';
-import { Calendar, ChevronLeft, ChevronRight, Download } from 'lucide-react';
+import { Calendar, ChevronLeft, ChevronRight, Download, Printer } from 'lucide-react';
 import type { ErpDataset } from '../types/erp';
 import {
   achievementTone,
@@ -30,10 +30,12 @@ import {
 import { downloadCsv } from '../lib/exportCsv';
 import { TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
+import { PrintableReportModal } from '../components/PrintableReportModal';
 
 export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
   const [selectedDate, setSelectedDate] = useState(TODAY_ISO);
   const [paretoScope, setParetoScope] = useState<'date' | 'all'>('date');
+  const [showPrintModal, setShowPrintModal] = useState(false);
   // All 10 working hour slots (lunch 12:00-13:00 skipped)
   const slots = [
     '08:00-09:00',
@@ -143,6 +145,7 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
 
   return (
     <div className="space-y-6">
+      <div className={showPrintModal ? 'no-print space-y-6' : 'space-y-6'}>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">Management Reporting</div>
@@ -152,12 +155,21 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           </p>
         </div>
 
-        <button
-          onClick={handleExport}
-          className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white hover:bg-[#06636D]"
-        >
-          <Download className="h-4 w-4" /> Export CSV ({selectedDate})
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowPrintModal(true)}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-xs font-bold text-slate-800 shadow-sm hover:bg-slate-50"
+          >
+            <Printer className="h-4 w-4 text-teal-700" /> Printable PDF Report
+          </button>
+          <button
+            onClick={handleExport}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white hover:bg-[#06636D]"
+          >
+            <Download className="h-4 w-4" /> Export CSV ({selectedDate})
+          </button>
+        </div>
       </div>
 
       {/* Date Picker Bar */}
@@ -394,6 +406,15 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           </div>
         )}
       </div>
+      </div>
+
+      {showPrintModal && (
+        <PrintableReportModal
+          data={data}
+          reportDate={selectedDate}
+          onClose={() => setShowPrintModal(false)}
+        />
+      )}
     </div>
   );
 };

@@ -17,6 +17,8 @@ import {
   Database,
   Target,
   GitCommitHorizontal,
+  Wrench,
+  Upload,
 } from 'lucide-react';
 import type { Profile, WebRoute } from '../types/erp';
 import { isSupabaseConfigured, supabaseConfigDiagnostic } from '../lib/supabaseClient';
@@ -27,6 +29,7 @@ interface LayoutProps {
   activeRoute: WebRoute;
   onNavigate: (route: WebRoute) => void;
   onSignOut: () => void;
+  onOpenImport?: () => void;
   children: React.ReactNode;
 }
 
@@ -48,13 +51,21 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'floor', label: 'Floor Operations', icon: Factory, section: 'workspace' },
   { id: 'catchup', label: 'Plan vs Actual Board', icon: Target, section: 'workspace' },
   { id: 'wip', label: 'WIP & Color/Size', icon: GitCommitHorizontal, section: 'workspace' },
+  { id: 'machines', label: 'Machine & Folder Pool', icon: Wrench, section: 'workspace' },
   { id: 'quality', label: 'Quality Control', icon: CheckCircle2, section: 'workspace' },
   { id: 'reports', label: 'Reports & KPIs', icon: FileBarChart2, section: 'workspace' },
   { id: 'master', label: 'Master Data & SOPs', icon: Settings, section: 'admin' },
   { id: 'audit', label: 'Audit Log (Immutable)', icon: ShieldCheck, section: 'admin', adminOnly: true },
 ];
 
-export const Layout: React.FC<LayoutProps> = ({ profile, activeRoute, onNavigate, onSignOut, children }) => {
+export const Layout: React.FC<LayoutProps> = ({
+  profile,
+  activeRoute,
+  onNavigate,
+  onSignOut,
+  onOpenImport,
+  children,
+}) => {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const visibleItems = NAV_ITEMS.filter((item) => !item.adminOnly || profile.role === 'admin');
@@ -126,12 +137,14 @@ export const Layout: React.FC<LayoutProps> = ({ profile, activeRoute, onNavigate
     </div>
   );
 
+  const canImport = profile.role === 'admin' || profile.role === 'planner' || profile.role === 'ie';
+
   return (
     <div className="flex min-h-screen bg-[#F8FAFC]">
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 lg:block">{SidebarContent}</aside>
+      <aside className="no-print fixed inset-y-0 left-0 z-30 hidden w-64 lg:block">{SidebarContent}</aside>
 
       {mobileOpen && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
+        <div className="no-print fixed inset-0 z-40 flex lg:hidden">
           <div className="w-64">{SidebarContent}</div>
           <button
             aria-label="Close menu"
@@ -143,8 +156,8 @@ export const Layout: React.FC<LayoutProps> = ({ profile, activeRoute, onNavigate
         </div>
       )}
 
-      <div className="flex min-w-0 flex-1 flex-col lg:pl-64">
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-slate-200 bg-white px-4 lg:px-8">
+      <div className="flex min-w-0 flex-1 flex-col lg:pl-64 print:pl-0">
+        <header className="no-print sticky top-0 z-20 flex h-16 items-center justify-between border-b border-slate-200 bg-white px-4 lg:px-8">
           <div className="flex items-center gap-3">
             <button
               onClick={() => setMobileOpen(true)}
@@ -159,7 +172,17 @@ export const Layout: React.FC<LayoutProps> = ({ profile, activeRoute, onNavigate
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            {canImport && onOpenImport && (
+              <button
+                type="button"
+                onClick={onOpenImport}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 text-xs font-bold text-teal-800 hover:bg-teal-100"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Import Excel/CSV</span>
+              </button>
+            )}
             <div
               className="hidden items-center gap-1.5 sm:flex"
               title={supabaseConfigDiagnostic ?? 'Connected to live Supabase PostgreSQL'}
@@ -174,7 +197,7 @@ export const Layout: React.FC<LayoutProps> = ({ profile, activeRoute, onNavigate
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1520px] flex-1 p-4 lg:p-7">{children}</main>
+        <main className="mx-auto w-full max-w-[1520px] flex-1 p-4 lg:p-7 print:max-w-none print:p-0">{children}</main>
       </div>
     </div>
   );

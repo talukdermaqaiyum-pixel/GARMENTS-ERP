@@ -9,6 +9,7 @@ import {
   Search,
   Shirt,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type { ErpDataset, OrderStyle, StyleComplexity, UserRole } from '../types/erp';
 import {
@@ -36,6 +37,7 @@ interface Props {
   onDeleteOrder: (orderId: string) => void;
   onQuickAssignLine: (orderId: string) => void;
   onQuickOpenIe: (orderId: string) => void;
+  onOpenImport?: () => void;
 }
 
 const STATUS_SELECT_STYLE: Record<OrderStyle['status'], string> = {
@@ -55,6 +57,7 @@ export const OrdersPage: React.FC<Props> = ({
   onDeleteOrder,
   onQuickAssignLine,
   onQuickOpenIe,
+  onOpenImport,
 }) => {
   const canWrite = role === 'admin' || role === 'planner';
   const [query, setQuery] = useState('');
@@ -240,6 +243,15 @@ export const OrdersPage: React.FC<Props> = ({
           >
             <Download className="h-4 w-4" /> Export CSV
           </button>
+          {canWrite && onOpenImport && (
+            <button
+              type="button"
+              onClick={onOpenImport}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3.5 text-xs font-bold text-teal-800 hover:bg-teal-100"
+            >
+              <Upload className="h-4 w-4" /> Import Excel/CSV
+            </button>
+          )}
           {canWrite && (
             <button
               onClick={openCreateModal}

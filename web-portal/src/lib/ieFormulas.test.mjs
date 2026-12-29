@@ -171,3 +171,20 @@ test('Step 5: End-to-end WIP balances and bottleneck overflow flags', () => {
   assert.equal(orderQty - shipment, 8000);
   assert.equal((shipment / orderQty) * 100, 20);
 });
+
+test('Step 6: Machine & Folder Pool availability, utilization, and shortage detection', () => {
+  const totalQty = 14;
+  const inMaint = 2;
+  const obDemand = 10;
+  const manualAlloc = 4;
+  const available = Math.max(0, totalQty - inMaint); // 12
+  const demand = obDemand + manualAlloc; // 14
+  const surplus = available - demand; // -2 shortage
+  const utilPct = Number(((demand / available) * 100).toFixed(2)); // 116.67%
+  assert.equal(available, 12);
+  assert.equal(demand, 14);
+  assert.equal(surplus, -2);
+  assert.equal(surplus < 0, true);
+  assert.equal(utilPct, 116.67);
+});
+
