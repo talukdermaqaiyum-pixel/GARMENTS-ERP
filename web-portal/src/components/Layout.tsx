@@ -16,6 +16,7 @@ import {
   X,
   Database,
   Target,
+  GitCommitHorizontal,
 } from 'lucide-react';
 import type { Profile, WebRoute } from '../types/erp';
 import { isSupabaseConfigured, supabaseConfigDiagnostic } from '../lib/supabaseClient';
@@ -46,6 +47,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'sops', label: 'T&A, Risk & Samples', icon: ShieldAlert, section: 'workspace' },
   { id: 'floor', label: 'Floor Operations', icon: Factory, section: 'workspace' },
   { id: 'catchup', label: 'Plan vs Actual Board', icon: Target, section: 'workspace' },
+  { id: 'wip', label: 'WIP & Color/Size', icon: GitCommitHorizontal, section: 'workspace' },
   { id: 'quality', label: 'Quality Control', icon: CheckCircle2, section: 'workspace' },
   { id: 'reports', label: 'Reports & KPIs', icon: FileBarChart2, section: 'workspace' },
   { id: 'master', label: 'Master Data & SOPs', icon: Settings, section: 'admin' },

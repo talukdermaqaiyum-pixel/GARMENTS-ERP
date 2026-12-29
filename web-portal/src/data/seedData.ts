@@ -13,11 +13,13 @@ import {
 } from '../lib/ieFormulas';
 import type {
   ErpDataset,
+  PoColorSize,
   Profile,
   QcInspection,
   RiskAnalysisItem,
   SamplePlanItem,
   TaMilestone,
+  WipStageLog,
 } from '../types/erp';
 
 export const TODAY_ISO = new Date().toISOString().slice(0, 10);
@@ -268,6 +270,52 @@ export function buildSeedDataset(): ErpDataset {
     { id: 'smp-5', buyer: 'Northstar Apparel', style_id: 'ST-1052', item: 'Twill Overshirt', sample_type: 'DEVELOPMENT', plan_date: addDaysIso(TODAY_ISO, 2), qty: 10, status: 'PLANNED', remarks: 'New SS27 proto sample' },
   ];
 
+  const poColorSizes: PoColorSize[] = [
+    // ord-1: 10,000 pcs (Navy 4000 / White 3500 / Sky 2500)
+    { id: 'cs-1', order_style_id: 'ord-1', color: 'Navy', size: 'S', qty: 800 },
+    { id: 'cs-2', order_style_id: 'ord-1', color: 'Navy', size: 'M', qty: 1400 },
+    { id: 'cs-3', order_style_id: 'ord-1', color: 'Navy', size: 'L', qty: 1200 },
+    { id: 'cs-4', order_style_id: 'ord-1', color: 'Navy', size: 'XL', qty: 600 },
+    { id: 'cs-5', order_style_id: 'ord-1', color: 'White', size: 'S', qty: 700 },
+    { id: 'cs-6', order_style_id: 'ord-1', color: 'White', size: 'M', qty: 1200 },
+    { id: 'cs-7', order_style_id: 'ord-1', color: 'White', size: 'L', qty: 1050 },
+    { id: 'cs-8', order_style_id: 'ord-1', color: 'White', size: 'XL', qty: 550 },
+    { id: 'cs-9', order_style_id: 'ord-1', color: 'Sky', size: 'M', qty: 1000 },
+    { id: 'cs-10', order_style_id: 'ord-1', color: 'Sky', size: 'L', qty: 950 },
+    { id: 'cs-11', order_style_id: 'ord-1', color: 'Sky', size: 'XL', qty: 550 },
+    // ord-2: 12,500 pcs (Olive 7000 / Khaki 5500)
+    { id: 'cs-12', order_style_id: 'ord-2', color: 'Olive', size: 'M', qty: 2400 },
+    { id: 'cs-13', order_style_id: 'ord-2', color: 'Olive', size: 'L', qty: 2800 },
+    { id: 'cs-14', order_style_id: 'ord-2', color: 'Olive', size: 'XL', qty: 1800 },
+    { id: 'cs-15', order_style_id: 'ord-2', color: 'Khaki', size: 'M', qty: 2000 },
+    { id: 'cs-16', order_style_id: 'ord-2', color: 'Khaki', size: 'L', qty: 2100 },
+    { id: 'cs-17', order_style_id: 'ord-2', color: 'Khaki', size: 'XL', qty: 1400 },
+    // ord-3: 14,000 pcs (Indigo 8000 / Black 6000)
+    { id: 'cs-18', order_style_id: 'ord-3', color: 'Indigo', size: 'M', qty: 3000 },
+    { id: 'cs-19', order_style_id: 'ord-3', color: 'Indigo', size: 'L', qty: 3200 },
+    { id: 'cs-20', order_style_id: 'ord-3', color: 'Indigo', size: 'XL', qty: 1800 },
+    { id: 'cs-21', order_style_id: 'ord-3', color: 'Black', size: 'M', qty: 2200 },
+    { id: 'cs-22', order_style_id: 'ord-3', color: 'Black', size: 'L', qty: 2400 },
+    { id: 'cs-23', order_style_id: 'ord-3', color: 'Black', size: 'XL', qty: 1400 },
+  ];
+
+  // SEWING output is auto-pulled from hourly_production; manual stages cover Cutting, Input, Finishing, Packing, Shipment
+  const wipLogs: WipStageLog[] = [
+    { id: 'wip-1', order_style_id: 'ord-1', stage: 'CUTTING', color: 'Navy', date: addDaysIso(TODAY_ISO, -4), qty: 2800, remarks: 'Marker batch #1' },
+    { id: 'wip-2', order_style_id: 'ord-1', stage: 'CUTTING', color: 'White', date: addDaysIso(TODAY_ISO, -2), qty: 1900, remarks: 'Marker batch #2' },
+    { id: 'wip-3', order_style_id: 'ord-1', stage: 'INPUT', color: 'Navy', date: addDaysIso(TODAY_ISO, -3), qty: 2400, remarks: 'Line A initial load' },
+    { id: 'wip-4', order_style_id: 'ord-1', stage: 'INPUT', color: 'White', date: addDaysIso(TODAY_ISO, -1), qty: 1100, remarks: 'Top-up bundles' },
+    { id: 'wip-5', order_style_id: 'ord-1', stage: 'FINISHING', color: 'ALL', date: addDaysIso(TODAY_ISO, -1), qty: 1150, remarks: 'Steam press & trim' },
+    { id: 'wip-6', order_style_id: 'ord-1', stage: 'PACKING', color: 'ALL', date: TODAY_ISO, qty: 860, remarks: 'Carton 1-43 packed' },
+    { id: 'wip-7', order_style_id: 'ord-1', stage: 'SHIPMENT', color: 'ALL', date: TODAY_ISO, qty: 400, remarks: 'Partial air lot' },
+    { id: 'wip-8', order_style_id: 'ord-2', stage: 'CUTTING', color: 'Olive', date: addDaysIso(TODAY_ISO, -1), qty: 2200, remarks: 'Cargo panel cut' },
+    { id: 'wip-9', order_style_id: 'ord-2', stage: 'INPUT', color: 'Olive', date: TODAY_ISO, qty: 1300, remarks: 'Line B day-1 feeding' },
+    { id: 'wip-10', order_style_id: 'ord-3', stage: 'CUTTING', color: 'Indigo', date: addDaysIso(TODAY_ISO, -3), qty: 4800, remarks: 'Denim lay 1-3' },
+    { id: 'wip-11', order_style_id: 'ord-3', stage: 'INPUT', color: 'Indigo', date: addDaysIso(TODAY_ISO, -2), qty: 3200, remarks: 'Line C repeat feed' },
+    { id: 'wip-12', order_style_id: 'ord-3', stage: 'FINISHING', color: 'ALL', date: addDaysIso(TODAY_ISO, -1), qty: 1400, remarks: 'Wash return lot 1' },
+    { id: 'wip-13', order_style_id: 'ord-3', stage: 'PACKING', color: 'ALL', date: TODAY_ISO, qty: 950, remarks: 'Ready in FG store' },
+  ];
+
   const auditLogs = [
     { id: 'aud-1', table_name: 'ie_style_standards', record_id: 'std-1', action: 'APPROVE', old_value: { status: 'DRAFT', smv: 18.0 }, new_value: { status: 'APPROVED', smv: 18.0, peak_eff: 55 }, changed_by: 'Tanvir Ahmed', occurred_at: `${TODAY_ISO} 08:15:00` },
     { id: 'aud-2', table_name: 'line_loading_plans', record_id: 'plan-2', action: 'INSERT', old_value: null, new_value: { line: 'B', style: 'ST-1046', feeding_min: 528, changeover: 'EASY_TO_CRITICAL' }, changed_by: 'Nusrat Jahan', occurred_at: `${TODAY_ISO} 08:42:18` },
@@ -292,6 +340,8 @@ export function buildSeedDataset(): ErpDataset {
     taMilestones,
     riskAnalysis,
     samplePlan,
+    poColorSizes,
+    wipLogs,
     auditLogs,
   };
 }

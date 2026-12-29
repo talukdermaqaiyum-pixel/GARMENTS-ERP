@@ -9,6 +9,7 @@ export type WebRoute =
   | 'sops'
   | 'floor'
   | 'catchup'
+  | 'wip'
   | 'quality'
   | 'reports'
   | 'master'
@@ -17,6 +18,25 @@ export type WebRoute =
 export type StyleComplexity = 'BASIC' | 'SEMI_CRITICAL' | 'CRITICAL';
 export type ChangeoverType = 'STANDARD' | 'EASY_TO_CRITICAL';
 export type GateStatus = 'OK' | 'WATCH' | 'RISK' | 'PENDING';
+export type ManualWipStage = 'CUTTING' | 'INPUT' | 'FINISHING' | 'PACKING' | 'SHIPMENT';
+
+export interface PoColorSize {
+  id: string;
+  order_style_id: string;
+  color: string;
+  size: string;
+  qty: number;
+}
+
+export interface WipStageLog {
+  id: string;
+  order_style_id: string;
+  stage: ManualWipStage;
+  color: string;
+  date: string;
+  qty: number;
+  remarks: string;
+}
 
 export interface Floor {
   id: string;
@@ -219,5 +239,7 @@ export interface ErpDataset {
   taMilestones: TaMilestone[];
   riskAnalysis: RiskAnalysisItem[];
   samplePlan: SamplePlanItem[];
+  poColorSizes: PoColorSize[];
+  wipLogs: WipStageLog[];
   auditLogs: AuditLog[];
 }

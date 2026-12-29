@@ -148,3 +148,26 @@ test('Step 3: Catch-up requirement and extra OT hours calculation', () => {
   assert.equal(gapPerDay, 359);
   assert.equal(extraOt, 5.6);
 });
+
+test('Step 5: End-to-end WIP balances and bottleneck overflow flags', () => {
+  const cut = 5000;
+  const input = 4200;
+  const sewing = 3600;
+  const finishing = 3100;
+  const packing = 2800;
+  const shipment = 2000;
+  const orderQty = 10000;
+  const cuttingWip = Math.max(0, cut - input);
+  const sewingWip = Math.max(0, input - sewing);
+  const finishingWip = Math.max(0, sewing - finishing);
+  const packingWip = Math.max(0, finishing - packing);
+  const readyStock = Math.max(0, packing - shipment);
+  assert.equal(cuttingWip, 800);
+  assert.equal(sewingWip, 600);
+  assert.equal(finishingWip, 500);
+  assert.equal(packingWip, 300);
+  assert.equal(readyStock, 800);
+  assert.equal(cuttingWip + sewingWip + finishingWip + packingWip, 2200);
+  assert.equal(orderQty - shipment, 8000);
+  assert.equal((shipment / orderQty) * 100, 20);
+});

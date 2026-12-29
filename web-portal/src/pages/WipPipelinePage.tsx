@@ -1,0 +1,730 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+} from 'recharts';
+import {
+  AlertTriangle,
+  Download,
+  Grid3x3,
+  Package,
+  Pencil,
+  Save,
+  Scissors,
+  Trash2,
+  Truck,
+  X,
+} from 'lucide-react';
+import type {
+  ErpDataset,
+  ManualWipStage,
+  PoColorSize,
+  UserRole,
+  WipStageLog,
+} from '../types/erp';
+import { computeWipBalances, fmtInt, fmtPct } from '../lib/ieFormulas';
+import { downloadCsv } from '../lib/exportCsv';
+import { TODAY_ISO } from '../data/seedData';
+import { StatusBadge } from '../components/StatusBadge';
+import { PoColorSizePanel } from '../components/PoColorSizePanel';
+
+interface Props {
+  data: ErpDataset;
+  role: UserRole;
+  wipTablesMissing?: boolean;
+  onSaveWipLog: (entry: Omit<WipStageLog, 'id'>, editId?: string) => void;
+  onDeleteWipLog: (id: string) => void;
+  onSaveColorSize: (row: Omit<PoColorSize, 'id'>) => void;
+  onDeleteColorSize: (id: string) => void;
+}
+
+const MANUAL_STAGES: Array<{ id: ManualWipStage; label: string }> = [
+  { id: 'CUTTING', label: 'Cutting' },
+  { id: 'INPUT', label: 'Line Input' },
+  { id: 'FINISHING', label: 'Finishing' },
+  { id: 'PACKING', label: 'Packing' },
+  { id: 'SHIPMENT', label: 'Shipment' },
+];
+
+export const WipPipelinePage: React.FC<Props> = ({
+  data,
+  role,
+  wipTablesMissing = false,
+  onSaveWipLog,
+  onDeleteWipLog,
+  onSaveColorSize,
+  onDeleteColorSize,
+}) => {
+  const canWriteWip = role === 'admin' || role === 'planner' || role === 'supervisor';
+  const formRef = useRef<HTMLFormElement | null>(null);
+
+  const [tab, setTab] = useState<'pipeline' | 'matrix'>('pipeline');
+  const [matrixOrderId, setMatrixOrderId] = useState(data.orders[0]?.id ?? '');
+
+  // Stage log form state
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [orderId, setOrderId] = useState(data.orders[0]?.id ?? '');
+  const [stage, setStage] = useState<ManualWipStage>('CUTTING');
+  const [color, setColor] = useState('ALL');
+  const [date, setDate] = useState(TODAY_ISO);
+  const [qty, setQty] = useState(500);
+  const [remarks, setRemarks] = useState('');
+
+  // History filter
+  const [filterOrderId, setFilterOrderId] = useState('ALL');
+  const [filterStage, setFilterStage] = useState<'ALL' | ManualWipStage>('ALL');
+
+  const safeOrderId = data.orders.some((o) => o.id === orderId) ? orderId : (data.orders[0]?.id ?? '');
+
+  const availableColors = useMemo(() => {
+    const csColors = data.poColorSizes
+      .filter((r) => r.order_style_id === safeOrderId)
+      .map((r) => r.color);
+    const ord = data.orders.find((o) => o.id === safeOrderId);
+    const fallbackColors = ord
+      ? ord.colors
+          .split('/')
+          .map((c) => c.trim())
+          .filter(Boolean)
+      : [];
+    return [...new Set([...csColors, ...fallbackColors])];
+  }, [data.poColorSizes, data.orders, safeOrderId]);
+
+  const orderSummaries = useMemo(() => {
+    return data.orders.map((ord) => {
+      const logs = data.wipLogs.filter((l) => l.order_style_id === ord.id);
+      const sumStage = (st: ManualWipStage) =>
+        logs.filter((l) => l.stage === st).reduce((s, l) => s + l.qty, 0);
+      const cut = sumStage('CUTTING');
+      const input = sumStage('INPUT');
+      const sewing = data.production
+        .filter((p) => p.order_style_id === ord.id)
+        .reduce((s, p) => s + p.good_qty, 0);
+      const finishing = sumStage('FINISHING');
+      const packing = sumStage('PACKING');
+      const shipment = sumStage('SHIPMENT');
+      const balances = computeWipBalances({
+        orderQty: ord.qty,
+        cut,
+        input,
+        sewing,
+        finishing,
+        packing,
+        shipment,
+      });
+      const matrixQty = data.poColorSizes
+        .filter((c) => c.order_style_id === ord.id)
+        .reduce((s, c) => s + c.qty, 0);
+      return { ord, cut, input, sewing, finishing, packing, shipment, balances, matrixQty };
+    });
+  }, [data.orders, data.wipLogs, data.production, data.poColorSizes]);
+
+  const totals = useMemo(() => {
+    const t = orderSummaries.reduce(
+      (acc, r) => {
+        acc.cut += r.cut;
+        acc.input += r.input;
+        acc.sewing += r.sewing;
+        acc.finishing += r.finishing;
+        acc.packing += r.packing;
+        acc.shipment += r.shipment;
+        acc.cuttingWip += r.balances.cuttingWip;
+        acc.sewingWip += r.balances.sewingWip;
+        acc.finPackWip += r.balances.finishingWip + r.balances.packingWip;
+        acc.ready += r.balances.exFactoryBalance;
+        return acc;
+      },
+      {
+        cut: 0,
+        input: 0,
+        sewing: 0,
+        finishing: 0,
+        packing: 0,
+        shipment: 0,
+        cuttingWip: 0,
+        sewingWip: 0,
+        finPackWip: 0,
+        ready: 0,
+      },
+    );
+    return t;
+  }, [orderSummaries]);
+
+  const funnelData = useMemo(
+    () => [
+      { stage: 'Cutting', qty: totals.cut },
+      { stage: 'Input', qty: totals.input },
+      { stage: 'Sewing', qty: totals.sewing },
+      { stage: 'Finishing', qty: totals.finishing },
+      { stage: 'Packing', qty: totals.packing },
+      { stage: 'Shipment', qty: totals.shipment },
+    ],
+    [totals],
+  );
+
+  const filteredLogs = useMemo(() => {
+    return [...data.wipLogs]
+      .filter((l) => {
+        if (filterOrderId !== 'ALL' && l.order_style_id !== filterOrderId) return false;
+        if (filterStage !== 'ALL' && l.stage !== filterStage) return false;
+        return true;
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [data.wipLogs, filterOrderId, filterStage]);
+
+  const resetEdit = () => {
+    setEditingId(null);
+    setRemarks('');
+  };
+
+  const handleStartEdit = (log: WipStageLog) => {
+    setEditingId(log.id);
+    setOrderId(log.order_style_id);
+    setStage(log.stage);
+    setColor(log.color || 'ALL');
+    setDate(log.date);
+    setQty(log.qty);
+    setRemarks(log.remarks ?? '');
+    formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleDelete = (log: WipStageLog) => {
+    const ord = data.orders.find((o) => o.id === log.order_style_id);
+    const ok = window.confirm(
+      `Delete ${log.stage} entry?\n\n${ord?.style_id ?? ''} · ${log.date}\nColor: ${log.color} · Qty: ${log.qty} pcs`,
+    );
+    if (!ok) return;
+    if (editingId === log.id) resetEdit();
+    onDeleteWipLog(log.id);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canWriteWip || !safeOrderId || qty < 0) return;
+    onSaveWipLog(
+      {
+        order_style_id: safeOrderId,
+        stage,
+        color: color || 'ALL',
+        date,
+        qty: Math.round(qty),
+        remarks: remarks.trim(),
+      },
+      editingId ?? undefined,
+    );
+    resetEdit();
+  };
+
+  const handleExportWip = () => {
+    downloadCsv(`garments_mes_wip_pipeline_${TODAY_ISO}.csv`, [
+      [
+        'Style',
+        'PO',
+        'Buyer',
+        'Order Qty',
+        'Cut',
+        'Input',
+        'Sew Out (Auto)',
+        'Finishing',
+        'Packing',
+        'Shipment',
+        'Cut WIP',
+        'Line WIP',
+        'Fin WIP',
+        'Pack WIP',
+        'Ready Stock',
+        'Balance to Ship',
+        'Ship %',
+      ],
+      ...orderSummaries.map((r) => [
+        r.ord.style_id,
+        r.ord.po_no,
+        r.ord.buyer,
+        r.ord.qty,
+        r.cut,
+        r.input,
+        r.sewing,
+        r.finishing,
+        r.packing,
+        r.shipment,
+        r.balances.cuttingWip,
+        r.balances.sewingWip,
+        r.balances.finishingWip,
+        r.balances.packingWip,
+        r.balances.exFactoryBalance,
+        r.balances.orderBalanceToShip,
+        r.balances.shipPct.toFixed(1),
+      ]),
+    ]);
+  };
+
+  const stageLabel = (st: ManualWipStage) => MANUAL_STAGES.find((m) => m.id === st)?.label ?? st;
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">
+            End-to-End Material Flow
+          </div>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900">
+            WIP Pipeline &amp; Color/Size PO Breakdown
+          </h2>
+          <p className="text-xs text-slate-500">
+            Cutting → Input → Sewing (auto from Floor Ops) → Finishing → Packing → Shipment, plus PO Color × Size matrix management.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setTab('pipeline')}
+              className={`min-h-[36px] rounded-lg px-4 transition ${
+                tab === 'pipeline' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+              }`}
+            >
+              WIP Pipeline
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('matrix')}
+              className={`min-h-[36px] rounded-lg px-4 transition ${
+                tab === 'matrix' ? 'bg-white text-teal-800 shadow-sm' : 'text-slate-600'
+              }`}
+            >
+              Color / Size Matrix
+            </button>
+          </div>
+          {tab === 'pipeline' && (
+            <button
+              type="button"
+              onClick={handleExportWip}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white hover:bg-[#06636D]"
+            >
+              <Download className="h-4 w-4" /> Export WIP CSV
+            </button>
+          )}
+        </div>
+      </div>
+
+      {wipTablesMissing && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            <strong>Optional SQL Required for Cloud Save:</strong> Run{' '}
+            <code className="rounded bg-amber-100 px-1 font-mono text-[11px]">
+              supabase/migrations/005_wip_and_color_size.sql
+            </code>{' '}
+            in Supabase SQL Editor to enable saving WIP stage logs &amp; Color/Size matrices to the live database.
+          </span>
+        </div>
+      )}
+
+      {tab === 'matrix' ? (
+        <PoColorSizePanel
+          data={data}
+          role={role}
+          selectedOrderId={matrixOrderId}
+          onSelectOrder={setMatrixOrderId}
+          onSaveColorSize={onSaveColorSize}
+          onDeleteColorSize={onDeleteColorSize}
+        />
+      ) : (
+        <>
+          {/* KPI Strip */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500">Total Cut / Cut WIP</span>
+                <Scissors className="h-4 w-4 text-teal-600" />
+              </div>
+              <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
+                {fmtInt(totals.cut)} pcs
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500">
+                Waiting for line input: <strong className="tnum">{fmtInt(totals.cuttingWip)} pcs</strong>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500">Sewing Line WIP</span>
+                <Package className="h-4 w-4 text-amber-600" />
+              </div>
+              <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
+                {fmtInt(totals.sewingWip)} pcs
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500">
+                Input {fmtInt(totals.input)} · Sewn {fmtInt(totals.sewing)} (auto)
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500">Fin + Packing WIP</span>
+                <Package className="h-4 w-4 text-blue-600" />
+              </div>
+              <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
+                {fmtInt(totals.finPackWip)} pcs
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500">
+                Finished {fmtInt(totals.finishing)} · Packed {fmtInt(totals.packing)}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500">Shipped / Ready Stock</span>
+                <Truck className="h-4 w-4 text-emerald-600" />
+              </div>
+              <div className="tnum mt-2 text-2xl font-extrabold text-emerald-700">
+                {fmtInt(totals.shipment)} pcs
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500">
+                Ready to ship: <strong className="tnum text-slate-800">{fmtInt(totals.ready)} pcs</strong>
+              </div>
+            </div>
+          </div>
+
+          {/* Funnel Chart + Stage Entry Form */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-3">
+              <h3 className="text-sm font-bold text-slate-900">Factory Stage Flow Summary</h3>
+              <p className="mb-4 text-xs text-slate-500">
+                Cumulative pieces across all active orders (Sewing pulled automatically from Floor Ops).
+              </p>
+              <div className="h-60 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={funnelData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis dataKey="stage" tick={{ fontSize: 11, fill: '#475569' }} />
+                    <YAxis tick={{ fontSize: 11, fill: '#64748B' }} />
+                    <Tooltip />
+                    <Bar dataKey="qty" name="Total Pcs" fill="#087F8C" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <form
+              ref={formRef}
+              onSubmit={handleSubmit}
+              className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900">
+                  {editingId ? 'Edit Stage Log' : 'Log WIP Stage Qty'}
+                </h3>
+                {editingId ? (
+                  <button
+                    type="button"
+                    onClick={resetEdit}
+                    className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
+                  >
+                    <X className="h-3 w-3" /> Cancel
+                  </button>
+                ) : (
+                  <StatusBadge label={canWriteWip ? 'Write' : 'Read Only'} tone={canWriteWip ? 'success' : 'neutral'} />
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <label className="col-span-2 block">
+                  <span className="font-semibold text-slate-700">Order / Style</span>
+                  <select
+                    value={safeOrderId}
+                    onChange={(e) => {
+                      setOrderId(e.target.value);
+                      setColor('ALL');
+                    }}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                  >
+                    {data.orders.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.style_id} ({o.po_no}) — {o.buyer}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-slate-700">Stage</span>
+                  <select
+                    value={stage}
+                    onChange={(e) => setStage(e.target.value as ManualWipStage)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                  >
+                    {MANUAL_STAGES.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-slate-700">Color</span>
+                  <select
+                    value={color}
+                    onChange={(e) => setColor(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                  >
+                    <option value="ALL">ALL Colors</option>
+                    {availableColors.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-slate-700">Date</span>
+                  <input
+                    type="date"
+                    value={date}
+                    onChange={(e) => setDate(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                    required
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-slate-700">Qty (pcs)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={qty}
+                    onChange={(e) => setQty(Number(e.target.value))}
+                    className="tnum mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-bold"
+                    required
+                  />
+                </label>
+                <label className="col-span-2 block">
+                  <span className="font-semibold text-slate-700">Remarks</span>
+                  <input
+                    value={remarks}
+                    onChange={(e) => setRemarks(e.target.value)}
+                    placeholder="Optional batch / carton / challan note"
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                  />
+                </label>
+              </div>
+
+              {canWriteWip && (
+                <button
+                  type="submit"
+                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-[#087F8C] text-xs font-bold text-white hover:bg-[#06636D]"
+                >
+                  <Save className="h-4 w-4" />
+                  {editingId ? 'Update Stage Entry' : `Save ${stageLabel(stage)} Entry`}
+                </button>
+              )}
+            </form>
+          </div>
+
+          {/* Order-wise WIP Table */}
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="border-b border-slate-200 px-5 py-3.5">
+              <h3 className="text-sm font-bold text-slate-900">
+                Order-wise WIP Balance Board ({orderSummaries.length})
+              </h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Style / PO</th>
+                    <th className="px-3 py-3 text-right">Cut</th>
+                    <th className="px-3 py-3 text-right">Input</th>
+                    <th className="px-3 py-3 text-right text-teal-700">Sew (Auto)</th>
+                    <th className="px-3 py-3 text-right">Finish</th>
+                    <th className="px-3 py-3 text-right">Pack</th>
+                    <th className="px-3 py-3 text-right text-emerald-700">Ship</th>
+                    <th className="px-3 py-3 text-right">Line WIP</th>
+                    <th className="px-3 py-3 text-right">Ready Stock</th>
+                    <th className="px-3 py-3 text-right">Bal to Ship</th>
+                    <th className="px-3 py-3 text-right">Matrix</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {orderSummaries.map((r) => {
+                    const b = r.balances;
+                    const hasWarn =
+                      b.warningOverInput || b.warningOverSew || b.warningOverFinish || b.warningOverPack || b.warningOverShip;
+                    return (
+                      <tr key={r.ord.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                            {r.ord.style_id}
+                            {hasWarn && (
+                              <span title="Downstream stage qty exceeds upstream stage qty">
+                                <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            {r.ord.po_no} · {r.ord.buyer} · PO {fmtInt(r.ord.qty)}
+                          </div>
+                        </td>
+                        <td className="tnum px-3 py-3 text-right">
+                          <div className="font-semibold">{fmtInt(r.cut)}</div>
+                          <div className="text-[10px] text-slate-400">{fmtPct(b.cutPct, 0)}</div>
+                        </td>
+                        <td className={`tnum px-3 py-3 text-right ${b.warningOverInput ? 'font-bold text-amber-700' : ''}`}>
+                          {fmtInt(r.input)}
+                        </td>
+                        <td className={`tnum px-3 py-3 text-right font-semibold ${b.warningOverSew ? 'text-amber-700' : 'text-teal-700'}`}>
+                          {fmtInt(r.sewing)}
+                        </td>
+                        <td className={`tnum px-3 py-3 text-right ${b.warningOverFinish ? 'font-bold text-amber-700' : ''}`}>
+                          {fmtInt(r.finishing)}
+                        </td>
+                        <td className={`tnum px-3 py-3 text-right ${b.warningOverPack ? 'font-bold text-amber-700' : ''}`}>
+                          {fmtInt(r.packing)}
+                        </td>
+                        <td className="tnum px-3 py-3 text-right">
+                          <div className={`font-bold ${b.warningOverShip ? 'text-amber-700' : 'text-emerald-700'}`}>
+                            {fmtInt(r.shipment)}
+                          </div>
+                          <div className="text-[10px] text-slate-400">{fmtPct(b.shipPct, 0)}</div>
+                        </td>
+                        <td className="tnum px-3 py-3 text-right font-semibold text-amber-700">
+                          {fmtInt(b.sewingWip)}
+                        </td>
+                        <td className="tnum px-3 py-3 text-right font-semibold text-slate-800">
+                          {fmtInt(b.exFactoryBalance)}
+                        </td>
+                        <td className="tnum px-3 py-3 text-right font-bold text-slate-900">
+                          {fmtInt(b.orderBalanceToShip)}
+                        </td>
+                        <td className="px-3 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMatrixOrderId(r.ord.id);
+                              setTab('matrix');
+                            }}
+                            className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-[10px] font-bold text-teal-700 hover:bg-teal-50"
+                          >
+                            <Grid3x3 className="h-3 w-3" />
+                            {r.matrixQty > 0 ? fmtInt(r.matrixQty) : 'Set'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Stage Log History */}
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
+              <h3 className="text-sm font-bold text-slate-900">
+                Stage Movement Logs ({filteredLogs.length})
+              </h3>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  value={filterOrderId}
+                  onChange={(e) => setFilterOrderId(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+                >
+                  <option value="ALL">All Orders</option>
+                  {data.orders.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.style_id} ({o.po_no})
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={filterStage}
+                  onChange={(e) => setFilterStage(e.target.value as 'ALL' | ManualWipStage)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+                >
+                  <option value="ALL">All Stages</option>
+                  {MANUAL_STAGES.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Date</th>
+                    <th className="px-4 py-3">Order / Style</th>
+                    <th className="px-4 py-3">Stage</th>
+                    <th className="px-4 py-3">Color</th>
+                    <th className="px-4 py-3 text-right">Qty</th>
+                    <th className="px-4 py-3">Remarks</th>
+                    {canWriteWip && <th className="px-4 py-3 text-right">Actions</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredLogs.map((l) => {
+                    const ord = data.orders.find((o) => o.id === l.order_style_id);
+                    const tone =
+                      l.stage === 'SHIPMENT'
+                        ? 'success'
+                        : l.stage === 'PACKING' || l.stage === 'FINISHING'
+                          ? 'info'
+                          : 'neutral';
+                    return (
+                      <tr key={l.id} className={editingId === l.id ? 'bg-blue-50' : 'hover:bg-slate-50'}>
+                        <td className="tnum px-4 py-2.5 text-slate-600">{l.date}</td>
+                        <td className="px-4 py-2.5 font-bold text-slate-900">
+                          {ord?.style_id} <span className="font-mono text-[10px] text-teal-700">{ord?.po_no}</span>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <StatusBadge label={stageLabel(l.stage)} tone={tone} />
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-700">{l.color}</td>
+                        <td className="tnum px-4 py-2.5 text-right font-bold">{fmtInt(l.qty)}</td>
+                        <td className="px-4 py-2.5 text-slate-500">{l.remarks || '—'}</td>
+                        {canWriteWip && (
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(l)}
+                              className="mr-1 inline-flex min-h-[30px] min-w-[30px] items-center justify-center rounded border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+                              aria-label="Edit WIP entry"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(l)}
+                              className="inline-flex min-h-[30px] min-w-[30px] items-center justify-center rounded border border-slate-200 text-red-600 hover:bg-red-50"
+                              aria-label="Delete WIP entry"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                  {filteredLogs.length === 0 && (
+                    <tr>
+                      <td colSpan={canWriteWip ? 7 : 6} className="px-4 py-8 text-center text-slate-400">
+                        No stage logs match this filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

@@ -566,6 +566,62 @@ export function computeCatchUpMetrics(params: {
   };
 }
 
+export interface WipBalances {
+  cuttingWip: number;
+  sewingWip: number;
+  finishingWip: number;
+  packingWip: number;
+  exFactoryBalance: number;
+  totalFactoryWip: number;
+  orderBalanceToShip: number;
+  cutPct: number;
+  shipPct: number;
+  warningOverInput: boolean;
+  warningOverSew: boolean;
+  warningOverFinish: boolean;
+  warningOverPack: boolean;
+  warningOverShip: boolean;
+}
+
+/**
+ * Pure End-to-End Garments WIP Pipeline Calculator:
+ *   Cutting -> Input -> Sewing (auto from floor logs) -> Finishing -> Packing -> Shipment
+ */
+export function computeWipBalances(params: {
+  orderQty: number;
+  cut: number;
+  input: number;
+  sewing: number;
+  finishing: number;
+  packing: number;
+  shipment: number;
+}): WipBalances {
+  const { orderQty, cut, input, sewing, finishing, packing, shipment } = params;
+  const cuttingWip = Math.max(0, cut - input);
+  const sewingWip = Math.max(0, input - sewing);
+  const finishingWip = Math.max(0, sewing - finishing);
+  const packingWip = Math.max(0, finishing - packing);
+  const exFactoryBalance = Math.max(0, packing - shipment);
+  const totalFactoryWip = cuttingWip + sewingWip + finishingWip + packingWip;
+  const orderBalanceToShip = Math.max(0, orderQty - shipment);
+  return {
+    cuttingWip,
+    sewingWip,
+    finishingWip,
+    packingWip,
+    exFactoryBalance,
+    totalFactoryWip,
+    orderBalanceToShip,
+    cutPct: orderQty > 0 ? (cut / orderQty) * 100 : 0,
+    shipPct: orderQty > 0 ? (shipment / orderQty) * 100 : 0,
+    warningOverInput: cut > 0 && input > cut,
+    warningOverSew: input > 0 && sewing > input,
+    warningOverFinish: sewing > 0 && finishing > sewing,
+    warningOverPack: finishing > 0 && packing > finishing,
+    warningOverShip: packing > 0 && shipment > packing,
+  };
+}
+
 export const fmtInt = (n: number) => Math.round(n).toLocaleString('en-US');
 export const fmtNum = (n: number, d = 2) => n.toFixed(d);
 export const fmtPct = (n: number, d = 1) => `${n.toFixed(d)}%`;

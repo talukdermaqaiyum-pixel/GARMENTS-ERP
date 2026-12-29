@@ -10,6 +10,7 @@ import { IeStandardsPage } from './pages/IeStandardsPage';
 import { PlanningSopsPage } from './pages/PlanningSopsPage';
 import { FloorOpsPage } from './pages/FloorOpsPage';
 import { PlanVsActualPage } from './pages/PlanVsActualPage';
+import { WipPipelinePage } from './pages/WipPipelinePage';
 import { QualityPage } from './pages/QualityPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { MasterDataPage } from './pages/MasterDataPage';
@@ -35,6 +36,7 @@ import type {
   LineLoadingPlan,
   ObOperation,
   OrderStyle,
+  PoColorSize,
   Profile,
   QcInspection,
   RiskAnalysisItem,
@@ -43,6 +45,7 @@ import type {
   Shift,
   TaMilestone,
   WebRoute,
+  WipStageLog,
 } from './types/erp';
 import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
 
@@ -59,6 +62,7 @@ export default function App() {
   const [pendingIeOrderId, setPendingIeOrderId] = useState<string | null>(null);
   const [nptReasonIdByName, setNptReasonIdByName] = useState<Record<string, string>>({});
   const [defectTypeIdByName, setDefectTypeIdByName] = useState<Record<string, string>>({});
+  const [wipTablesMissing, setWipTablesMissing] = useState(false);
 
   const loadFromSupabase = useCallback(async (activeProfile: Profile) => {
     if (!isSupabaseConfigured || !supabase || !activeProfile.active) return;
@@ -102,12 +106,17 @@ export default function App() {
       return;
     }
 
-    // Optional Migration 002 SOP tables (gracefully keep seed if migration 002 hasn't been applied yet)
-    const [taRes, riskRes, sampleRes] = await Promise.all([
+    // Optional Migration 002 SOP & Migration 005 WIP tables
+    const [taRes, riskRes, sampleRes, poCsRes, wipRes] = await Promise.all([
       supabase.from('ta_milestones').select('*').order('seq'),
       supabase.from('risk_analysis_items').select('*'),
       supabase.from('sample_plan_items').select('*').order('plan_date'),
+      supabase.from('po_color_sizes').select('*'),
+      supabase.from('wip_stage_logs').select('*').order('date', { ascending: false }),
     ]);
+    const isMissingTableErr = (err: { code?: string; message?: string } | null) =>
+      Boolean(err && (err.code === '42P01' || err.code === 'PGRST205' || err.message?.includes('schema cache')));
+    setWipTablesMissing(isMissingTableErr(poCsRes.error) || isMissingTableErr(wipRes.error));
 
     const nptReasonById = new Map((nptReasonsRes.data ?? []).map((r) => [r.id as string, r.name as string]));
     const defectTypeById = new Map((defectTypesRes.data ?? []).map((d) => [d.id as string, d.name as string]));
@@ -207,6 +216,8 @@ export default function App() {
       taMilestones: !taRes.error ? ((taRes.data ?? []) as TaMilestone[]) : prev.taMilestones,
       riskAnalysis: !riskRes.error ? ((riskRes.data ?? []) as RiskAnalysisItem[]) : prev.riskAnalysis,
       samplePlan: !sampleRes.error ? ((sampleRes.data ?? []) as SamplePlanItem[]) : prev.samplePlan,
+      poColorSizes: !poCsRes.error ? ((poCsRes.data ?? []) as PoColorSize[]) : [],
+      wipLogs: !wipRes.error ? ((wipRes.data ?? []) as WipStageLog[]) : [],
       auditLogs,
     }));
   }, []);
@@ -1340,6 +1351,123 @@ export default function App() {
     }));
   };
 
+  const handleSaveWipLog = async (entry: Omit<WipStageLog, 'id'>, editId?: string) => {
+    if (isSupabaseConfigured && supabase) {
+      if (wipTablesMissing) {
+        alert('Please run supabase/migrations/005_wip_and_color_size.sql in Supabase SQL Editor first.');
+        return;
+      }
+      if (editId) {
+        const { error } = await supabase.from('wip_stage_logs').update(entry).eq('id', editId);
+        if (error) {
+          alert(error.message);
+          return;
+        }
+      } else {
+        const { error } = await supabase.from('wip_stage_logs').insert(entry);
+        if (error) {
+          alert(error.message);
+          return;
+        }
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    if (editId) {
+      const old = data.wipLogs.find((l) => l.id === editId);
+      setData((prev) => ({
+        ...prev,
+        wipLogs: prev.wipLogs.map((l) => (l.id === editId ? { ...entry, id: editId } : l)),
+        auditLogs: appendAudit(prev, 'wip_stage_logs', editId, 'UPDATE', old ? { ...old } : null, { ...entry }),
+      }));
+      return;
+    }
+
+    const id = `wip-${Date.now()}`;
+    setData((prev) => ({
+      ...prev,
+      wipLogs: [{ ...entry, id }, ...prev.wipLogs],
+      auditLogs: appendAudit(prev, 'wip_stage_logs', id, 'INSERT', null, { ...entry }),
+    }));
+  };
+
+  const handleDeleteWipLog = async (id: string) => {
+    const old = data.wipLogs.find((l) => l.id === id);
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('wip_stage_logs').delete().eq('id', id);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+    setData((prev) => ({
+      ...prev,
+      wipLogs: prev.wipLogs.filter((l) => l.id !== id),
+      auditLogs: appendAudit(prev, 'wip_stage_logs', id, 'DELETE', old ? { ...old } : null, null),
+    }));
+  };
+
+  const handleSaveColorSize = async (row: Omit<PoColorSize, 'id'>) => {
+    if (isSupabaseConfigured && supabase) {
+      if (wipTablesMissing) {
+        alert('Please run supabase/migrations/005_wip_and_color_size.sql in Supabase SQL Editor first.');
+        return;
+      }
+      const { error } = await supabase
+        .from('po_color_sizes')
+        .upsert(row, { onConflict: 'order_style_id,color,size' });
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => {
+      const existing = prev.poColorSizes.find(
+        (c) =>
+          c.order_style_id === row.order_style_id &&
+          c.color.toLowerCase() === row.color.toLowerCase() &&
+          c.size.toLowerCase() === row.size.toLowerCase(),
+      );
+      if (existing) {
+        return {
+          ...prev,
+          poColorSizes: prev.poColorSizes.map((c) => (c.id === existing.id ? { ...existing, qty: row.qty } : c)),
+          auditLogs: appendAudit(prev, 'po_color_sizes', existing.id, 'UPDATE', { ...existing }, { ...row }),
+        };
+      }
+      const id = `cs-${Date.now()}`;
+      return {
+        ...prev,
+        poColorSizes: [...prev.poColorSizes, { ...row, id }],
+        auditLogs: appendAudit(prev, 'po_color_sizes', id, 'INSERT', null, { ...row }),
+      };
+    });
+  };
+
+  const handleDeleteColorSize = async (id: string) => {
+    const old = data.poColorSizes.find((c) => c.id === id);
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('po_color_sizes').delete().eq('id', id);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+    setData((prev) => ({
+      ...prev,
+      poColorSizes: prev.poColorSizes.filter((c) => c.id !== id),
+      auditLogs: appendAudit(prev, 'po_color_sizes', id, 'DELETE', old ? { ...old } : null, null),
+    }));
+  };
+
   const handleAddTa = async (item: Omit<TaMilestone, 'id'>) => {
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase.from('ta_milestones').insert(item);
@@ -1604,6 +1732,17 @@ export default function App() {
         />
       )}
       {route === 'catchup' && <PlanVsActualPage data={data} onNavigate={setRoute} />}
+      {route === 'wip' && (
+        <WipPipelinePage
+          data={data}
+          role={profile.role}
+          wipTablesMissing={isSupabaseConfigured && wipTablesMissing}
+          onSaveWipLog={handleSaveWipLog}
+          onDeleteWipLog={handleDeleteWipLog}
+          onSaveColorSize={handleSaveColorSize}
+          onDeleteColorSize={handleDeleteColorSize}
+        />
+      )}
       {route === 'quality' && (
         <QualityPage
           data={data}
