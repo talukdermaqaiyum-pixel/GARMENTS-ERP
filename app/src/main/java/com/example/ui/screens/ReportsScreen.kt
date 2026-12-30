@@ -93,16 +93,16 @@ fun ReportsScreen(
                     text = "Export CSV",
                     icon = Icons.Filled.Download,
                     onClick = {
-                        val header = listOf("Date", "Line", "Style", "Hour", "Good Qty", "Ops", "Helpers", "Gross Eff%", "Net Eff%", "NPT Min", "NPT Reason")
+                        val header = listOf("Date", "Line", "Style", "Hour", "Hours", "Good Qty", "Ops", "Helpers", "Gross Eff%", "Net Eff%", "NPT Min", "NPT Reason")
                         val rows = todayProd.map { e ->
                             val smv = state.latestStandardForOrder(e.orderStyleId)?.smv ?: 18.0
                             val m = IeFormulaEngine.directManpower(e.operators, e.helpers)
-                            val hrs = IeFormulaEngine.entryWorkingHours(e.hourSlot, state.activeShift?.netHours ?: 10.0)
+                            val hrs = IeFormulaEngine.entryWorkingHours(e.hourSlot, state.activeShift?.netHours ?: 10.0, e.actualHours)
                             val gross = IeFormulaEngine.grossAvailableMinutes(m, hrs)
                             val net = IeFormulaEngine.netAvailableMinutes(gross, e.nptMin.toDouble())
                             val earned = IeFormulaEngine.earnedMinutes(e.goodQty, smv)
                             listOf(
-                                e.dateIso, e.lineCode, e.styleCode, e.hourSlot, "${e.goodQty}",
+                                e.dateIso, e.lineCode, e.styleCode, e.hourSlot, FormatUtils.num(hrs), "${e.goodQty}",
                                 "${e.operators}", "${e.helpers}",
                                 FormatUtils.num(IeFormulaEngine.grossEfficiencyPct(earned, gross)),
                                 FormatUtils.num(IeFormulaEngine.netEfficiencyPct(earned, net)),

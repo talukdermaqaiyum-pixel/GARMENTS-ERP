@@ -114,7 +114,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         s +
         grossAvailableMinutes(
           directManpower(e.operators, e.helpers),
-          entryWorkingHours(e.hour_slot, getShiftHours(e.line_id, e.order_style_id)),
+          entryWorkingHours(e.hour_slot, getShiftHours(e.line_id, e.order_style_id), e.actual_hours),
         ),
       0,
     );
@@ -309,7 +309,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
           s +
           grossAvailableMinutes(
             directManpower(e.operators, e.helpers),
-            entryWorkingHours(e.hour_slot, getShiftHours(e.line_id, e.order_style_id)),
+            entryWorkingHours(e.hour_slot, getShiftHours(e.line_id, e.order_style_id), e.actual_hours),
           ),
         0,
       );

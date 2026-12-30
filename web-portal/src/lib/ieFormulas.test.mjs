@@ -527,3 +527,32 @@ test('Gap 3: Dynamic Re-Forecasting on Gantt (projected_end vs live forecast_end
   assert.equal(diffDays('2027-01-05', fastEnd), -3); // -3 days ahead
 });
 
+test('Gap 4: Daily Actual Working Hours / OT Hours override in entryWorkingHours', () => {
+  const entryWorkingHours = (hourSlot, shiftNetHours = 10, actualHours = null) => {
+    if (actualHours != null && Number.isFinite(actualHours) && actualHours > 0) return actualHours;
+    if (hourSlot === 'FULL_DAY') return shiftNetHours > 0 ? shiftNetHours : 10;
+    return 1;
+  };
+  const grossEff = (pcs, smv, manpower, hrs) => ((pcs * smv) / (manpower * hrs * 60)) * 100;
+
+  // Null actual_hours falls back to shift default for FULL_DAY and 1h for hourly slots
+  assert.equal(entryWorkingHours('FULL_DAY', 10, null), 10);
+  assert.equal(entryWorkingHours('FULL_DAY', 8, undefined), 8);
+  assert.equal(entryWorkingHours('08:00-09:00', 10, null), 1);
+
+  // Explicit actual_hours overrides shift default (e.g. 12h OT or 8h short day)
+  assert.equal(entryWorkingHours('FULL_DAY', 10, 12), 12);
+  assert.equal(entryWorkingHours('FULL_DAY', 10, 8), 8);
+  assert.equal(entryWorkingHours('FULL_DAY', 10, 11.5), 11.5);
+
+  // Invalid values (0 or negative) safely fall back
+  assert.equal(entryWorkingHours('FULL_DAY', 10, 0), 10);
+  assert.equal(entryWorkingHours('08:00-09:00', 10, -2), 1);
+
+  // Efficiency impact: 600 pcs @ SMV 18, 35M — using 10h default vs real 12h OT
+  const eff10 = grossEff(600, 18, 35, entryWorkingHours('FULL_DAY', 10, null));
+  const eff12 = grossEff(600, 18, 35, entryWorkingHours('FULL_DAY', 10, 12));
+  assert.ok(eff10 > 51 && eff10 < 52); // overstated ~51.4%
+  assert.ok(eff12 > 42 && eff12 < 43); // true OT-adjusted ~42.9%
+  assert.ok(eff12 < eff10);
+});

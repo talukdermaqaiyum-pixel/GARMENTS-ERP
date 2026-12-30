@@ -339,6 +339,11 @@ object SupabaseRemoteClient {
                         nptMin = o.optInt("npt_min", 0),
                         nptReasonName = nptId?.let { nptNameById[it] },
                         remarks = o.optString("remarks", ""),
+                        actualHours = if (o.isNull("actual_hours")) {
+                            null
+                        } else {
+                            o.optDouble("actual_hours", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+                        },
                         version = o.optInt("version", 1),
                         syncStatus = SyncStatus.SYNCED,
                         serverSnapshot = null,
@@ -490,16 +495,24 @@ object SupabaseRemoteClient {
             }
             val res = JSONObject(body)
             when (res.optString("status").uppercase()) {
-                "INSERTED" -> RemoteProdSyncResult.Synced(
-                    serverId = res.optString("id", entry.id),
-                    version = res.optInt("version", entry.version),
-                    duplicate = false,
-                )
-                "DUPLICATE" -> RemoteProdSyncResult.Synced(
-                    serverId = res.optString("id", entry.id),
-                    version = res.optInt("version", entry.version),
-                    duplicate = true,
-                )
+                "INSERTED" -> {
+                    val serverId = res.optString("id", entry.id)
+                    patchActualHoursBestEffort(accessToken, serverId, entry.actualHours)
+                    RemoteProdSyncResult.Synced(
+                        serverId = serverId,
+                        version = res.optInt("version", entry.version),
+                        duplicate = false,
+                    )
+                }
+                "DUPLICATE" -> {
+                    val serverId = res.optString("id", entry.id)
+                    patchActualHoursBestEffort(accessToken, serverId, entry.actualHours)
+                    RemoteProdSyncResult.Synced(
+                        serverId = serverId,
+                        version = res.optInt("version", entry.version),
+                        duplicate = true,
+                    )
+                }
                 "CONFLICT" -> {
                     val srv = res.optJSONObject("server_row")
                     RemoteProdSyncResult.Conflict(
@@ -511,6 +524,21 @@ object SupabaseRemoteClient {
                 else -> RemoteProdSyncResult.Failed("Unexpected RPC response: ${body.take(100)}")
             }
         }.getOrElse { RemoteProdSyncResult.Failed(it.message ?: "Network error") }
+    }
+
+    private fun patchActualHoursBestEffort(accessToken: String, serverId: String, actualHours: Double?) {
+        val validHours = actualHours?.takeIf { it.isFinite() && it > 0.0 && it <= 24.0 } ?: return
+        runCatching {
+            val patchPayload = JSONObject().put("actual_hours", validHours)
+            val patchReq = Request.Builder()
+                .url("$baseUrl/rest/v1/hourly_production?id=eq.${enc(serverId)}")
+                .addHeader("apikey", anonKey)
+                .addHeader("Authorization", "Bearer $accessToken")
+                .addHeader("Content-Type", "application/json")
+                .patch(patchPayload.toString().toRequestBody(jsonMedia))
+                .build()
+            execute(patchReq) // Ignore HTTP 400/404 if migration 013 isn't applied yet
+        }
     }
 
     suspend fun deleteHourlyProduction(accessToken: String, entryId: String): Result<Unit> =

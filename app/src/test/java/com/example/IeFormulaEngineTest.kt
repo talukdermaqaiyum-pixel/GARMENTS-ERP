@@ -659,6 +659,34 @@ class IeFormulaEngineTest {
         assertEquals(IeFormulaEngine.ForecastPaceSource.SLIPPED_START, delayed.paceSource)
         assertTrue(delayed.isBehindPlan)
     }
+
+    @Test
+    fun testGap4_actualHoursOtTracking() {
+        // Null falls back to shift default for FULL_DAY / DAY-TOTAL, and 1.0h for hourly slots
+        assertEquals(10.0, IeFormulaEngine.entryWorkingHours(IeFormulaEngine.FULL_DAY_SLOT, 10.0, null), 0.001)
+        assertEquals(8.0, IeFormulaEngine.entryWorkingHours("DAY-TOTAL", 8.0, null), 0.001)
+        assertEquals(1.0, IeFormulaEngine.entryWorkingHours("08:00-09:00", 10.0, null), 0.001)
+
+        // Explicit actualHours overrides shift default (12h OT, 8h short day, 11.5h OT)
+        assertEquals(12.0, IeFormulaEngine.entryWorkingHours(IeFormulaEngine.FULL_DAY_SLOT, 10.0, 12.0), 0.001)
+        assertEquals(8.0, IeFormulaEngine.entryWorkingHours(IeFormulaEngine.FULL_DAY_SLOT, 10.0, 8.0), 0.001)
+        assertEquals(11.5, IeFormulaEngine.entryWorkingHours(IeFormulaEngine.FULL_DAY_SLOT, 10.0, 11.5), 0.001)
+
+        // Invalid values safely fall back
+        assertEquals(10.0, IeFormulaEngine.entryWorkingHours(IeFormulaEngine.FULL_DAY_SLOT, 10.0, 0.0), 0.001)
+        assertEquals(1.0, IeFormulaEngine.entryWorkingHours("08:00-09:00", 10.0, -3.0), 0.001)
+
+        // Efficiency impact: 600 pcs @ SMV 18, 35M — 10h default (~51.4%) vs 12h OT (~42.9%)
+        val earned = IeFormulaEngine.earnedMinutes(600, 18.0)
+        val gross10 = IeFormulaEngine.grossAvailableMinutes(35, IeFormulaEngine.entryWorkingHours(IeFormulaEngine.FULL_DAY_SLOT, 10.0, null))
+        val gross12 = IeFormulaEngine.grossAvailableMinutes(35, IeFormulaEngine.entryWorkingHours(IeFormulaEngine.FULL_DAY_SLOT, 10.0, 12.0))
+        val eff10 = IeFormulaEngine.grossEfficiencyPct(earned, gross10)
+        val eff12 = IeFormulaEngine.grossEfficiencyPct(earned, gross12)
+        assertTrue(eff10 > 51.0 && eff10 < 52.0)
+        assertTrue(eff12 > 42.0 && eff12 < 43.0)
+        assertTrue(eff12 < eff10)
+    }
 }
+
 
 

@@ -536,6 +536,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         nptMin: Int,
         nptReason: String?,
         remarks: String,
+        actualHours: Double? = null,
     ) {
         val state = uiState.value
         val isAllocatedToLine = state.plans.any { it.lineId == line.id && it.orderStyleId == order.id }
@@ -603,6 +604,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             nptMin = nptMin.coerceAtLeast(0),
             nptReasonName = if (nptMin > 0) nptReason else null,
             remarks = remarks.trim(),
+            actualHours = actualHours?.takeIf { it.isFinite() && it > 0.0 && it <= 24.0 },
             version = (existing?.version ?: 0) + 1,
             syncStatus = SyncStatus.PENDING,
             enteredBy = actor,

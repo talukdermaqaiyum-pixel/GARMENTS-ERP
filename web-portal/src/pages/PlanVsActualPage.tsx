@@ -138,7 +138,7 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
           dayLogs.forEach((e) => {
             if (isFullDaySlot(e.hour_slot)) hasDaily = true;
             else hasHourly = true;
-            const hrs = entryWorkingHours(e.hour_slot, shiftHours);
+            const hrs = entryWorkingHours(e.hour_slot, shiftHours, e.actual_hours);
             earned += earnedMinutes(e.good_qty, smv);
             gross += grossAvailableMinutes(directManpower(e.operators, e.helpers), hrs);
             npt += e.npt_min;

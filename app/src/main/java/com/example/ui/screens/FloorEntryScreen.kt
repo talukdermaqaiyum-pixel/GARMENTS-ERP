@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -40,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.HourlyProductionEntity
 import com.example.data.OrderStyleEntity
@@ -84,6 +86,7 @@ fun FloorEntryScreen(
     onSaveEntry: (
         line: SewingLineEntity, order: OrderStyleEntity, hourSlot: String,
         goodQty: Int, operators: Int, helpers: Int, nptMin: Int, nptReason: String?, remarks: String,
+        actualHours: Double?,
     ) -> Unit,
     onDeleteEntry: (HourlyProductionEntity) -> Unit,
 ) {
@@ -111,6 +114,12 @@ fun FloorEntryScreen(
     var nptMin by remember { mutableIntStateOf(0) }
     var selectedNptReason by remember { mutableStateOf<String?>(null) }
     var remarks by remember { mutableStateOf("") }
+    var actualHoursText by remember { mutableStateOf("") }
+
+    val parsedHoursNum = actualHoursText.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+    val actualHoursInvalid = isFullDayMode && actualHoursText.trim().isNotEmpty() &&
+        (parsedHoursNum == null || !parsedHoursNum.isFinite() || parsedHoursNum <= 0.0 || parsedHoursNum > 24.0)
+    val parsedActualHours = if (isFullDayMode && !actualHoursInvalid) parsedHoursNum else null
 
     val canWrite = RbacPolicy.canWriteProduction(state.currentRole)
     val std = selectedOrder?.let { state.latestStandardForOrder(it.id) }
@@ -378,6 +387,27 @@ fun FloorEntryScreen(
                                 FilterChip(selected = hourSlot == s, onClick = { hourSlot = s }, label = { Text(s) })
                             }
                         }
+                    } else {
+                        val effHours = IeFormulaEngine.entryWorkingHours(
+                            IeFormulaEngine.FULL_DAY_SLOT,
+                            shiftHours,
+                            parsedActualHours,
+                        )
+                        val otNote = when {
+                            actualHoursInvalid -> "Enter 0.5–24 hours"
+                            effHours > 8.0 -> "Includes +${FormatUtils.num(effHours - 8.0)}h OT (blank = default ${FormatUtils.num(shiftHours)}h)"
+                            else -> "Regular hours (blank = default ${FormatUtils.num(shiftHours)}h)"
+                        }
+                        OutlinedTextField(
+                            value = actualHoursText,
+                            onValueChange = { actualHoursText = it },
+                            label = { Text("Actual Working Hours incl. OT (default ${FormatUtils.num(shiftHours)}h)") },
+                            supportingText = { Text(otNote, color = if (actualHoursInvalid) StatusDangerText else InkMuted) },
+                            isError = actualHoursInvalid,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth().testTag("floor_actual_hours_input"),
+                        )
                     }
 
                     FloorStepper(
@@ -502,12 +532,13 @@ fun FloorEntryScreen(
                             "Save Offline to Room Queue"
                         },
                         icon = Icons.Filled.Save,
-                        enabled = canWrite && selectedLine != null && selectedOrder != null && isAllocatedToLine && sameDayConflictCount == 0 && lineInputCheck.valid,
+                        enabled = canWrite && selectedLine != null && selectedOrder != null && isAllocatedToLine && sameDayConflictCount == 0 && lineInputCheck.valid && !actualHoursInvalid,
                         onClick = {
                             val l = selectedLine ?: return@PrimaryActionButton
                             val o = selectedOrder ?: return@PrimaryActionButton
-                            onSaveEntry(l, o, effectiveSlot, goodQty, operators, helpers, nptMin, selectedNptReason, remarks)
+                            onSaveEntry(l, o, effectiveSlot, goodQty, operators, helpers, nptMin, selectedNptReason, remarks, parsedActualHours)
                             remarks = ""
+                            actualHoursText = ""
                         },
                         modifier = Modifier.fillMaxWidth().testTag("save_floor_entry_btn"),
                     )
@@ -540,8 +571,11 @@ fun FloorEntryScreen(
                                         )
                                         StatusPill(entry.syncStatus, syncStatusTone(entry.syncStatus))
                                     }
+                                    val hrsLabel = entry.actualHours?.let { h ->
+                                        " · ${FormatUtils.num(h)}h${if (h > 8.0) " OT" else ""}"
+                                    } ?: ""
                                     Text(
-                                        "Good: ${FormatUtils.intComma(entry.goodQty)} pcs · M=${entry.operators + entry.helpers} (${entry.operators}+${entry.helpers}) · NPT ${entry.nptMin}m${entry.nptReasonName?.let { " ($it)" } ?: ""}",
+                                        "Good: ${FormatUtils.intComma(entry.goodQty)} pcs · M=${entry.operators + entry.helpers} (${entry.operators}+${entry.helpers})$hrsLabel · NPT ${entry.nptMin}m${entry.nptReasonName?.let { " ($it)" } ?: ""}",
                                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                         color = InkMuted,
                                     )

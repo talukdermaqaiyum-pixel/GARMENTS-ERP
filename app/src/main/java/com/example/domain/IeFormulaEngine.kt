@@ -421,8 +421,16 @@ object IeFormulaEngine {
 
     const val FULL_DAY_SLOT = "FULL_DAY"
 
-    fun entryWorkingHours(hourSlot: String, shiftHours: Double = 10.0): Double =
-        if (hourSlot == FULL_DAY_SLOT || hourSlot == "DAY-TOTAL") shiftHours.coerceAtLeast(1.0) else 1.0
+    fun entryWorkingHours(
+        hourSlot: String,
+        shiftHours: Double = 10.0,
+        actualHours: Double? = null,
+    ): Double =
+        when {
+            actualHours != null && actualHours.isFinite() && actualHours > 0.0 -> actualHours
+            hourSlot == FULL_DAY_SLOT || hourSlot == "DAY-TOTAL" -> shiftHours.coerceAtLeast(1.0)
+            else -> 1.0
+        }
 
     data class WipBalances(
         val cutQty: Int,

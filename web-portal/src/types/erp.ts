@@ -171,6 +171,7 @@ export interface HourlyProduction {
   npt_min: number;
   npt_reason_name: string | null;
   remarks: string;
+  actual_hours?: number | null;
   version: number;
   sync_status?: 'SYNCED' | 'PENDING';
 }

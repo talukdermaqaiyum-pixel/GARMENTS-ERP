@@ -74,7 +74,7 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
         let hlpHours = 0;
         let gross = 0;
         prod.forEach((e) => {
-          const hrs = entryWorkingHours(e.hour_slot, getShiftHours(e.line_id, e.order_style_id));
+          const hrs = entryWorkingHours(e.hour_slot, getShiftHours(e.line_id, e.order_style_id), e.actual_hours);
           totalHours += hrs;
           opHours += e.operators * hrs;
           hlpHours += e.helpers * hrs;

@@ -246,6 +246,10 @@ export default function App() {
       npt_min: Number(p.npt_min),
       npt_reason_name: p.npt_reason_id ? nptReasonById.get(p.npt_reason_id) ?? null : null,
       remarks: p.remarks ?? '',
+      actual_hours:
+        p.actual_hours != null && Number.isFinite(Number(p.actual_hours)) && Number(p.actual_hours) > 0
+          ? Number(p.actual_hours)
+          : null,
       version: Number(p.version),
       sync_status: 'SYNCED',
     }));
@@ -1347,24 +1351,43 @@ export default function App() {
       : null;
 
     if (isSupabaseConfigured && supabase && entry.sync_status !== 'PENDING') {
+      const normalizedActualHours =
+        entry.actual_hours != null && Number.isFinite(entry.actual_hours) && entry.actual_hours > 0 && entry.actual_hours <= 24
+          ? Number(entry.actual_hours)
+          : null;
+      const isMissingActualHoursCol = (err: { code?: string; message?: string } | null) =>
+        Boolean(
+          err &&
+            (err.code === '42703' ||
+              err.code === 'PGRST204' ||
+              (err.message ?? '').toLowerCase().includes('actual_hours')),
+        );
       if (existingSlot) {
         // Direct UPDATE avoids upsert_offline_production_log returning CONFLICT on matching client_sync_id
-        const { error: updErr } = await supabase
+        const baseUpdate = {
+          line_id: entry.line_id,
+          order_style_id: entry.order_style_id,
+          date: entry.date,
+          hour_slot: entry.hour_slot,
+          good_qty: entry.good_qty,
+          operators: entry.operators,
+          helpers: entry.helpers,
+          npt_min: entry.npt_min,
+          npt_reason_id: nptReasonId,
+          remarks: entry.remarks,
+          version: existingSlot.version + 1,
+        };
+        let { error: updErr } = await supabase
           .from('hourly_production')
-          .update({
-            line_id: entry.line_id,
-            order_style_id: entry.order_style_id,
-            date: entry.date,
-            hour_slot: entry.hour_slot,
-            good_qty: entry.good_qty,
-            operators: entry.operators,
-            helpers: entry.helpers,
-            npt_min: entry.npt_min,
-            npt_reason_id: nptReasonId,
-            remarks: entry.remarks,
-            version: existingSlot.version + 1,
-          })
+          .update({ ...baseUpdate, actual_hours: normalizedActualHours })
           .eq('id', existingSlot.id);
+        if (isMissingActualHoursCol(updErr)) {
+          const retry = await supabase
+            .from('hourly_production')
+            .update(baseUpdate)
+            .eq('id', existingSlot.id);
+          updErr = retry.error;
+        }
         if (updErr) {
           alert(updErr.message);
           return false;
@@ -1394,6 +1417,21 @@ export default function App() {
             await loadFromSupabase(profile);
           }
           return false;
+        }
+        if (
+          normalizedActualHours != null &&
+          rpcRes &&
+          typeof rpcRes === 'object' &&
+          'id' in rpcRes &&
+          typeof (rpcRes as { id?: unknown }).id === 'string'
+        ) {
+          const { error: hrsErr } = await supabase
+            .from('hourly_production')
+            .update({ actual_hours: normalizedActualHours })
+            .eq('id', (rpcRes as { id: string }).id);
+          if (hrsErr && !isMissingActualHoursCol(hrsErr)) {
+            console.warn('Could not update actual_hours:', hrsErr.message);
+          }
         }
       }
       if (targetOrder && nextStatus && targetOrder.status !== nextStatus) {
@@ -1520,7 +1558,7 @@ export default function App() {
         const nptReasonId = entry.npt_reason_name
           ? nptReasonIdByName[entry.npt_reason_name.toLowerCase()] ?? null
           : null;
-        const { error } = await supabase.rpc('upsert_offline_production_log', {
+        const { data: rpcRes, error } = await supabase.rpc('upsert_offline_production_log', {
           p_client_sync_id: entry.client_sync_id,
           p_line_id: entry.line_id,
           p_order_style_id: entry.order_style_id,
@@ -1537,6 +1575,26 @@ export default function App() {
         if (error) {
           failed++;
           setSyncError(`Pending sync error (${entry.hour_slot}): ${error.message}`);
+        } else if (
+          entry.actual_hours != null &&
+          Number.isFinite(entry.actual_hours) &&
+          entry.actual_hours > 0 &&
+          entry.actual_hours <= 24 &&
+          rpcRes &&
+          typeof rpcRes === 'object' &&
+          'id' in rpcRes &&
+          typeof (rpcRes as { id?: unknown }).id === 'string'
+        ) {
+          const { error: hrsErr } = await supabase
+            .from('hourly_production')
+            .update({ actual_hours: Number(entry.actual_hours) })
+            .eq('id', (rpcRes as { id: string }).id);
+          if (hrsErr) {
+            const msg = (hrsErr.message ?? '').toLowerCase();
+            if (hrsErr.code !== '42703' && hrsErr.code !== 'PGRST204' && !msg.includes('actual_hours')) {
+              console.warn('Could not sync actual_hours:', hrsErr.message);
+            }
+          }
         }
       }
       if (failed === 0) {

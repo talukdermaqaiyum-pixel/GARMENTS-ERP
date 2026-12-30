@@ -101,6 +101,7 @@ export const FloorOpsPage: React.FC<Props> = ({
   const [nptMin, setNptMin] = useState(0);
   const [nptReason, setNptReason] = useState(NPT_REASON_CATALOG[0]);
   const [remarks, setRemarks] = useState('');
+  const [actualHoursInput, setActualHoursInput] = useState('');
 
   // Table filters
   const [dateScope, setDateScope] = useState<'selected' | 'all'>('selected');
@@ -277,7 +278,21 @@ export const FloorOpsPage: React.FC<Props> = ({
   );
 
   const m = directManpower(operators, helpers);
-  const activeHours = entryWorkingHours(activeSlot, planInfo.shiftHours);
+  const rawActualHours = actualHoursInput.trim();
+  const parsedActualHoursNum = rawActualHours === '' ? NaN : Number(rawActualHours);
+  const actualHoursInvalid =
+    entryMode === 'daily' &&
+    rawActualHours !== '' &&
+    (!Number.isFinite(parsedActualHoursNum) || parsedActualHoursNum <= 0 || parsedActualHoursNum > 24);
+  const parsedActualHours =
+    entryMode === 'daily' &&
+    rawActualHours !== '' &&
+    Number.isFinite(parsedActualHoursNum) &&
+    parsedActualHoursNum > 0 &&
+    parsedActualHoursNum <= 24
+      ? Number(parsedActualHoursNum.toFixed(2))
+      : null;
+  const activeHours = entryWorkingHours(activeSlot, planInfo.shiftHours, parsedActualHours);
   const gross = grossAvailableMinutes(m, activeHours);
   const nptExceedsGross = nptMin > gross;
   const net = netAvailableMinutes(gross, nptMin);
@@ -355,7 +370,7 @@ export const FloorOpsPage: React.FC<Props> = ({
       totalQty += p.good_qty;
       totalNpt += p.npt_min;
       const info = getPlanTarget(p.line_id, p.order_style_id, p.date);
-      const hrs = entryWorkingHours(p.hour_slot, info.shiftHours);
+      const hrs = entryWorkingHours(p.hour_slot, info.shiftHours, p.actual_hours);
       const gr = grossAvailableMinutes(directManpower(p.operators, p.helpers), hrs);
       earnedSum += earnedMinutes(p.good_qty, info.smv);
       netSum += netAvailableMinutes(gr, p.npt_min);
@@ -366,6 +381,7 @@ export const FloorOpsPage: React.FC<Props> = ({
   const resetEdit = () => {
     setEditingId(null);
     setRemarks('');
+    setActualHoursInput('');
   };
 
   const handleLineChange = (newLineId: string) => {
@@ -394,6 +410,7 @@ export const FloorOpsPage: React.FC<Props> = ({
     setNptMin(row.npt_min);
     setNptReason(row.npt_reason_name ?? NPT_REASON_CATALOG[0]);
     setRemarks(row.remarks ?? '');
+    setActualHoursInput(row.actual_hours != null ? String(row.actual_hours) : '');
     formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -410,7 +427,7 @@ export const FloorOpsPage: React.FC<Props> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWrite || nptExceedsGross || !isAssignedToLine || !orderId || sameDayConflictCount > 0 || !lineInputCheck.valid) return;
+    if (!canWrite || nptExceedsGross || actualHoursInvalid || !isAssignedToLine || !orderId || sameDayConflictCount > 0 || !lineInputCheck.valid) return;
     const syncId =
       typeof crypto !== 'undefined' && 'randomUUID' in crypto
         ? crypto.randomUUID()
@@ -428,6 +445,7 @@ export const FloorOpsPage: React.FC<Props> = ({
         npt_min: Math.max(0, nptMin),
         npt_reason_name: nptMin > 0 ? nptReason : null,
         remarks: remarks.trim(),
+        actual_hours: parsedActualHours,
         sync_status: offlineMode ? 'PENDING' : 'SYNCED',
       },
       editingId ?? existingSlot?.id,
@@ -679,13 +697,32 @@ export const FloorOpsPage: React.FC<Props> = ({
                 </select>
               </label>
             ) : (
-              <div className="block">
-                <span className="font-semibold text-slate-700">Slot / Shift Hours</span>
-                <div className="mt-1 flex min-h-[38px] items-center justify-between rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 font-bold text-teal-900">
-                  <span>Daily Total</span>
-                  <span className="tnum text-[11px]">{planInfo.shiftHours}h shift</span>
-                </div>
-              </div>
+              <label className="block">
+                <span className="flex items-center justify-between font-semibold text-slate-700">
+                  <span>Actual Hours (incl. OT)</span>
+                  <span className="tnum text-[10px] font-bold text-teal-700">
+                    {actualHoursInvalid
+                      ? '0.5–24h only'
+                      : activeHours > 8
+                        ? `+${Number((activeHours - 8).toFixed(2))}h OT`
+                        : 'Regular'}
+                  </span>
+                </span>
+                <input
+                  type="number"
+                  min={0.5}
+                  max={24}
+                  step={0.5}
+                  placeholder={`Default ${planInfo.shiftHours}h`}
+                  value={actualHoursInput}
+                  onChange={(e) => setActualHoursInput(e.target.value)}
+                  className={`tnum mt-1 w-full rounded-lg border px-3 py-2 font-bold ${
+                    actualHoursInvalid
+                      ? 'border-red-400 bg-red-50 text-red-700'
+                      : 'border-teal-200 bg-teal-50/50 text-teal-950'
+                  }`}
+                />
+              </label>
             )}
 
             <label className="block">
@@ -829,7 +866,7 @@ export const FloorOpsPage: React.FC<Props> = ({
           {canWrite && (
             <button
               type="submit"
-              disabled={nptExceedsGross || !isAssignedToLine || !orderId || sameDayConflictCount > 0 || !lineInputCheck.valid}
+              disabled={nptExceedsGross || actualHoursInvalid || !isAssignedToLine || !orderId || sameDayConflictCount > 0 || !lineInputCheck.valid}
               className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#087F8C] text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
@@ -1056,7 +1093,7 @@ export const FloorOpsPage: React.FC<Props> = ({
                 const line = data.lines.find((l) => l.id === p.line_id);
                 const ord = data.orders.find((o) => o.id === p.order_style_id);
                 const info = getPlanTarget(p.line_id, p.order_style_id, p.date);
-                const hrs = entryWorkingHours(p.hour_slot, info.shiftHours);
+                const hrs = entryWorkingHours(p.hour_slot, info.shiftHours, p.actual_hours);
                 const pm = directManpower(p.operators, p.helpers);
                 const pGross = grossAvailableMinutes(pm, hrs);
                 const pNet = netAvailableMinutes(pGross, p.npt_min);
@@ -1078,7 +1115,14 @@ export const FloorOpsPage: React.FC<Props> = ({
                     <td className="tnum px-4 py-2.5">
                       {p.operators}+{p.helpers} = {pm}
                     </td>
-                    <td className="tnum px-4 py-2.5 text-right text-slate-600">{hrs}h</td>
+                    <td className="tnum px-4 py-2.5 text-right text-slate-600 whitespace-nowrap">
+                      {hrs}h
+                      {p.actual_hours != null && isDaily && (
+                        <span className="ml-1 rounded bg-teal-50 px-1 py-0.5 text-[9px] font-bold text-teal-700">
+                          {hrs > 8 ? `OT` : `ACT`}
+                        </span>
+                      )}
+                    </td>
                     <td className="tnum px-4 py-2.5 text-right font-bold text-emerald-700">
                       {fmtPct(pEff)}
                     </td>

@@ -161,6 +161,7 @@ data class HourlyProductionEntity(
     val nptMin: Int,
     val nptReasonName: String? = null,
     val remarks: String = "",
+    val actualHours: Double? = null,
     val version: Int = 1,
     val syncStatus: String = SyncStatus.PENDING,
     val serverSnapshot: String? = null,

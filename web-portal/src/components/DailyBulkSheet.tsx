@@ -5,6 +5,7 @@ import {
   FULL_DAY_SLOT,
   directManpower,
   earnedMinutes,
+  entryWorkingHours,
   fmtInt,
   fmtPct,
   grossAvailableMinutes,
@@ -18,6 +19,7 @@ import { sumOrderWipStageQty, validateProductionLineInput } from '../lib/orderLi
 interface BulkRowDraft {
   orderId: string;
   goodQty: string;
+  actualHours: string;
   operators: number;
   helpers: number;
   nptMin: number;
@@ -85,6 +87,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
         next[line.id] = {
           orderId: existingDaily.order_style_id,
           goodQty: String(existingDaily.good_qty),
+          actualHours: existingDaily.actual_hours != null ? String(existingDaily.actual_hours) : '',
           operators: existingDaily.operators,
           helpers: existingDaily.helpers,
           nptMin: existingDaily.npt_min,
@@ -96,6 +99,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
         next[line.id] = {
           orderId: pickDefaultOrder(line.id),
           goodQty: '',
+          actualHours: '',
           operators: line.std_operators,
           helpers: line.std_helpers,
           nptMin: 0,
@@ -164,8 +168,16 @@ export const DailyBulkSheet: React.FC<Props> = ({
     if (countHourlyConflicts(lineId, row.orderId) > 0) return 'invalid';
     const qtyNum = row.goodQty.trim() === '' ? NaN : Number(row.goodQty);
     if (!Number.isFinite(qtyNum) || qtyNum < 0) return 'invalid';
+    const rawHrs = row.actualHours.trim();
+    let parsedHrs: number | null = null;
+    if (rawHrs !== '') {
+      const hrsNum = Number(rawHrs);
+      if (!Number.isFinite(hrsNum) || hrsNum <= 0 || hrsNum > 24) return 'invalid';
+      parsedHrs = Number(hrsNum.toFixed(2));
+    }
     const info = getPlanTarget(lineId, row.orderId, selectedDate);
-    const gross = grossAvailableMinutes(directManpower(row.operators, row.helpers), info.shiftHours);
+    const effectiveHrs = entryWorkingHours(FULL_DAY_SLOT, info.shiftHours, parsedHrs);
+    const gross = grossAvailableMinutes(directManpower(row.operators, row.helpers), effectiveHrs);
     if (row.nptMin > gross) return 'invalid';
 
     const existing = findExistingDaily(lineId, row.orderId);
@@ -184,6 +196,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
         npt_min: Math.max(0, row.nptMin),
         npt_reason_name: row.nptMin > 0 ? row.nptReason : null,
         remarks: row.remarks.trim(),
+        actual_hours: parsedHrs,
         sync_status: offlineMode ? 'PENDING' : 'SYNCED',
       },
       existing?.id,
@@ -249,7 +262,14 @@ export const DailyBulkSheet: React.FC<Props> = ({
       if (row.goodQty.trim() !== '') {
         enteredLines++;
         totalQty += qty;
-        const gross = grossAvailableMinutes(directManpower(row.operators, row.helpers), info.shiftHours);
+        const rawHrs = row.actualHours.trim();
+        const hrsVal = rawHrs === '' ? null : Number(rawHrs);
+        const effHrs = entryWorkingHours(
+          FULL_DAY_SLOT,
+          info.shiftHours,
+          hrsVal != null && Number.isFinite(hrsVal) && hrsVal > 0 && hrsVal <= 24 ? hrsVal : null,
+        );
+        const gross = grossAvailableMinutes(directManpower(row.operators, row.helpers), effHrs);
         totalEarned += earnedMinutes(qty, info.smv);
         totalNet += netAvailableMinutes(gross, row.nptMin);
       }
@@ -307,6 +327,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
               <th className="px-3 py-2.5 min-w-[180px]">Style / PO</th>
               <th className="px-3 py-2.5 text-right">Plan Target</th>
               <th className="px-3 py-2.5 w-28">Good Qty</th>
+              <th className="px-3 py-2.5 w-20">Hrs</th>
               <th className="px-3 py-2.5 w-20">Op</th>
               <th className="px-3 py-2.5 w-20">Hlp</th>
               <th className="px-3 py-2.5 w-24">NPT (m)</th>
@@ -322,8 +343,16 @@ export const DailyBulkSheet: React.FC<Props> = ({
               const existing = findExistingDaily(line.id, row.orderId);
               const hourlyConflict = countHourlyConflicts(line.id, row.orderId);
               const qtyNum = row.goodQty.trim() === '' ? 0 : Math.max(0, Number(row.goodQty) || 0);
+              const rawHrs = row.actualHours.trim();
+              const hrsNum = rawHrs === '' ? NaN : Number(rawHrs);
+              const hrsBad = rawHrs !== '' && (!Number.isFinite(hrsNum) || hrsNum <= 0 || hrsNum > 24);
+              const effHrs = entryWorkingHours(
+                FULL_DAY_SLOT,
+                info.shiftHours,
+                !hrsBad && rawHrs !== '' ? hrsNum : null,
+              );
               const m = directManpower(row.operators, row.helpers);
-              const gross = grossAvailableMinutes(m, info.shiftHours);
+              const gross = grossAvailableMinutes(m, effHrs);
               const nptBad = row.nptMin > gross;
               const net = netAvailableMinutes(gross, row.nptMin);
               const eff = row.goodQty.trim() === '' ? 0 : netEfficiencyPct(earnedMinutes(qtyNum, info.smv), net);
@@ -416,6 +445,21 @@ export const DailyBulkSheet: React.FC<Props> = ({
                   <td className="px-3 py-2.5">
                     <input
                       type="number"
+                      min={0.5}
+                      max={24}
+                      step={0.5}
+                      disabled={!canWrite || !isAllocated}
+                      placeholder={isAllocated ? String(info.shiftHours) : '—'}
+                      value={isAllocated ? row.actualHours : ''}
+                      onChange={(e) => updateRow(line.id, { actualHours: e.target.value })}
+                      className={`tnum w-full rounded-lg border px-2 py-1.5 disabled:bg-slate-50 ${
+                        hrsBad ? 'border-red-400 bg-red-50 text-red-700' : 'border-slate-200 bg-white'
+                      }`}
+                    />
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <input
+                      type="number"
                       min={0}
                       disabled={!canWrite || !isAllocated}
                       value={row.operators}
@@ -462,7 +506,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
                     {canWrite ? (
                       <button
                         type="button"
-                        disabled={saving || !isAllocated || !hasQty || nptBad || !row.orderId || hourlyConflict > 0 || Boolean(inputCheck && !inputCheck.valid)}
+                        disabled={saving || !isAllocated || !hasQty || nptBad || hrsBad || !row.orderId || hourlyConflict > 0 || Boolean(inputCheck && !inputCheck.valid)}
                         onClick={async () => {
                           setSaving(true);
                           try {

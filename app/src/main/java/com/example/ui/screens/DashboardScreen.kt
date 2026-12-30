@@ -111,7 +111,7 @@ fun DashboardScreen(
     val totalGrossMin = todayProd.sumOf { entry ->
         IeFormulaEngine.grossAvailableMinutes(
             IeFormulaEngine.directManpower(entry.operators, entry.helpers),
-            IeFormulaEngine.entryWorkingHours(entry.hourSlot, shiftHours),
+            IeFormulaEngine.entryWorkingHours(entry.hourSlot, shiftHours, entry.actualHours),
         )
     }
     val totalNptMin = todayProd.sumOf { it.nptMin.toDouble() }
@@ -224,7 +224,7 @@ fun DashboardScreen(
         val gross = lp.sumOf { e ->
             IeFormulaEngine.grossAvailableMinutes(
                 IeFormulaEngine.directManpower(e.operators, e.helpers),
-                IeFormulaEngine.entryWorkingHours(e.hourSlot, shiftHours),
+                IeFormulaEngine.entryWorkingHours(e.hourSlot, shiftHours, e.actualHours),
             )
         }
         val net = IeFormulaEngine.netAvailableMinutes(gross, lp.sumOf { it.nptMin.toDouble() })

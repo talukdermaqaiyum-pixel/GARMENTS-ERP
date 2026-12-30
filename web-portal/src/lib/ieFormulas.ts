@@ -560,10 +560,18 @@ export function isFullDaySlot(hourSlot: string): boolean {
 
 /**
  * Returns working hours represented by a production log entry:
- * - FULL_DAY daily summary entries count for the line's full shift net hours (default 10h)
+ * - If `actualHours` is provided (finite & > 0), use it directly (supports 8h, 10h, 11h, 12h OT, etc.)
+ * - Otherwise FULL_DAY daily summary entries count for the line's full shift net hours (default 10h)
  * - Hourly slot entries (e.g. "08:00-09:00") count for 1 hour
  */
-export function entryWorkingHours(hourSlot: string, shiftNetHours = 10): number {
+export function entryWorkingHours(
+  hourSlot: string,
+  shiftNetHours = 10,
+  actualHours?: number | null,
+): number {
+  if (actualHours != null && Number.isFinite(actualHours) && actualHours > 0) {
+    return actualHours;
+  }
   if (isFullDaySlot(hourSlot)) {
     return shiftNetHours > 0 ? shiftNetHours : 10;
   }
