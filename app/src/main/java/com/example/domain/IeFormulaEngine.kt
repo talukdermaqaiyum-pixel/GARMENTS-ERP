@@ -432,6 +432,8 @@ object IeFormulaEngine {
             else -> 1.0
         }
 
+    const val EXCESS_CUT_WARNING_PCT = 105.0
+
     data class WipBalances(
         val cutQty: Int,
         val inputQty: Int,
@@ -447,6 +449,17 @@ object IeFormulaEngine {
         val totalFloorWip: Int,
         val shipPct: Double,
         val hasOverflow: Boolean,
+        val cutPct: Double = 0.0,
+        val cutToShipPct: Double = 0.0,
+        val cutToShipLossQty: Int = 0,
+        val cutToShipLossPct: Double = 0.0,
+        val isExcessCut: Boolean = false,
+        val excessCutQty: Int = 0,
+        val rejectQty: Int = 0,
+        val rejectPctOfCut: Double = 0.0,
+        val netSellableAfterReject: Int = 0,
+        val effectiveShortfallRisk: Boolean = false,
+        val shortfallRiskQty: Int = 0,
     )
 
     fun computeWipBalances(
@@ -457,7 +470,9 @@ object IeFormulaEngine {
         finishQty: Int,
         packQty: Int,
         shipQty: Int,
+        rejectQty: Int = 0,
     ): WipBalances {
+        val safeReject = rejectQty.coerceAtLeast(0)
         val cutToInput = cutQty - inputQty
         val sewingWip = inputQty - sewQty
         val finishingWip = sewQty - finishQty
@@ -465,7 +480,17 @@ object IeFormulaEngine {
         val readyToShip = packQty - shipQty
         val totalWip = listOf(cutToInput, sewingWip, finishingWip, packingWip, readyToShip)
             .sumOf { it.coerceAtLeast(0) }
+        val cutPct = if (orderQty > 0) (cutQty.toDouble() / orderQty.toDouble()) * 100.0 else 0.0
         val shipPct = if (orderQty > 0) (shipQty.toDouble() / orderQty.toDouble()) * 100.0 else 0.0
+        val cutToShipPct = if (cutQty > 0) (shipQty.toDouble() / cutQty.toDouble()) * 100.0 else 0.0
+        val cutToShipLossQty = (cutQty - shipQty).coerceAtLeast(0)
+        val cutToShipLossPct = if (cutQty > 0) (cutToShipLossQty.toDouble() / cutQty.toDouble()) * 100.0 else 0.0
+        val isExcessCut = orderQty > 0 && cutPct > EXCESS_CUT_WARNING_PCT + EPSILON
+        val excessCutQty = if (orderQty > 0) (cutQty - orderQty).coerceAtLeast(0) else 0
+        val rejectPctOfCut = if (cutQty > 0) (safeReject.toDouble() / cutQty.toDouble()) * 100.0 else 0.0
+        val netSellable = (cutQty - safeReject).coerceAtLeast(0)
+        val shortfallRisk = orderQty > 0 && cutQty > 0 && netSellable < orderQty
+        val shortfallQty = if (shortfallRisk) orderQty - netSellable else 0
         val overflow = cutToInput < 0 || sewingWip < 0 || finishingWip < 0 || packingWip < 0 || readyToShip < 0
         return WipBalances(
             cutQty = cutQty,
@@ -482,6 +507,17 @@ object IeFormulaEngine {
             totalFloorWip = totalWip,
             shipPct = shipPct,
             hasOverflow = overflow,
+            cutPct = cutPct,
+            cutToShipPct = cutToShipPct,
+            cutToShipLossQty = cutToShipLossQty,
+            cutToShipLossPct = cutToShipLossPct,
+            isExcessCut = isExcessCut,
+            excessCutQty = excessCutQty,
+            rejectQty = safeReject,
+            rejectPctOfCut = rejectPctOfCut,
+            netSellableAfterReject = netSellable,
+            effectiveShortfallRisk = shortfallRisk,
+            shortfallRiskQty = shortfallQty,
         )
     }
 

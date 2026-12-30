@@ -674,6 +674,8 @@ export function computeCatchUpMetrics(params: {
   };
 }
 
+export const EXCESS_CUT_WARNING_PCT = 105;
+
 export interface WipBalances {
   cuttingWip: number;
   sewingWip: number;
@@ -684,6 +686,16 @@ export interface WipBalances {
   orderBalanceToShip: number;
   cutPct: number;
   shipPct: number;
+  cutToShipPct: number;
+  cutToShipLossQty: number;
+  cutToShipLossPct: number;
+  isExcessCut: boolean;
+  excessCutQty: number;
+  rejectQty: number;
+  rejectPctOfCut: number;
+  netSellableAfterReject: number;
+  effectiveShortfallRisk: boolean;
+  shortfallRiskQty: number;
   warningOverInput: boolean;
   warningOverSew: boolean;
   warningOverFinish: boolean;
@@ -694,6 +706,7 @@ export interface WipBalances {
 /**
  * Pure End-to-End Garments WIP Pipeline Calculator:
  *   Cutting -> Input -> Sewing (auto from floor logs) -> Finishing -> Packing -> Shipment
+ * Also computes Gap #5 metrics: Cut-to-Ship %, Excess Cut (>105%), and QC Reject shortfall risk.
  */
 export function computeWipBalances(params: {
   orderQty: number;
@@ -703,8 +716,10 @@ export function computeWipBalances(params: {
   finishing: number;
   packing: number;
   shipment: number;
+  rejectQty?: number;
 }): WipBalances {
   const { orderQty, cut, input, sewing, finishing, packing, shipment } = params;
+  const rejectQty = Math.max(0, params.rejectQty ?? 0);
   const cuttingWip = Math.max(0, cut - input);
   const sewingWip = Math.max(0, input - sewing);
   const finishingWip = Math.max(0, sewing - finishing);
@@ -712,6 +727,17 @@ export function computeWipBalances(params: {
   const exFactoryBalance = Math.max(0, packing - shipment);
   const totalFactoryWip = cuttingWip + sewingWip + finishingWip + packingWip;
   const orderBalanceToShip = Math.max(0, orderQty - shipment);
+  const cutPct = orderQty > 0 ? (cut / orderQty) * 100 : 0;
+  const shipPct = orderQty > 0 ? (shipment / orderQty) * 100 : 0;
+  const cutToShipPct = cut > 0 ? (shipment / cut) * 100 : 0;
+  const cutToShipLossQty = Math.max(0, cut - shipment);
+  const cutToShipLossPct = cut > 0 ? (cutToShipLossQty / cut) * 100 : 0;
+  const isExcessCut = orderQty > 0 && cutPct > EXCESS_CUT_WARNING_PCT + EPS;
+  const excessCutQty = orderQty > 0 ? Math.max(0, Math.round(cut - orderQty)) : 0;
+  const rejectPctOfCut = cut > 0 ? (rejectQty / cut) * 100 : 0;
+  const netSellableAfterReject = Math.max(0, cut - rejectQty);
+  const effectiveShortfallRisk = orderQty > 0 && cut > 0 && netSellableAfterReject < orderQty;
+  const shortfallRiskQty = effectiveShortfallRisk ? orderQty - netSellableAfterReject : 0;
   return {
     cuttingWip,
     sewingWip,
@@ -720,8 +746,18 @@ export function computeWipBalances(params: {
     exFactoryBalance,
     totalFactoryWip,
     orderBalanceToShip,
-    cutPct: orderQty > 0 ? (cut / orderQty) * 100 : 0,
-    shipPct: orderQty > 0 ? (shipment / orderQty) * 100 : 0,
+    cutPct,
+    shipPct,
+    cutToShipPct,
+    cutToShipLossQty,
+    cutToShipLossPct,
+    isExcessCut,
+    excessCutQty,
+    rejectQty,
+    rejectPctOfCut,
+    netSellableAfterReject,
+    effectiveShortfallRisk,
+    shortfallRiskQty,
     warningOverInput: cut > 0 && input > cut,
     warningOverSew: input > 0 && sewing > input,
     warningOverFinish: sewing > 0 && finishing > sewing,

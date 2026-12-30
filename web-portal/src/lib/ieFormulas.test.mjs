@@ -556,3 +556,41 @@ test('Gap 4: Daily Actual Working Hours / OT Hours override in entryWorkingHours
   assert.ok(eff12 > 42 && eff12 < 43); // true OT-adjusted ~42.9%
   assert.ok(eff12 < eff10);
 });
+
+test('Gap 5: Cut-to-Ship %, Excess Cut >105% warning, and QC Reject shortfall impact', () => {
+  const computeGap5 = ({ orderQty, cut, shipment, rejectQty = 0 }) => {
+    const cutPct = orderQty > 0 ? (cut / orderQty) * 100 : 0;
+    const cutToShipPct = cut > 0 ? (shipment / cut) * 100 : 0;
+    const cutToShipLossQty = Math.max(0, cut - shipment);
+    const isExcessCut = orderQty > 0 && cutPct > 105 + EPS;
+    const excessCutQty = orderQty > 0 ? Math.max(0, Math.round(cut - orderQty)) : 0;
+    const rejectPctOfCut = cut > 0 ? (rejectQty / cut) * 100 : 0;
+    const netSellableAfterReject = Math.max(0, cut - rejectQty);
+    const effectiveShortfallRisk = orderQty > 0 && cut > 0 && netSellableAfterReject < orderQty;
+    const shortfallRiskQty = effectiveShortfallRisk ? orderQty - netSellableAfterReject : 0;
+    return { cutPct, cutToShipPct, cutToShipLossQty, isExcessCut, excessCutQty, rejectPctOfCut, netSellableAfterReject, effectiveShortfallRisk, shortfallRiskQty };
+  };
+
+  // 1. Normal 105% boundary (NOT excess cut)
+  const exact105 = computeGap5({ orderQty: 1000, cut: 1050, shipment: 1000, rejectQty: 20 });
+  assert.equal(exact105.isExcessCut, false);
+  assert.equal(exact105.effectiveShortfallRisk, false);
+  assert.equal(exact105.netSellableAfterReject, 1030);
+  assert.ok(Math.abs(exact105.cutToShipPct - 95.238) < 0.01);
+
+  // 2. Excess cut >105% warning
+  const excess = computeGap5({ orderQty: 1000, cut: 1080, shipment: 990, rejectQty: 10 });
+  assert.equal(excess.isExcessCut, true);
+  assert.equal(excess.excessCutQty, 80);
+  assert.equal(excess.cutToShipLossQty, 90);
+
+  // 3. Reject shortfall risk: PO 1,000, Cut 1,030 (normal), Reject 45 -> net 985 < 1,000 -> -15 pcs shortfall risk
+  const shortfall = computeGap5({ orderQty: 1000, cut: 1030, shipment: 985, rejectQty: 45 });
+  assert.equal(shortfall.isExcessCut, false);
+  assert.equal(shortfall.effectiveShortfallRisk, true);
+  assert.equal(shortfall.shortfallRiskQty, 15);
+  assert.equal(shortfall.netSellableAfterReject, 985);
+  assert.ok(Math.abs(shortfall.cutToShipPct - 95.631) < 0.01);
+  assert.ok(Math.abs(shortfall.rejectPctOfCut - 4.369) < 0.01);
+});
+

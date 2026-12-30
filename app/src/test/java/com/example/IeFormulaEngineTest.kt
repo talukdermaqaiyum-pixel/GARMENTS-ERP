@@ -686,7 +686,42 @@ class IeFormulaEngineTest {
         assertTrue(eff12 > 42.0 && eff12 < 43.0)
         assertTrue(eff12 < eff10)
     }
+
+    @Test
+    fun testGap5_cutToShipExcessAndRejectImpact() {
+        // 1. Exact 105% boundary is NOT excess cut
+        val exact105 = IeFormulaEngine.computeWipBalances(
+            orderQty = 1_000, cutQty = 1_050, inputQty = 1_050, sewQty = 1_030,
+            finishQty = 1_010, packQty = 1_000, shipQty = 1_000, rejectQty = 20,
+        )
+        assertFalse(exact105.isExcessCut)
+        assertFalse(exact105.effectiveShortfallRisk)
+        assertEquals(1_030, exact105.netSellableAfterReject)
+        assertEquals(95.24, exact105.cutToShipPct, 0.01)
+
+        // 2. Excess cut >105% warning
+        val excess = IeFormulaEngine.computeWipBalances(
+            orderQty = 1_000, cutQty = 1_080, inputQty = 1_060, sewQty = 1_020,
+            finishQty = 1_000, packQty = 995, shipQty = 990, rejectQty = 10,
+        )
+        assertTrue(excess.isExcessCut)
+        assertEquals(80, excess.excessCutQty)
+        assertEquals(90, excess.cutToShipLossQty)
+
+        // 3. Reject shortfall risk: PO 1,000, Cut 1,030, Reject 45 -> net 985 < 1,000 (-15 pcs)
+        val shortfall = IeFormulaEngine.computeWipBalances(
+            orderQty = 1_000, cutQty = 1_030, inputQty = 1_030, sewQty = 985,
+            finishQty = 985, packQty = 985, shipQty = 985, rejectQty = 45,
+        )
+        assertFalse(shortfall.isExcessCut)
+        assertTrue(shortfall.effectiveShortfallRisk)
+        assertEquals(15, shortfall.shortfallRiskQty)
+        assertEquals(985, shortfall.netSellableAfterReject)
+        assertEquals(95.63, shortfall.cutToShipPct, 0.01)
+        assertEquals(4.37, shortfall.rejectPctOfCut, 0.01)
+    }
 }
+
 
 
 

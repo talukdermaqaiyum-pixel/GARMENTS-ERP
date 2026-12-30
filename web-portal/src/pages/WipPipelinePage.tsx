@@ -28,7 +28,7 @@ import type {
   UserRole,
   WipStageLog,
 } from '../types/erp';
-import { computeWipBalances, fmtInt, fmtPct } from '../lib/ieFormulas';
+import { EXCESS_CUT_WARNING_PCT, computeWipBalances, fmtInt, fmtPct } from '../lib/ieFormulas';
 import { validateWipStageSave } from '../lib/orderLifecycle';
 import { downloadCsv } from '../lib/exportCsv';
 import { TODAY_ISO } from '../data/seedData';
@@ -116,6 +116,9 @@ export const WipPipelinePage: React.FC<Props> = ({
       const finishing = sumStage('FINISHING');
       const packing = sumStage('PACKING');
       const shipment = sumStage('SHIPMENT');
+      const rejectQty = data.qc
+        .filter((q) => q.order_style_id === ord.id)
+        .reduce((s, q) => s + q.reject_qty, 0);
       const balances = computeWipBalances({
         orderQty: ord.qty,
         cut,
@@ -124,13 +127,14 @@ export const WipPipelinePage: React.FC<Props> = ({
         finishing,
         packing,
         shipment,
+        rejectQty,
       });
       const matrixQty = data.poColorSizes
         .filter((c) => c.order_style_id === ord.id)
         .reduce((s, c) => s + c.qty, 0);
-      return { ord, cut, input, sewing, finishing, packing, shipment, balances, matrixQty };
+      return { ord, cut, input, sewing, finishing, packing, shipment, rejectQty, balances, matrixQty };
     });
-  }, [data.orders, data.wipLogs, data.production, data.poColorSizes]);
+  }, [data.orders, data.wipLogs, data.production, data.qc, data.poColorSizes]);
 
   const totals = useMemo(() => {
     const t = orderSummaries.reduce(
@@ -141,10 +145,13 @@ export const WipPipelinePage: React.FC<Props> = ({
         acc.finishing += r.finishing;
         acc.packing += r.packing;
         acc.shipment += r.shipment;
+        acc.rejectQty += r.rejectQty;
         acc.cuttingWip += r.balances.cuttingWip;
         acc.sewingWip += r.balances.sewingWip;
         acc.finPackWip += r.balances.finishingWip + r.balances.packingWip;
         acc.ready += r.balances.exFactoryBalance;
+        if (r.balances.isExcessCut) acc.excessCutCount += 1;
+        if (r.balances.effectiveShortfallRisk) acc.shortfallRiskCount += 1;
         return acc;
       },
       {
@@ -154,13 +161,19 @@ export const WipPipelinePage: React.FC<Props> = ({
         finishing: 0,
         packing: 0,
         shipment: 0,
+        rejectQty: 0,
         cuttingWip: 0,
         sewingWip: 0,
         finPackWip: 0,
         ready: 0,
+        excessCutCount: 0,
+        shortfallRiskCount: 0,
       },
     );
-    return t;
+    return {
+      ...t,
+      cutToShipPct: t.cut > 0 ? (t.shipment / t.cut) * 100 : 0,
+    };
   }, [orderSummaries]);
 
   const funnelData = useMemo(
@@ -243,6 +256,24 @@ export const WipPipelinePage: React.FC<Props> = ({
     });
   }, [data.wipLogs, data.production, safeOrderId, editingId, stage, qty]);
 
+  const projectedCutWarning = useMemo(() => {
+    if (stage !== 'CUTTING') return null;
+    const ord = data.orders.find((o) => o.id === safeOrderId);
+    if (!ord || ord.qty <= 0) return null;
+    const otherCut = data.wipLogs
+      .filter((l) => l.order_style_id === safeOrderId && l.stage === 'CUTTING' && l.id !== editingId)
+      .reduce((s, l) => s + l.qty, 0);
+    const projectedCut = otherCut + Math.max(0, Math.round(qty || 0));
+    const pct = (projectedCut / ord.qty) * 100;
+    if (pct <= EXCESS_CUT_WARNING_PCT) return null;
+    return {
+      projectedCut,
+      orderQty: ord.qty,
+      pct,
+      excessQty: projectedCut - ord.qty,
+    };
+  }, [stage, data.orders, data.wipLogs, safeOrderId, editingId, qty]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWriteWip || !safeOrderId || qty < 0 || !wipValidation.valid) return;
@@ -280,6 +311,12 @@ export const WipPipelinePage: React.FC<Props> = ({
         'Ready Stock',
         'Balance to Ship',
         'Ship %',
+        'Cut %',
+        'Excess Cut (>105%)',
+        'QC Rejects',
+        'Cut-to-Ship %',
+        'Net After Reject',
+        'Shortfall Risk Qty',
       ],
       ...orderSummaries.map((r) => [
         r.ord.style_id,
@@ -299,6 +336,12 @@ export const WipPipelinePage: React.FC<Props> = ({
         r.balances.exFactoryBalance,
         r.balances.orderBalanceToShip,
         r.balances.shipPct.toFixed(1),
+        r.balances.cutPct.toFixed(1),
+        r.balances.isExcessCut ? `YES (+${r.balances.excessCutQty})` : 'NO',
+        r.balances.rejectQty,
+        r.balances.cutToShipPct.toFixed(1),
+        r.balances.netSellableAfterReject,
+        r.balances.shortfallRiskQty,
       ]),
     ]);
   };
@@ -394,7 +437,7 @@ export const WipPipelinePage: React.FC<Props> = ({
             <PastelKpiCard
               title="Total Cut / Cut WIP"
               value={`${fmtInt(totals.cut)} pcs`}
-              subtitle={`Waiting for line input: ${fmtInt(totals.cuttingWip)} pcs`}
+              subtitle={`Waiting input: ${fmtInt(totals.cuttingWip)} · Excess >105%: ${totals.excessCutCount}`}
               icon={<Scissors className="h-5 w-5" />}
               tone="teal"
               graphic="bars"
@@ -419,14 +462,25 @@ export const WipPipelinePage: React.FC<Props> = ({
             />
 
             <PastelKpiCard
-              title="Shipped / Ready Stock"
+              title="Shipped / Cut-to-Ship"
               value={`${fmtInt(totals.shipment)} pcs`}
-              subtitle={`Ready to ship: ${fmtInt(totals.ready)} pcs`}
+              subtitle={`C2S ${fmtPct(totals.cutToShipPct, 1)} · Rej ${fmtInt(totals.rejectQty)} · Ready ${fmtInt(totals.ready)}`}
               icon={<Truck className="h-5 w-5" />}
               tone="emerald"
               graphic="wave"
             />
           </div>
+
+          {(totals.excessCutCount > 0 || totals.shortfallRiskCount > 0) && (
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+              <span className="font-semibold">
+                {totals.excessCutCount > 0 && `${totals.excessCutCount} order(s) exceed ${EXCESS_CUT_WARNING_PCT}% cutting allowance.`}
+                {totals.excessCutCount > 0 && totals.shortfallRiskCount > 0 && ' · '}
+                {totals.shortfallRiskCount > 0 && `${totals.shortfallRiskCount} order(s) at shortfall risk after QC rejects (Cut − Reject < PO Qty).`}
+              </span>
+            </div>
+          )}
 
           {/* Full-width Stage Flow Chart */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -589,6 +643,16 @@ export const WipPipelinePage: React.FC<Props> = ({
                   </div>
                 )}
 
+                {projectedCutWarning && wipValidation.valid && (
+                  <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                    <span>
+                      <strong>Excess Cut Warning (&gt;{EXCESS_CUT_WARNING_PCT}%):</strong> Total Cut will reach{' '}
+                      <strong className="tnum">{fmtInt(projectedCutWarning.projectedCut)}</strong> pcs ({fmtPct(projectedCutWarning.pct, 1)} of PO {fmtInt(projectedCutWarning.orderQty)}, +{fmtInt(projectedCutWarning.excessQty)} pcs). Confirm fabric consumption / buyer tolerance before saving.
+                    </span>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-end gap-2 pt-2">
                   <button
                     type="button"
@@ -628,6 +692,7 @@ export const WipPipelinePage: React.FC<Props> = ({
                     <th className="px-3 py-3 text-right">Finish</th>
                     <th className="px-3 py-3 text-right">Pack</th>
                     <th className="px-3 py-3 text-right text-emerald-700">Ship</th>
+                    <th className="px-3 py-3 text-right">Cut→Ship / Rej</th>
                     <th className="px-3 py-3 text-right">Line WIP</th>
                     <th className="px-3 py-3 text-right">Ready Stock</th>
                     <th className="px-3 py-3 text-right">Bal to Ship</th>
@@ -655,8 +720,10 @@ export const WipPipelinePage: React.FC<Props> = ({
                           </div>
                         </td>
                         <td className="tnum px-3 py-3 text-right">
-                          <div className="font-semibold">{fmtInt(r.cut)}</div>
-                          <div className="text-[10px] text-slate-400">{fmtPct(b.cutPct, 0)}</div>
+                          <div className={`font-semibold ${b.isExcessCut ? 'text-amber-700' : ''}`}>{fmtInt(r.cut)}</div>
+                          <div className={`text-[10px] ${b.isExcessCut ? 'font-bold text-amber-700' : 'text-slate-400'}`}>
+                            {fmtPct(b.cutPct, 1)}{b.isExcessCut ? ' · Excess' : ''}
+                          </div>
                         </td>
                         <td className={`tnum px-3 py-3 text-right ${b.warningOverInput ? 'font-bold text-amber-700' : ''}`}>
                           {fmtInt(r.input)}
@@ -675,6 +742,18 @@ export const WipPipelinePage: React.FC<Props> = ({
                             {fmtInt(r.shipment)}
                           </div>
                           <div className="text-[10px] text-slate-400">{fmtPct(b.shipPct, 0)}</div>
+                        </td>
+                        <td className="tnum px-3 py-3 text-right whitespace-nowrap">
+                          <div className="font-bold text-slate-800">
+                            {r.cut > 0 ? fmtPct(b.cutToShipPct, 1) : '—'}
+                          </div>
+                          <div className={`text-[10px] ${b.effectiveShortfallRisk ? 'font-bold text-red-700' : b.rejectQty > 0 ? 'text-amber-700' : 'text-slate-400'}`}>
+                            {b.effectiveShortfallRisk
+                              ? `Short -${fmtInt(b.shortfallRiskQty)} (${fmtInt(b.rejectQty)} rej)`
+                              : b.rejectQty > 0
+                                ? `Rej ${fmtInt(b.rejectQty)} (${fmtPct(b.rejectPctOfCut, 1)})`
+                                : 'No rej'}
+                          </div>
                         </td>
                         <td className="tnum px-3 py-3 text-right font-semibold text-amber-700">
                           {fmtInt(b.sewingWip)}

@@ -184,6 +184,9 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
         const finishing = sumStage('FINISHING');
         const packing = sumStage('PACKING');
         const shipment = sumStage('SHIPMENT');
+        const rejectQty = data.qc
+          .filter((q) => q.order_style_id === o.id)
+          .reduce((s, q) => s + q.reject_qty, 0);
         const bal = computeWipBalances({
           orderQty: o.qty,
           cut,
@@ -192,10 +195,11 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
           finishing,
           packing,
           shipment,
+          rejectQty,
         });
-        return { order: o, cut, input, sewing, finishing, packing, shipment, bal };
+        return { order: o, cut, input, sewing, finishing, packing, shipment, rejectQty, bal };
       });
-  }, [data.orders, data.wipLogs, data.production]);
+  }, [data.orders, data.wipLogs, data.production, data.qc]);
 
   const machineAlerts = useMemo(() => {
     const obDemand = new Map<string, number>();
@@ -439,6 +443,7 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
                     <th className="border border-slate-300 px-2 py-1.5 text-right">Finish</th>
                     <th className="border border-slate-300 px-2 py-1.5 text-right">Pack</th>
                     <th className="border border-slate-300 px-2 py-1.5 text-right">Ship</th>
+                    <th className="border border-slate-300 px-2 py-1.5 text-right">Cut→Ship</th>
                     <th className="border border-slate-300 px-2 py-1.5 text-right">Floor WIP</th>
                   </tr>
                 </thead>
@@ -449,12 +454,18 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
                         {r.order.style_id} ({r.order.po_no})
                       </td>
                       <td className="tnum border border-slate-300 px-2 py-1.5 text-right">{fmtInt(r.order.qty)}</td>
-                      <td className="tnum border border-slate-300 px-2 py-1.5 text-right">{fmtInt(r.cut)}</td>
+                      <td className={`tnum border border-slate-300 px-2 py-1.5 text-right ${r.bal.isExcessCut ? 'font-bold text-amber-800' : ''}`}>
+                        {fmtInt(r.cut)}{r.bal.isExcessCut ? ` (${fmtPct(r.bal.cutPct, 0)})` : ''}
+                      </td>
                       <td className="tnum border border-slate-300 px-2 py-1.5 text-right">{fmtInt(r.input)}</td>
                       <td className="tnum border border-slate-300 px-2 py-1.5 text-right font-bold">{fmtInt(r.sewing)}</td>
                       <td className="tnum border border-slate-300 px-2 py-1.5 text-right">{fmtInt(r.finishing)}</td>
                       <td className="tnum border border-slate-300 px-2 py-1.5 text-right">{fmtInt(r.packing)}</td>
                       <td className="tnum border border-slate-300 px-2 py-1.5 text-right">{fmtInt(r.shipment)}</td>
+                      <td className="tnum border border-slate-300 px-2 py-1.5 text-right">
+                        {r.cut > 0 ? fmtPct(r.bal.cutToShipPct, 1) : '—'}
+                        {r.bal.rejectQty > 0 ? ` (${r.bal.rejectQty} rej)` : ''}
+                      </td>
                       <td className="tnum border border-slate-300 px-2 py-1.5 text-right font-bold text-teal-800">
                         {fmtInt(r.bal.totalFactoryWip)}
                       </td>

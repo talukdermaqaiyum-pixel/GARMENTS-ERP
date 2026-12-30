@@ -95,7 +95,7 @@ fun WipPipelineScreen(
     var remarks by remember { mutableStateOf("") }
 
     // Precompute order-wise WIP balances matching web portal ieFormulas.ts
-    val orderSummaries = remember(state.orders, state.wipLogs, state.production) {
+    val orderSummaries = remember(state.orders, state.wipLogs, state.production, state.qcInspections) {
         state.orders.map { ord ->
             val logs = state.wipLogs.filter { it.orderStyleId == ord.id }
             val cut = logs.filter { it.stage == "CUTTING" }.sumOf { it.qty }
@@ -104,12 +104,18 @@ fun WipPipelineScreen(
             val finish = logs.filter { it.stage == "FINISHING" }.sumOf { it.qty }
             val pack = logs.filter { it.stage == "PACKING" }.sumOf { it.qty }
             val ship = logs.filter { it.stage == "SHIPMENT" }.sumOf { it.qty }
-            ord to IeFormulaEngine.computeWipBalances(ord.qty, cut, input, sew, finish, pack, ship)
+            val rejects = state.qcInspections.filter { it.orderStyleId == ord.id }.sumOf { it.rejectQty }
+            ord to IeFormulaEngine.computeWipBalances(ord.qty, cut, input, sew, finish, pack, ship, rejects)
         }
     }
 
     val totalFloorWip = orderSummaries.sumOf { it.second.totalFloorWip }
+    val totalCut = orderSummaries.sumOf { it.second.cutQty }
     val totalShipped = orderSummaries.sumOf { it.second.shipQty }
+    val totalRejects = orderSummaries.sumOf { it.second.rejectQty }
+    val totalCutToShipPct = if (totalCut > 0) (totalShipped * 100.0) / totalCut else 0.0
+    val excessCutCount = orderSummaries.count { it.second.isExcessCut }
+    val shortfallRiskCount = orderSummaries.count { it.second.effectiveShortfallRisk }
     val totalOrdered = orderSummaries.sumOf { it.first.qty }.coerceAtLeast(1)
 
     val selectedSummary = remember(orderSummaries, selectedOrder?.id) {
@@ -156,11 +162,24 @@ fun WipPipelineScreen(
                 modifier = Modifier.weight(1f),
             )
             WipStatCard(
-                label = "Shipped Overall",
+                label = "Shipped · C2S ${FormatUtils.pct(totalCutToShipPct, 1)}",
                 value = "${FormatUtils.intComma(totalShipped)} (${FormatUtils.pct((totalShipped * 100.0) / totalOrdered, 1)})",
                 icon = Icons.Filled.LocalShipping,
                 accent = StatusSuccess,
                 modifier = Modifier.weight(1f),
+            )
+        }
+
+        if (excessCutCount > 0 || shortfallRiskCount > 0 || totalRejects > 0) {
+            val parts = buildList {
+                if (excessCutCount > 0) add("$excessCutCount order(s) >105% excess cut")
+                if (shortfallRiskCount > 0) add("$shortfallRiskCount shortfall risk (Cut − Rej < PO)")
+                if (totalRejects > 0) add("${FormatUtils.intComma(totalRejects)} total QC rejects")
+            }
+            ErpAlertBanner(
+                title = if (shortfallRiskCount > 0 || excessCutCount > 0) "Cut-to-Ship & Reject Alert" else "QC Reject Impact",
+                message = parts.joinToString(" · "),
+                tone = if (shortfallRiskCount > 0) PillTone.DANGER else PillTone.WARNING,
             )
         }
 
@@ -279,6 +298,18 @@ fun WipPipelineScreen(
                             )
                         }
 
+                        if (selectedStage == "CUTTING" && selectedOrder != null && selectedSummary != null && selectedOrder.qty > 0 && wipValidation.valid) {
+                            val projectedCut = selectedSummary.cutQty + qty.coerceAtLeast(0)
+                            val projectedPct = (projectedCut * 100.0) / selectedOrder.qty.toDouble()
+                            if (projectedPct > IeFormulaEngine.EXCESS_CUT_WARNING_PCT) {
+                                ErpAlertBanner(
+                                    title = "Excess Cut Warning (>105%)",
+                                    message = "Total Cut will reach ${FormatUtils.intComma(projectedCut)} pcs (${FormatUtils.pct(projectedPct, 1)} of PO ${FormatUtils.intComma(selectedOrder.qty)}, +${FormatUtils.intComma(projectedCut - selectedOrder.qty)} pcs). Confirm fabric allowance before saving.",
+                                    tone = PillTone.WARNING,
+                                )
+                            }
+                        }
+
                         PrimaryActionButton(
                             text = if (state.isOnline) "Save $selectedStage Log (Queue Sync)" else "Save Offline to Room",
                             icon = Icons.Filled.Save,
@@ -320,6 +351,12 @@ fun WipPipelineScreen(
                                         if (wip.hasOverflow) {
                                             Icon(Icons.Filled.WarningAmber, contentDescription = "Stage overflow warning", tint = StatusDanger, modifier = Modifier.size(18.dp))
                                         }
+                                        if (wip.isExcessCut) {
+                                            StatusPill("Cut ${FormatUtils.pct(wip.cutPct, 0)}", PillTone.WARNING)
+                                        }
+                                        if (wip.effectiveShortfallRisk) {
+                                            StatusPill("Short -${FormatUtils.intComma(wip.shortfallRiskQty)}", PillTone.DANGER)
+                                        }
                                         StatusPill("WIP ${FormatUtils.intComma(wip.totalFloorWip)}", if (wip.hasOverflow) PillTone.DANGER else PillTone.INFO)
                                     }
                                 }
@@ -343,12 +380,12 @@ fun WipPipelineScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        "Sew WIP ${wip.sewingWip} · Fin WIP ${wip.finishingWip} · Pack WIP ${wip.packingWip}",
+                                        "Sew WIP ${wip.sewingWip} · Fin WIP ${wip.finishingWip} · Pack WIP ${wip.packingWip}${if (wip.rejectQty > 0) " · Rej ${wip.rejectQty}" else ""}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (wip.hasOverflow) StatusDanger else InkSecondary,
+                                        color = if (wip.hasOverflow || wip.effectiveShortfallRisk) StatusDanger else InkSecondary,
                                     )
                                     Text(
-                                        "Shipped ${FormatUtils.pct(wip.shipPct, 0)}",
+                                        "C2S ${FormatUtils.pct(wip.cutToShipPct, 1)} · Ship ${FormatUtils.pct(wip.shipPct, 0)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = StatusSuccess,
                                         fontWeight = FontWeight.Bold,
