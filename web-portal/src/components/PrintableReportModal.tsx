@@ -18,8 +18,8 @@ import {
   netAvailableMinutes,
   netEfficiencyPct,
   nptPct,
+  peakPlanEffByTier,
   rftPct,
-  standardPeakPlanEffPct,
   standardPlanningLadder,
 } from '../lib/ieFormulas';
 import { TODAY_ISO } from '../data/seedData';
@@ -90,7 +90,7 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
       const shift = data.shifts.find((s) => s.id === pl.shift_id);
       const std = data.standards.find((s) => s.id === pl.standard_id);
       const smv = std?.smv ?? 18;
-      const eff = std?.target_eff ?? standardPeakPlanEffPct(smv);
+      const eff = peakPlanEffByTier(order?.complexity, smv);
       const ladder = standardPlanningLadder(smv, Boolean(pl.is_repeat_style));
       const manpower = line ? directManpower(line.std_operators, line.std_helpers) : 35;
       const shiftHours = shift?.net_hours ?? 10;

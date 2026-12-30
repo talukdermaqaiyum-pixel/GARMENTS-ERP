@@ -27,7 +27,7 @@ import {
   isFullDaySlot,
   netAvailableMinutes,
   netEfficiencyPct,
-  standardPeakPlanEffPct,
+  peakPlanEffByTier,
   standardPlanningLadder,
 } from '../lib/ieFormulas';
 import { downloadCsv } from '../lib/exportCsv';
@@ -64,7 +64,7 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
         if (!line || !ord) return null;
 
         const smv = std?.smv ?? 18;
-        const effPct = std?.target_eff ?? standardPeakPlanEffPct(smv);
+        const effPct = peakPlanEffByTier(ord.complexity, smv);
         const shiftHours = shift?.net_hours ?? 10;
         const manpower = directManpower(line.std_operators, line.std_helpers);
         const isRepeat = Boolean(plan.is_repeat_style);

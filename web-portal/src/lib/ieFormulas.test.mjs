@@ -188,3 +188,57 @@ test('Step 6: Machine & Folder Pool availability, utilization, and shortage dete
   assert.equal(utilPct, 116.67);
 });
 
+test('Phase 2: Peak plan efficiency by tier (Basic 65%, Semi-Critical 55%, Critical 50%)', () => {
+  const peakPlanEffByTier = (complexity, fallbackSmv) => {
+    const norm = (complexity ?? '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    if (norm === 'BASIC') return 65;
+    if (norm === 'SEMI_CRITICAL' || norm === 'SEMICRITICAL' || norm === 'SEMI_CRIT') return 55;
+    if (norm === 'CRITICAL') return 50;
+    if (fallbackSmv != null && fallbackSmv > 0) return peakPlanEff(fallbackSmv);
+    return 55;
+  };
+
+  assert.equal(peakPlanEffByTier('BASIC', 22.0), 65);
+  assert.equal(peakPlanEffByTier('SEMI_CRITICAL', 12.0), 55);
+  assert.equal(peakPlanEffByTier('CRITICAL', 10.0), 50);
+  // ST-1047 (Semi-Critical, 16.5m) consistently resolves to 55%
+  assert.equal(peakPlanEffByTier('SEMI_CRITICAL', 16.5), 55);
+});
+
+test('Phase 2: Daily target = manpower * shift minutes * efficiency / SMV', () => {
+  const dailyTargetFromMinutes = (manpower, shiftMinutes, effPct, smv, curvePct = 100) =>
+    Math.floor(((manpower * shiftMinutes * (effPct / 100) * (curvePct / 100)) / smv) + EPS);
+
+  // ST-1047 example: 35M * 600 min * 55% / 16.5 SMV = 700 pcs
+  assert.equal(dailyTargetFromMinutes(35, 600, 55, 16.5), 700);
+  assert.equal(dailyTarget(35, 10, 55, 100, 16.5), 700);
+  // Basic tier example: 35M * 600 min * 65% / 12.0 SMV = 1137 pcs
+  assert.equal(dailyTargetFromMinutes(35, 600, 65, 12.0), 1137);
+  // Critical tier example: 40M * 600 min * 50% / 22.0 SMV = 545 pcs
+  assert.equal(dailyTargetFromMinutes(40, 600, 50, 22.0), 545);
+});
+
+test('Phase 3: Workflow rules — OB required for SMV approval, line allocation for production, Running needs allocation + output', () => {
+  const canApprove = (ops) => ops.length > 0 && ops.reduce((s, o) => s + o.smv, 0) > 0;
+  assert.equal(canApprove([]), false);
+  assert.equal(canApprove([{ smv: 4.5 }, { smv: 12.0 }]), true);
+
+  const isAllocated = (plans, lineId, orderId) =>
+    plans.some((p) => p.line_id === lineId && p.order_style_id === orderId);
+  const plans = [{ line_id: 'line-a', order_style_id: 'ord-1' }];
+  assert.equal(isAllocated(plans, 'line-a', 'ord-1'), true);
+  assert.equal(isAllocated(plans, 'line-b', 'ord-1'), false);
+
+  const canOrderBeRunning = (plansCount, totalGoodQty) => plansCount > 0 && totalGoodQty > 0;
+  const deriveStatus = (orderQty, totalGoodQty, plansCount, hasOps, hasApproved) => {
+    if (orderQty > 0 && totalGoodQty >= orderQty) return 'Completed';
+    if (canOrderBeRunning(plansCount, totalGoodQty)) return 'Running';
+    if (plansCount > 0) return 'Planned';
+    if (hasOps || hasApproved) return 'In Planning';
+    return 'Open';
+  };
+  assert.equal(deriveStatus(10000, 0, 1, true, true), 'Planned');
+  assert.equal(deriveStatus(10000, 100, 0, true, true), 'In Planning');
+  assert.equal(deriveStatus(10000, 100, 1, true, true), 'Running');
+  assert.equal(deriveStatus(10000, 10000, 1, true, true), 'Completed');
+});

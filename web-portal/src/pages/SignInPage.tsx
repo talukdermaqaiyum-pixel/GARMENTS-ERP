@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Lock, Mail, User } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
-import { SEEDED_PROFILES } from '../data/seedData';
 import type { Profile } from '../types/erp';
 
 interface Props {
@@ -9,14 +8,14 @@ interface Props {
 }
 
 /**
- * Sign-in & registration page matching UI/UX Spec v1.0 & Audit Fix #7:
- * Strictly NO role selector dropdown — roles come from Supabase profiles / RLS!
+ * Sign-in & registration page:
+ * Strictly authenticates via Supabase Auth; roles & permissions come from PostgreSQL RLS.
  */
 export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState(isSupabaseConfigured ? '' : 'admin@factory.com');
-  const [password, setPassword] = useState(isSupabaseConfigured ? '' : 'demo');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -27,86 +26,77 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
     setInfo(null);
     setLoading(true);
     try {
-      if (isSupabaseConfigured && supabase) {
-        if (mode === 'signup') {
-          const { data, error: signUpErr } = await supabase.auth.signUp({
-            email: email.trim(),
-            password,
-            options: {
-              data: { full_name: fullName.trim() || email.split('@')[0] },
-            },
-          });
-          if (signUpErr) {
-            setError(signUpErr.message);
-            return;
-          }
-          if (data.session && data.user) {
-            const { data: prof } = await supabase
-              .from('profiles')
-              .select('user_id, email, full_name, role, active')
-              .eq('user_id', data.user.id)
-              .single();
-            if (prof) {
-              onSignedIn(prof as Profile);
-              return;
-            }
-          }
-          setInfo('Account created! Ask Admin (or run SQL) to set active=true & your role in profiles, then sign in.');
-          setMode('signin');
-          return;
-        }
+      if (!isSupabaseConfigured || !supabase) {
+        setError(
+          'Supabase authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to sign in.',
+        );
+        return;
+      }
 
-        const { data, error: authErr } = await supabase.auth.signInWithPassword({
+      if (mode === 'signup') {
+        const { data, error: signUpErr } = await supabase.auth.signUp({
           email: email.trim(),
           password,
+          options: {
+            data: { full_name: fullName.trim() || email.split('@')[0] },
+          },
         });
-        if (authErr || !data.user) {
-          setError(authErr?.message ?? 'Invalid credentials');
+        if (signUpErr) {
+          setError(signUpErr.message);
           return;
         }
-        const { data: prof, error: profErr } = await supabase
-          .from('profiles')
-          .select('user_id, email, full_name, role, active')
-          .eq('user_id', data.user.id)
-          .single();
-        if (profErr || !prof) {
-          setError('Profile not found. Ensure 001_init_garments_mes.sql ran in Supabase.');
-          return;
+        if (data.session && data.user) {
+          const { data: prof } = await supabase
+            .from('profiles')
+            .select('user_id, email, full_name, role, active')
+            .eq('user_id', data.user.id)
+            .single();
+          if (prof) {
+            onSignedIn(prof as Profile);
+            return;
+          }
         }
-        onSignedIn(prof as Profile);
-      } else {
-        const found = SEEDED_PROFILES.find((p) => p.email.toLowerCase() === email.trim().toLowerCase());
-        if (!found) {
-          onSignedIn({
-            user_id: `pending-${Date.now()}`,
-            email: email.trim().toLowerCase(),
-            full_name: fullName.trim() || (email.split('@')[0] ?? 'New User'),
-            role: 'viewer',
-            active: false,
-          });
-          return;
-        }
-        if (password.trim().length < 3) {
-          setError('Enter your password (use "demo" for preview accounts).');
-          return;
-        }
-        onSignedIn(found);
+        setInfo('Account created! Ask an Admin to activate your profile and assign a role, then sign in.');
+        setMode('signin');
+        return;
       }
+
+      const { data, error: authErr } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
+      if (authErr || !data.user) {
+        setError(authErr?.message ?? 'Invalid credentials');
+        return;
+      }
+      const { data: prof, error: profErr } = await supabase
+        .from('profiles')
+        .select('user_id, email, full_name, role, active')
+        .eq('user_id', data.user.id)
+        .single();
+      if (profErr || !prof) {
+        setError('Profile not found. Contact your factory Admin to initialize your account.');
+        return;
+      }
+      onSignedIn(prof as Profile);
     } finally {
       setLoading(false);
     }
   };
 
   const handleGoogle = async () => {
-    if (isSupabaseConfigured && supabase) {
-      const { error: oauthErr } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: { redirectTo: window.location.origin },
-      });
-      if (oauthErr) setError(oauthErr.message);
-    } else {
-      onSignedIn(SEEDED_PROFILES[0]);
+    setError(null);
+    if (!isSupabaseConfigured || !supabase) {
+      setError(
+        'Supabase authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to sign in.',
+      );
+      return;
     }
+    const { error: oauthErr } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: window.location.origin },
+    });
+    if (oauthErr) setError(oauthErr.message);
   };
 
   return (
@@ -149,6 +139,12 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
             )}
           </div>
 
+          {!isSupabaseConfigured && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-800">
+              Supabase environment variables are missing. Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable sign-in.
+            </div>
+          )}
+
           {error && (
             <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700">
               {error}
@@ -171,7 +167,7 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Rahim Uddin"
+                  placeholder="Enter your full name"
                   className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm outline-none focus:border-[#087F8C]"
                 />
               </div>
@@ -185,8 +181,10 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
               <input
                 type="email"
                 required
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@company.com"
                 className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm outline-none focus:border-[#087F8C]"
               />
             </div>
@@ -199,7 +197,8 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
               <input
                 type="password"
                 required
-                minLength={mode === 'signup' ? 6 : 3}
+                minLength={6}
+                autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm outline-none focus:border-[#087F8C]"
@@ -209,42 +208,20 @@ export const SignInPage: React.FC<Props> = ({ onSignedIn }) => {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || !isSupabaseConfigured}
             className="min-h-[44px] w-full rounded-lg bg-[#087F8C] text-sm font-bold text-white transition hover:bg-[#06636D] disabled:opacity-60"
           >
             {loading ? 'Please wait...' : mode === 'signin' ? 'Sign in' : 'Create account'}
           </button>
 
-          <button
-            type="button"
-            onClick={handleGoogle}
-            className="min-h-[44px] w-full rounded-lg border border-slate-200 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50"
-          >
-            Continue with Google
-          </button>
-
-          {!isSupabaseConfigured && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-600">
-              <div className="mb-1.5 font-bold text-slate-700">Preview accounts (pw: demo)</div>
-              <div className="grid grid-cols-1 gap-1 font-mono text-[10px]">
-                {SEEDED_PROFILES.map((p) => (
-                  <button
-                    type="button"
-                    key={p.user_id}
-                    onClick={() => {
-                      setEmail(p.email);
-                      setPassword('demo');
-                    }}
-                    className="flex items-center justify-between rounded px-2 py-1 text-left hover:bg-slate-200/70"
-                  >
-                    <span>{p.email}</span>
-                    <span className="font-sans font-semibold text-teal-700">
-                      {p.active ? p.role : 'pending'}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
+          {isSupabaseConfigured && (
+            <button
+              type="button"
+              onClick={handleGoogle}
+              className="min-h-[44px] w-full rounded-lg border border-slate-200 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              Continue with Google
+            </button>
           )}
         </form>
       </div>

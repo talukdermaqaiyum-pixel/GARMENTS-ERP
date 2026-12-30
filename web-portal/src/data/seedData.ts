@@ -6,9 +6,9 @@ import {
   directManpower,
   isWorkingDayIso,
   lineFeedingTimeMinutes,
+  peakPlanEffByTier,
   planCapacityBeforeExFactoryMin,
   requiredMinutes,
-  standardPeakPlanEffPct,
   standardPlanningLadder,
 } from '../lib/ieFormulas';
 import type {
@@ -85,13 +85,13 @@ export function buildSeedDataset(): ErpDataset {
     { id: 'ord-5', buyer: 'Uniqlo Basic', style_id: 'ST-1049', po_no: 'PO-7792', item_category: 'Poplin Shirt', commodity: 'WOVEN' as const, complexity: 'SEMI_CRITICAL' as const, colors: 'White / Ice Blue', qty: 9000, ex_factory: addDaysIso(TODAY_ISO, 30), gsm: 0, dia: 0, loss_pct: 0, body_area_m2: 0.85, status: 'Open' as const },
   ];
 
-  // Auto-aligned with Production & Planning Dept Standards: Peak Plan Eff% (65% / 55% / 50%) & New Style Ladders
+  // Auto-aligned with Production & Planning Dept Standards: Peak Plan Eff% by tier (Basic 65% / Semi-Critical 55% / Critical 50%)
   const standards = [
-    { id: 'std-1', order_style_id: 'ord-1', version: 1, smv: 18.0, target_eff: standardPeakPlanEffPct(18.0), learning_curve: standardPlanningLadder(18.0, false), cot_min: Math.round(lineFeedingTimeMinutes(18.0, false)), status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:15:00` },
-    { id: 'std-2', order_style_id: 'ord-2', version: 1, smv: 22.0, target_eff: standardPeakPlanEffPct(22.0), learning_curve: standardPlanningLadder(22.0, false), cot_min: Math.round(lineFeedingTimeMinutes(22.0, true)), status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:20:00` },
-    { id: 'std-3', order_style_id: 'ord-3', version: 1, smv: 12.0, target_eff: standardPeakPlanEffPct(12.0), learning_curve: standardPlanningLadder(12.0, true), cot_min: Math.round(lineFeedingTimeMinutes(12.0, false)), status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:25:00` },
-    { id: 'std-4', order_style_id: 'ord-4', version: 1, smv: 9.5, target_eff: standardPeakPlanEffPct(9.5), learning_curve: standardPlanningLadder(9.5, false), cot_min: Math.round(lineFeedingTimeMinutes(9.5, false)), status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:30:00` },
-    { id: 'std-5', order_style_id: 'ord-5', version: 1, smv: 17.5, target_eff: standardPeakPlanEffPct(17.5), learning_curve: standardPlanningLadder(17.5, false), cot_min: Math.round(lineFeedingTimeMinutes(17.5, false)), status: 'DRAFT' as const, approved_by: null, approved_at: null },
+    { id: 'std-1', order_style_id: 'ord-1', version: 1, smv: 18.0, target_eff: peakPlanEffByTier(orders[0].complexity, 18.0), learning_curve: standardPlanningLadder(18.0, false), cot_min: Math.round(lineFeedingTimeMinutes(18.0, false)), status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:15:00` },
+    { id: 'std-2', order_style_id: 'ord-2', version: 1, smv: 22.0, target_eff: peakPlanEffByTier(orders[1].complexity, 22.0), learning_curve: standardPlanningLadder(22.0, false), cot_min: Math.round(lineFeedingTimeMinutes(22.0, true)), status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:20:00` },
+    { id: 'std-3', order_style_id: 'ord-3', version: 1, smv: 12.0, target_eff: peakPlanEffByTier(orders[2].complexity, 12.0), learning_curve: standardPlanningLadder(12.0, true), cot_min: Math.round(lineFeedingTimeMinutes(12.0, false)), status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:25:00` },
+    { id: 'std-4', order_style_id: 'ord-4', version: 1, smv: 9.5, target_eff: peakPlanEffByTier(orders[3].complexity, 9.5), learning_curve: standardPlanningLadder(9.5, false), cot_min: Math.round(lineFeedingTimeMinutes(9.5, false)), status: 'APPROVED' as const, approved_by: 'Tanvir Ahmed', approved_at: `${TODAY_ISO} 08:30:00` },
+    { id: 'std-5', order_style_id: 'ord-5', version: 1, smv: 17.5, target_eff: peakPlanEffByTier(orders[4].complexity, 17.5), learning_curve: standardPlanningLadder(17.5, false), cot_min: Math.round(lineFeedingTimeMinutes(17.5, false)), status: 'DRAFT' as const, approved_by: null, approved_at: null },
   ];
 
   // Exact sum = 18.00 min across 35 direct manpower (30 op + 5 helper), with Critical Operations flagged
@@ -106,6 +106,21 @@ export function buildSeedDataset(): ErpDataset {
     { id: 'ob-8', standard_id: 'std-1', seq: 8, name: 'Bottom Hem', machine: 'SNLS', smv: 1.35, workers: 3, is_critical: false },
     { id: 'ob-9', standard_id: 'std-1', seq: 9, name: 'Buttonhole & Attach', machine: 'BH/BA', smv: 1.85, workers: 3, is_critical: false },
     { id: 'ob-10', standard_id: 'std-1', seq: 10, name: 'Thread Trim & Check (Helper)', machine: 'Manual', smv: 1.50, workers: 4, is_critical: false },
+    // std-2 (Cargo Trousers, sum = 22.00 min)
+    { id: 'ob-11', standard_id: 'std-2', seq: 1, name: 'Front Fly & Zipper Set', machine: 'SNLS', smv: 4.50, workers: 8, is_critical: true },
+    { id: 'ob-12', standard_id: 'std-2', seq: 2, name: 'Cargo Bellow Pocket Attach', machine: 'DNLS', smv: 5.50, workers: 10, is_critical: true },
+    { id: 'ob-13', standard_id: 'std-2', seq: 3, name: 'Inseam & Outseam Join', machine: '5T OL', smv: 4.50, workers: 8, is_critical: false },
+    { id: 'ob-14', standard_id: 'std-2', seq: 4, name: 'Waistband & Belt Loops', machine: 'Kansas', smv: 4.50, workers: 8, is_critical: false },
+    { id: 'ob-15', standard_id: 'std-2', seq: 5, name: 'Bottom Hem, Bartack & Trim', machine: 'Bartack', smv: 3.00, workers: 6, is_critical: false },
+    // std-3 (5-Pkt Basic Pant, sum = 12.00 min)
+    { id: 'ob-16', standard_id: 'std-3', seq: 1, name: 'Front & Back Pocket Set', machine: 'DNLS', smv: 3.50, workers: 12, is_critical: false },
+    { id: 'ob-17', standard_id: 'std-3', seq: 2, name: 'Fly & Rise Join', machine: '5T OL', smv: 3.00, workers: 10, is_critical: true },
+    { id: 'ob-18', standard_id: 'std-3', seq: 3, name: 'Side Seam & Inseam Close', machine: 'FOFA', smv: 3.00, workers: 10, is_critical: false },
+    { id: 'ob-19', standard_id: 'std-3', seq: 4, name: 'Waistband, Hem & Helper Trim', machine: 'SNLS', smv: 2.50, workers: 10, is_critical: false },
+    // std-4 (Pique Polo, sum = 9.50 min)
+    { id: 'ob-20', standard_id: 'std-4', seq: 1, name: 'Polo Placket & Collar Attach', machine: 'SNLS', smv: 3.25, workers: 12, is_critical: true },
+    { id: 'ob-21', standard_id: 'std-4', seq: 2, name: 'Shoulder & Sleeve Attach', machine: '4T OL', smv: 2.75, workers: 11, is_critical: false },
+    { id: 'ob-22', standard_id: 'std-4', seq: 3, name: 'Side Seam, Hem & Trim', machine: 'Flatlock', smv: 3.50, workers: 15, is_critical: false },
   ];
 
   const r1 = calculateRampUp({ orderQty: 10000, manpower: 35, workingHours: 10, targetEffPct: standards[0].target_eff, smvMin: 18, learningCurve: standards[0].learning_curve, startDate: addDaysIso(TODAY_ISO, -3), holidays: holidaySet });

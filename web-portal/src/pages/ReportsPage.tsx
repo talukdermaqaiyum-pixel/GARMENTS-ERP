@@ -21,9 +21,9 @@ import {
   netAvailableMinutes,
   netEfficiencyPct,
   nptPct,
+  peakPlanEffByTier,
   rejectPct,
   rftPct,
-  standardPeakPlanEffPct,
   standardPlanningLadder,
   workingDaysBetweenIso,
 } from '../lib/ieFormulas';
@@ -53,8 +53,8 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
   const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
   const getSmv = (orderId: string) => data.standards.find((s) => s.order_style_id === orderId)?.smv ?? 18;
   const getEff = (orderId: string) => {
-    const std = data.standards.find((s) => s.order_style_id === orderId);
-    return std ? std.target_eff : standardPeakPlanEffPct(getSmv(orderId));
+    const ord = data.orders.find((o) => o.id === orderId);
+    return peakPlanEffByTier(ord?.complexity, getSmv(orderId));
   };
 
   const getShiftHours = (lineId: string, orderId: string) => {

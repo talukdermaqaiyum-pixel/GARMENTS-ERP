@@ -20,9 +20,9 @@ import {
   lineFeedingTimeMinutes,
   newStylePlanningLadder,
   operationCycleTime,
+  peakPlanEffByTier,
   pitchTime,
   repeatStylePlanningLadder,
-  standardPeakPlanEffPct,
 } from '../lib/ieFormulas';
 import { StatusBadge } from '../components/StatusBadge';
 
@@ -67,6 +67,10 @@ export const IeStandardsPage: React.FC<Props> = ({
   const [workers, setWorkers] = useState('2');
   const [isCritical, setIsCritical] = useState(false);
 
+  const selectedOrder = useMemo(
+    () => data.orders.find((o) => o.id === selectedOrderId),
+    [data.orders, selectedOrderId],
+  );
   const selectedStd = useMemo(
     () => data.standards.find((s) => s.order_style_id === selectedOrderId),
     [data.standards, selectedOrderId],
@@ -83,7 +87,7 @@ export const IeStandardsPage: React.FC<Props> = ({
   const pitch = totalWorkers > 0 ? pitchTime(totalSmv, totalWorkers) : 0;
   const lbe = bct > 0 && totalWorkers > 0 ? lineBalancingEfficiency(totalSmv, totalWorkers, bct) : 0;
 
-  const autoPeakEff = standardPeakPlanEffPct(totalSmv);
+  const autoPeakEff = peakPlanEffByTier(selectedOrder?.complexity, totalSmv);
   const autoNewLadder = newStylePlanningLadder(totalSmv);
   const autoRepeatLadder = repeatStylePlanningLadder(totalSmv);
   const stdFeedingMin = Math.round(lineFeedingTimeMinutes(totalSmv, false));
@@ -148,8 +152,16 @@ export const IeStandardsPage: React.FC<Props> = ({
         <>
           {/* Summary Bar */}
           <div className="grid grid-cols-2 gap-4 md:grid-cols-6">
-            <StatBox label="Total SMV" value={`${fmtNum(totalSmv)} min`} sub={`Peak Plan Eff: ${autoPeakEff}%`} />
-            <StatBox label="Direct M" value={`${totalWorkers || 35}`} sub={`${criticalCount} Critical Op(s)`} />
+            <StatBox
+              label="Total SMV"
+              value={ops.length > 0 ? `${fmtNum(totalSmv)} min` : '0.00 min'}
+              sub={
+                ops.length > 0
+                  ? `Sum of ${ops.length} ops · Peak Eff ${autoPeakEff}%`
+                  : `0 ops (Est. ${fmtNum(selectedStd.smv)}m) · Peak Eff ${autoPeakEff}%`
+              }
+            />
+            <StatBox label="Direct M" value={`${totalWorkers}`} sub={`${criticalCount} Critical Op(s)`} />
             <StatBox label="Pitch Time" value={`${fmtNum(pitch, 3)} m`} />
             <StatBox label="Bottleneck (BCT)" value={`${fmtNum(bct, 3)} m`} />
             <StatBox label="Line Balance" value={`${fmtPct(lbe)}`} sub={`Loss ${fmtPct(balanceLossPct(lbe))}`} />
@@ -165,14 +177,23 @@ export const IeStandardsPage: React.FC<Props> = ({
                 <strong>Status:</strong>{' '}
                 <StatusBadge label={selectedStd.status} tone={selectedStd.status === 'APPROVED' ? 'success' : 'warning'} />
               </div>
-              <div className="text-[11px] text-slate-500">
-                <strong>Critical Operation Definition:</strong> Operations where defect-occurring probability is high (flag below for inline QC &amp; +20% changeover setup tracking).
-              </div>
+              {ops.length === 0 ? (
+                <div className="text-[11px] font-semibold text-amber-700">
+                  Add at least one OB operation below to approve SMV. Header SMV is locked to the exact sum of operations.
+                </div>
+              ) : (
+                <div className="text-[11px] text-slate-500">
+                  <strong>Critical Operation Definition:</strong> Operations where defect-occurring probability is high (flag below for inline QC &amp; +20% changeover setup tracking).
+                </div>
+              )}
             </div>
             {canEdit && (
               <button
+                type="button"
+                disabled={ops.length === 0}
+                title={ops.length === 0 ? 'Add OB operations before approving SMV' : undefined}
                 onClick={() => onApproveStd(selectedStd.id)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white hover:bg-[#06636D]"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 {selectedStd.status === 'APPROVED' ? 'Re-Approve SMV' : 'Approve SMV'}
@@ -286,7 +307,7 @@ export const IeStandardsPage: React.FC<Props> = ({
                   {ops.length === 0 && (
                     <tr>
                       <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
-                        No operations defined yet. Header SMV is currently {fmtNum(selectedStd.smv)} min.
+                        No operations defined yet. Add OB operations to compute header SMV and unlock approval.
                       </td>
                     </tr>
                   )}

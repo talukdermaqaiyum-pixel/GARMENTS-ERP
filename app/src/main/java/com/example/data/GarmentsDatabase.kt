@@ -23,7 +23,7 @@ import androidx.room.RoomDatabase
         AuditLogEntity::class,
         WipStageLogEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class GarmentsDatabase : RoomDatabase() {

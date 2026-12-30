@@ -65,11 +65,11 @@ fun CapacityScreen(
     state: ErpUiState,
     isExpanded: Boolean,
 ) {
-    // Default inputs match exact TRD Section 4 Test Vector #2 & #5 so managers can verify instantly!
+    // Default inputs aligned with Semi-Critical tier (SMV 18m -> Peak Plan Eff 55%)
     var operators by remember { mutableStateOf("30") }
     var helpers by remember { mutableStateOf("5") }
     var hours by remember { mutableStateOf("10") }
-    var effPct by remember { mutableStateOf("70") }
+    var effPct by remember { mutableStateOf(IeFormulaEngine.peakPlanEffByTier("SEMI_CRITICAL", 18.0).toInt().toString()) }
     var smv by remember { mutableStateOf("18") }
     var orderQty by remember { mutableStateOf("10000") }
     var curveCsv by remember { mutableStateOf("40,60,80,100") }
@@ -206,7 +206,7 @@ fun CapacityScreen(
                         OutlinedTextField(curveCsv, { curveCsv = it }, label = { Text("Learning Curve (%)") }, singleLine = true, modifier = Modifier.weight(1.4f))
                         OutlinedTextField(windowDays, { windowDays = it }, label = { Text("Window (wd)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(0.8f))
                     }
-                    FormulaBox("Daily Target = floor(M × hrs × 60 × eff% × curve% ÷ SMV + 1e-9)\nUtilization % = Required Min ÷ Available Net Capacity × 100")
+                    FormulaBox("Daily Target = floor(M × shiftMin × eff% × curve% ÷ SMV + 1e-9)\nTier Peak Eff: Basic 65% · Semi-Critical 55% · Critical 50%\nUtilization % = Required Min ÷ Available Net Capacity × 100")
 
                     Surface(shape = RoundedCornerShape(12.dp), color = NavyDeep, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp)) {

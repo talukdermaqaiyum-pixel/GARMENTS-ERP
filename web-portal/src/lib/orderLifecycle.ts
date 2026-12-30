@@ -24,10 +24,17 @@ export interface OrderAllocationSummary {
   isOverAllocated: boolean;
 }
 
+export function canOrderBeRunning(plansCount: number, totalGoodQty: number): boolean {
+  return plansCount > 0 && totalGoodQty > 0;
+}
+
 /**
- * Pure lifecycle transition rule (Option A):
- * Completed (output >= qty) -> Running (output > 0 or plan started <= today)
- * -> Planned (future plan exists) -> In Planning (OB ops or SMV approved) -> Open.
+ * Pure lifecycle transition rule (Phase 3):
+ * Completed (output >= qty)
+ * -> Running (ONLY when allocated to a line AND totalGoodQty > 0)
+ * -> Planned (allocated to a line, no output yet)
+ * -> In Planning (OB ops exist or SMV approved)
+ * -> Open.
  */
 export function deriveOrderStatus(params: {
   orderQty: number;
@@ -35,19 +42,18 @@ export function deriveOrderStatus(params: {
   plans: Pick<LineLoadingPlan, 'start_date'>[];
   hasOperations: boolean;
   hasApprovedStandard: boolean;
-  todayIso: string;
+  todayIso?: string;
 }): OrderStyle['status'] {
-  const { orderQty, totalGoodQty, plans, hasOperations, hasApprovedStandard, todayIso } = params;
+  const { orderQty, totalGoodQty, plans, hasOperations, hasApprovedStandard } = params;
 
   if (orderQty > 0 && totalGoodQty >= orderQty) {
     return 'Completed';
   }
-  if (totalGoodQty > 0) {
+  if (canOrderBeRunning(plans.length, totalGoodQty)) {
     return 'Running';
   }
   if (plans.length > 0) {
-    const hasStarted = plans.some((p) => p.start_date <= todayIso);
-    return hasStarted ? 'Running' : 'Planned';
+    return 'Planned';
   }
   if (hasOperations || hasApprovedStandard) {
     return 'In Planning';

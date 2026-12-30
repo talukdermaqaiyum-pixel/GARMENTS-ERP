@@ -64,7 +64,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
       data.plans.find(
         (p) => p.line_id === lineId && p.start_date <= selectedDate && p.projected_end >= selectedDate,
       ) ?? data.plans.find((p) => p.line_id === lineId);
-    return activePlan?.order_style_id ?? data.orders[0]?.id ?? '';
+    return activePlan?.order_style_id ?? '';
   };
 
   useEffect(() => {
@@ -131,6 +131,10 @@ export const DailyBulkSheet: React.FC<Props> = ({
   const saveSingleRow = (lineId: string): boolean => {
     const row = drafts[lineId];
     if (!row || !row.orderId) return false;
+    const isAllocated = data.plans.some(
+      (p) => p.line_id === lineId && p.order_style_id === row.orderId,
+    );
+    if (!isAllocated) return false;
     const qtyNum = row.goodQty.trim() === '' ? NaN : Number(row.goodQty);
     if (!Number.isFinite(qtyNum) || qtyNum < 0) return false;
     const info = getPlanTarget(lineId, row.orderId, selectedDate);
@@ -280,7 +284,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
                 data.plans.filter((p) => p.line_id === line.id).map((p) => p.order_style_id),
               );
               const assignedOrders = data.orders.filter((o) => assignedIds.has(o.id));
-              const otherOrders = data.orders.filter((o) => !assignedIds.has(o.id));
+              const isAllocated = Boolean(row.orderId && assignedIds.has(row.orderId));
 
               return (
                 <tr key={line.id} className={existing ? 'bg-blue-50/30' : 'hover:bg-slate-50'}>
@@ -292,28 +296,19 @@ export const DailyBulkSheet: React.FC<Props> = ({
                   </td>
                   <td className="px-3 py-2.5">
                     <select
-                      disabled={!canWrite}
-                      value={row.orderId}
+                      disabled={!canWrite || assignedOrders.length === 0}
+                      value={isAllocated ? row.orderId : ''}
                       onChange={(e) => updateRow(line.id, { orderId: e.target.value })}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-50"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-50 disabled:text-slate-400"
                     >
-                      {assignedOrders.length > 0 && (
-                        <optgroup label="Loaded">
-                          {assignedOrders.map((o) => (
-                            <option key={o.id} value={o.id}>
-                              {o.style_id} ({o.po_no})
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      {otherOrders.length > 0 && (
-                        <optgroup label="Other">
-                          {otherOrders.map((o) => (
-                            <option key={o.id} value={o.id}>
-                              {o.style_id} ({o.po_no})
-                            </option>
-                          ))}
-                        </optgroup>
+                      {assignedOrders.length > 0 ? (
+                        assignedOrders.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.style_id} ({o.po_no})
+                          </option>
+                        ))
+                      ) : (
+                        <option value="">Not allocated (Idle)</option>
                       )}
                     </select>
                     {hourlyConflict > 0 && (
@@ -335,9 +330,9 @@ export const DailyBulkSheet: React.FC<Props> = ({
                     <input
                       type="number"
                       min={0}
-                      disabled={!canWrite}
-                      placeholder="0"
-                      value={row.goodQty}
+                      disabled={!canWrite || !isAllocated}
+                      placeholder={isAllocated ? '0' : '—'}
+                      value={isAllocated ? row.goodQty : ''}
                       onChange={(e) => updateRow(line.id, { goodQty: e.target.value })}
                       className="tnum w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-bold disabled:bg-slate-50"
                     />
@@ -346,7 +341,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
                     <input
                       type="number"
                       min={0}
-                      disabled={!canWrite}
+                      disabled={!canWrite || !isAllocated}
                       value={row.operators}
                       onChange={(e) => updateRow(line.id, { operators: Math.max(0, Number(e.target.value)) })}
                       className="tnum w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 disabled:bg-slate-50"
@@ -356,7 +351,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
                     <input
                       type="number"
                       min={0}
-                      disabled={!canWrite}
+                      disabled={!canWrite || !isAllocated}
                       value={row.helpers}
                       onChange={(e) => updateRow(line.id, { helpers: Math.max(0, Number(e.target.value)) })}
                       className="tnum w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 disabled:bg-slate-50"
@@ -366,7 +361,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
                     <input
                       type="number"
                       min={0}
-                      disabled={!canWrite}
+                      disabled={!canWrite || !isAllocated}
                       value={row.nptMin}
                       onChange={(e) => updateRow(line.id, { nptMin: Math.max(0, Number(e.target.value)) })}
                       className={`tnum w-full rounded-lg border px-2 py-1.5 disabled:bg-slate-50 ${
@@ -375,7 +370,9 @@ export const DailyBulkSheet: React.FC<Props> = ({
                     />
                   </td>
                   <td className="tnum px-3 py-2.5 text-right">
-                    {nptBad ? (
+                    {!isAllocated ? (
+                      <span className="text-slate-300">—</span>
+                    ) : nptBad ? (
                       <span className="text-[10px] font-bold text-red-600">NPT &gt; {gross}</span>
                     ) : hasQty ? (
                       <span className={`font-bold ${eff >= info.effPct ? 'text-emerald-700' : eff >= info.effPct * 0.85 ? 'text-amber-700' : 'text-red-700'}`}>
@@ -389,7 +386,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
                     {canWrite ? (
                       <button
                         type="button"
-                        disabled={!hasQty || nptBad || !row.orderId}
+                        disabled={!isAllocated || !hasQty || nptBad || !row.orderId}
                         onClick={() => {
                           if (saveSingleRow(line.id)) {
                             setNotice(`Saved Line ${line.code} daily total for ${selectedDate}.`);

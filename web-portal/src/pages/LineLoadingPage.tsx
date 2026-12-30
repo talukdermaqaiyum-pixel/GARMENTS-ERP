@@ -14,10 +14,10 @@ import {
   isRepeatStyleWithin6Weeks,
   isWorkingDayIso,
   lineFeedingTimeMinutes,
+  peakPlanEffByTier,
   planCapacityBeforeExFactoryMin,
   requiredMinutes,
   resolveNewStyleFirstDay,
-  standardPeakPlanEffPct,
   standardPlanningLadder,
 } from '../lib/ieFormulas';
 import { StatusBadge } from '../components/StatusBadge';
@@ -149,7 +149,7 @@ export const LineLoadingPage: React.FC<Props> = ({
         ? dailyTarget(
             directManpower(prevLine.std_operators, prevLine.std_helpers),
             prevShift.net_hours,
-            standardPeakPlanEffPct(smv),
+            peakPlanEffByTier(prevOrd?.complexity, smv),
             100,
             smv,
           )
@@ -184,7 +184,7 @@ export const LineLoadingPage: React.FC<Props> = ({
 
   const effectiveRepeat = isRepeatStyle || autoRepeatDetected;
   const activeSmv = selectedStd?.smv ?? 18;
-  const peakEff = standardPeakPlanEffPct(activeSmv);
+  const peakEff = peakPlanEffByTier(selectedOrder?.complexity, activeSmv);
   const activeLadder = standardPlanningLadder(activeSmv, effectiveRepeat);
   const feedingMin = Math.round(lineFeedingTimeMinutes(activeSmv, changeoverType === 'EASY_TO_CRITICAL'));
 

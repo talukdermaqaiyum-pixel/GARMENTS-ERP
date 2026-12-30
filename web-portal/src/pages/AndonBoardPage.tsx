@@ -27,8 +27,8 @@ import {
   isFullDaySlot,
   netAvailableMinutes,
   netEfficiencyPct,
+  peakPlanEffByTier,
   rftPct,
-  standardPeakPlanEffPct,
   standardPlanningLadder,
   workingDaysBetweenIso,
 } from '../lib/ieFormulas';
@@ -143,7 +143,7 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
       const order = orderId ? data.orders.find((o) => o.id === orderId) ?? null : null;
       const std = orderId ? data.standards.find((s) => s.order_style_id === orderId) ?? null : null;
       const smv = std?.smv ?? 18;
-      const targetEff = std?.target_eff ?? standardPeakPlanEffPct(smv);
+      const targetEff = peakPlanEffByTier(order?.complexity, smv);
       const shiftHours = runningPlan
         ? (data.shifts.find((sh) => sh.id === runningPlan.shift_id)?.net_hours ?? 10)
         : 10;

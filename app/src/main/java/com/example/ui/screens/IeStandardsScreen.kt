@@ -158,41 +158,58 @@ private fun ObApprovalTab(
         val pitch = IeFormulaEngine.pitchTime(totalSmv, totalWorkers)
         val lbe = if (bct > 0) IeFormulaEngine.lineBalancingEfficiency(totalSmv, totalWorkers, bct) else 0.0
 
+        val tierPeakEff = IeFormulaEngine.peakPlanEffByTier(selectedOrder.complexity, totalSmv)
+
         ErpPanel(
             title = "${selectedOrder.styleId} · ${selectedOrder.buyer}",
-            subtitle = "Version ${std.version} · ${if (std.approvedBy != null) "Approved by ${std.approvedBy}" else "Awaiting IE approval"}",
+            subtitle = "Version ${std.version} · Peak Eff ${tierPeakEff.toInt()}% (${selectedOrder.complexity.replace('_', ' ')}) · ${if (std.approvedBy != null) "Approved by ${std.approvedBy}" else "Awaiting IE approval"}",
             headerAction = { StatusPill(std.status, orderStatusTone(std.status)) },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MiniStat("Total SMV", "${FormatUtils.num(totalSmv)} min", Modifier.weight(1f))
-                    MiniStat("Manpower (M)", "$totalWorkers", Modifier.weight(1f))
+                    MiniStat("Peak Eff", "${tierPeakEff.toInt()}%", Modifier.weight(1f))
                     MiniStat("Pitch Time", "${FormatUtils.num(pitch, 3)}m", Modifier.weight(1f))
                     MiniStat("LBE %", FormatUtils.pct(lbe), Modifier.weight(1f))
                 }
 
-                // Editable Curve / Target Eff / COT
-                var effInput by remember(std.id, std.targetEffPct) { mutableStateOf(std.targetEffPct.toString()) }
+                // Peak Eff% is tier-locked (Basic 65% / Semi-Critical 55% / Critical 50%); Curve & COT editable
                 var curveInput by remember(std.id, std.learningCurveCsv) { mutableStateOf(std.learningCurveCsv) }
                 var cotInput by remember(std.id, std.cotMin) { mutableStateOf(std.cotMin.toString()) }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(effInput, { effInput = it }, enabled = canEdit, label = { Text("Target Eff%") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        value = "${tierPeakEff.toInt()}%",
+                        onValueChange = {},
+                        enabled = false,
+                        label = { Text("Peak Eff (Tier)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
                     OutlinedTextField(curveInput, { curveInput = it }, enabled = canEdit, label = { Text("Curve %") }, singleLine = true, modifier = Modifier.weight(1.3f))
                     OutlinedTextField(cotInput, { cotInput = it }, enabled = canEdit, label = { Text("COT (min)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                }
+
+                if (ops.isEmpty()) {
+                    Text(
+                        "Add at least one OB operation below to compute Total SMV and unlock approval.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OrangeAccent,
+                    )
                 }
 
                 if (canEdit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
-                                onUpdateParams(std, effInput.toDoubleOrNull() ?: std.targetEffPct, curveInput, cotInput.toIntOrNull() ?: std.cotMin)
+                                onUpdateParams(std, tierPeakEff, curveInput, cotInput.toIntOrNull() ?: std.cotMin)
                             },
                             modifier = Modifier.weight(1f),
                         ) { Text("Update Params") }
                         PrimaryActionButton(
                             text = if (std.status == "APPROVED") "Re-Approve" else "Approve SMV",
                             icon = Icons.Filled.CheckCircle,
+                            enabled = ops.isNotEmpty(),
                             onClick = { onApprove(std) },
                             modifier = Modifier.weight(1f).testTag("approve_smv_btn"),
                         )
@@ -226,7 +243,7 @@ private fun ObApprovalTab(
             },
         ) {
             if (ops.isEmpty()) {
-                Text("No breakdown operations added yet. Style uses header SMV ${FormatUtils.num(std.smv)} min.", style = MaterialTheme.typography.bodySmall, color = InkMuted)
+                Text("No operations defined yet. Add OB operations to compute header SMV and enable approval.", style = MaterialTheme.typography.bodySmall, color = InkMuted)
             } else {
                 Column {
                     ops.forEachIndexed { idx, op ->

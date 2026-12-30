@@ -240,95 +240,55 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             _authError.value = "Enter a valid email address."
             return
         }
-        if (password.trim().length < 3) {
-            _authError.value = if (SupabaseRemoteClient.isConfigured) {
-                "Enter your Supabase account password."
-            } else {
-                "Enter your password (use 'demo' for seeded accounts)."
-            }
+        if (password.trim().length < 6) {
+            _authError.value = "Enter your password (at least 6 characters)."
+            return
+        }
+        if (!SupabaseRemoteClient.isConfigured) {
+            _authError.value = "Supabase is not configured. Add SUPABASE_URL and SUPABASE_ANON_KEY to sign in."
+            return
+        }
+        if (!uiState.value.isOnline) {
+            _authError.value = "An internet connection is required to verify credentials with Supabase."
             return
         }
         viewModelScope.launch {
-            if (SupabaseRemoteClient.isConfigured && uiState.value.isOnline) {
-                session.update { it.copy(isSyncing = true) }
-                val remote = SupabaseRemoteClient.signInWithPassword(clean, password)
-                if (remote.isSuccess) {
-                    val supa = remote.getOrThrow()
-                    supabaseAccessToken = supa.accessToken
-                    if (!supa.profile.active) {
-                        _authError.value = null
-                        session.update { it.copy(auth = AuthState.PendingApproval(supa.profile), isSyncing = false, isSupabaseConnected = false) }
-                        return@launch
-                    }
-                    val role = UserRole.fromCode(supa.profile.roleCode)
-                    val pulled = repo.pullFromSupabase(supa.accessToken, role == UserRole.ADMIN, supa.profile.fullName)
+            session.update { it.copy(isSyncing = true) }
+            val remote = SupabaseRemoteClient.signInWithPassword(clean, password)
+            if (remote.isSuccess) {
+                val supa = remote.getOrThrow()
+                supabaseAccessToken = supa.accessToken
+                if (!supa.profile.active) {
                     _authError.value = null
                     session.update {
                         it.copy(
-                            auth = AuthState.Authenticated(supa.profile, role),
-                            activeModule = RbacPolicy.defaultStartModule(role),
-                            isSupabaseConnected = true,
+                            auth = AuthState.PendingApproval(supa.profile),
                             isSyncing = false,
-                            lastSyncedAt = if (pulled.isSuccess) ErpDate.timestampNow() else it.lastSyncedAt,
-                            toastMessage = if (pulled.isSuccess) {
-                                "Supabase Live · Signed in as ${supa.profile.fullName} (${role.label})"
-                            } else {
-                                "Signed in as ${supa.profile.fullName} (sync retry available)"
-                            },
+                            isSupabaseConnected = false,
                         )
                     }
                     return@launch
-                } else {
-                    session.update { it.copy(isSyncing = false) }
-                    _authError.value = remote.exceptionOrNull()?.message ?: "Supabase sign-in failed."
-                    return@launch
                 }
-            }
-
-            // Local Room fallback when Supabase secrets aren't configured or offline
-            val profile = repo.findProfileByEmail(clean)
-            if (profile == null) {
-                val created = repo.registerPendingAccount(clean, clean.substringBefore("@"), "email")
+                val role = UserRole.fromCode(supa.profile.roleCode)
+                val pulled = repo.pullFromSupabase(supa.accessToken, role == UserRole.ADMIN, supa.profile.fullName)
                 _authError.value = null
-                session.update { it.copy(auth = AuthState.PendingApproval(created)) }
-                return@launch
-            }
-            if (!profile.active) {
-                _authError.value = null
-                session.update { it.copy(auth = AuthState.PendingApproval(profile)) }
-                return@launch
-            }
-            val role = UserRole.fromCode(profile.roleCode)
-            _authError.value = null
-            repo.audit("auth", profile.userId, "LOGIN_EMAIL", null, "${profile.email} (${role.code})", profile.fullName)
-            session.update {
-                it.copy(
-                    auth = AuthState.Authenticated(profile, role),
-                    activeModule = RbacPolicy.defaultStartModule(role),
-                    isSupabaseConnected = false,
-                    toastMessage = "Local Preview · ${profile.fullName} (${role.label})",
-                )
-            }
-        }
-    }
-
-    fun signInWithGoogle(email: String = "admin@factory.com") {
-        viewModelScope.launch {
-            val profile = repo.findProfileByEmail(email)
-                ?: repo.registerPendingAccount(email, email.substringBefore("@"), "google")
-            if (!profile.active) {
-                session.update { it.copy(auth = AuthState.PendingApproval(profile)) }
-                return@launch
-            }
-            val role = UserRole.fromCode(profile.roleCode)
-            repo.audit("auth", profile.userId, "LOGIN_GOOGLE", null, "${profile.email} (${role.code})", profile.fullName)
-            session.update {
-                it.copy(
-                    auth = AuthState.Authenticated(profile, role),
-                    activeModule = RbacPolicy.defaultStartModule(role),
-                    isSupabaseConnected = false,
-                    toastMessage = "Local Preview · ${profile.fullName} (${role.label})",
-                )
+                session.update {
+                    it.copy(
+                        auth = AuthState.Authenticated(supa.profile, role),
+                        activeModule = RbacPolicy.defaultStartModule(role),
+                        isSupabaseConnected = true,
+                        isSyncing = false,
+                        lastSyncedAt = if (pulled.isSuccess) ErpDate.timestampNow() else it.lastSyncedAt,
+                        toastMessage = if (pulled.isSuccess) {
+                            "Supabase Live · Signed in as ${supa.profile.fullName} (${role.label})"
+                        } else {
+                            "Signed in as ${supa.profile.fullName} (sync retry available)"
+                        },
+                    )
+                }
+            } else {
+                session.update { it.copy(isSyncing = false) }
+                _authError.value = remote.exceptionOrNull()?.message ?: "Supabase sign-in failed."
             }
         }
     }
@@ -399,11 +359,12 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val actor = state.currentUser?.fullName ?: "Planner"
+        val peakEff = IeFormulaEngine.peakPlanEffByTier(order.complexity, std.smv)
         val ramp = IeFormulaEngine.calculateRampUp(
             orderQty = qty,
             manpower = line.totalManpower,
             workingHours = shift.netHours,
-            targetEffPct = std.targetEffPct,
+            targetEffPct = peakEff,
             smvMin = std.smv,
             learningCurve = IeFormulaEngine.parseLearningCurve(std.learningCurveCsv),
             startDateIso = startDateIso,
@@ -426,15 +387,46 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
                 utilizationPct = utilPct,
             )
             repo.createLinePlan(plan, actor)
-            repo.updateOrderStatus(order, "Planned", actor)
+            val totalGood = state.production
+                .filter { it.orderStyleId == order.id && it.hourSlot != "DAY-TOTAL" }
+                .sumOf { it.goodQty }
+            val nextStatus = IeFormulaEngine.deriveOrderStatus(
+                orderQty = order.qty,
+                totalGoodQty = totalGood,
+                plansCount = state.plans.count { it.orderStyleId == order.id } + 1,
+                hasOperations = state.operations.any { it.standardId == std.id },
+                hasApprovedStandard = true,
+            )
+            if (order.status != nextStatus) {
+                repo.updateOrderStatus(order, nextStatus, actor)
+            }
             showToast("Planned ${order.styleId} on Line ${line.code} · Ends ${ramp.projectedEndDateIso}")
         }
     }
 
     fun deletePlan(plan: LineLoadingPlanEntity) {
-        val actor = uiState.value.currentUser?.fullName ?: "Planner"
+        val state = uiState.value
+        val actor = state.currentUser?.fullName ?: "Planner"
         viewModelScope.launch {
             repo.deleteLinePlan(plan, actor)
+            val order = state.orders.firstOrNull { it.id == plan.orderStyleId }
+            if (order != null) {
+                val remainingPlans = state.plans.count { it.orderStyleId == order.id && it.id != plan.id }
+                val totalGood = state.production
+                    .filter { it.orderStyleId == order.id && it.hourSlot != "DAY-TOTAL" }
+                    .sumOf { it.goodQty }
+                val orderStds = state.standards.filter { it.orderStyleId == order.id }
+                val nextStatus = IeFormulaEngine.deriveOrderStatus(
+                    orderQty = order.qty,
+                    totalGoodQty = totalGood,
+                    plansCount = remainingPlans,
+                    hasOperations = orderStds.any { s -> state.operations.any { it.standardId == s.id } },
+                    hasApprovedStandard = orderStds.any { it.status == "APPROVED" },
+                )
+                if (order.status != nextStatus) {
+                    repo.updateOrderStatus(order, nextStatus, actor)
+                }
+            }
             showToast("Removed ${plan.styleCode} allocation from Line ${plan.lineCode}.")
         }
     }
@@ -468,22 +460,43 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateStandardParams(standard: IeStyleStandardEntity, targetEffPct: Double, curveCsv: String, cotMin: Int) {
-        val actor = uiState.value.currentUser?.fullName ?: "IE"
+        val state = uiState.value
+        val actor = state.currentUser?.fullName ?: "IE"
+        val linkedOrder = state.orders.firstOrNull { it.id == standard.orderStyleId }
+        val tierEff = IeFormulaEngine.peakPlanEffByTier(linkedOrder?.complexity, standard.smv)
+            .takeIf { it > 0.0 } ?: targetEffPct
         viewModelScope.launch {
-            repo.updateStandardParams(standard, targetEffPct, curveCsv, cotMin, actor)
-            showToast("Updated learning curve / target efficiency / COT.")
+            repo.updateStandardParams(standard, tierEff, curveCsv, cotMin, actor)
+            showToast("Updated learning curve / COT (Peak Plan Eff locked to tier: ${tierEff.toInt()}%).")
         }
     }
 
     fun approveStandard(standard: IeStyleStandardEntity) {
-        val actor = uiState.value.currentUser?.fullName ?: "IE"
-        if (!RbacPolicy.canWriteAndApproveIe(uiState.value.currentRole)) {
+        val state = uiState.value
+        val actor = state.currentUser?.fullName ?: "IE"
+        if (!RbacPolicy.canWriteAndApproveIe(state.currentRole)) {
             showToast("Only IE or Admin can approve SMV standards.")
             return
         }
+        val opsForStd = state.operations.filter { it.standardId == standard.id }
+        if (!IeFormulaEngine.canApproveStandard(opsForStd.map { it.smv })) {
+            showToast("SMV cannot be approved without operations. Add OB operations first.")
+            return
+        }
+        val opSum = IeFormulaEngine.sumOperationSmv(opsForStd.map { it.smv })
+        val linkedOrder = state.orders.firstOrNull { it.id == standard.orderStyleId }
+        val tierEff = IeFormulaEngine.peakPlanEffByTier(linkedOrder?.complexity, opSum)
         viewModelScope.launch {
-            repo.approveStandard(standard, actor)
-            showToast("SMV ${standard.smv} min APPROVED — style unlocked for planning.")
+            repo.approveStandard(standard, opsForStd, tierEff, actor)
+                .onSuccess { approvedSmv ->
+                    if (linkedOrder != null && linkedOrder.status == "Open") {
+                        repo.updateOrderStatus(linkedOrder, "In Planning", actor)
+                    }
+                    showToast("SMV $approvedSmv min APPROVED (${tierEff.toInt()}% Eff) — style unlocked for planning.")
+                }
+                .onFailure { err ->
+                    showToast(err.message ?: "SMV approval failed.")
+                }
         }
     }
 
@@ -499,11 +512,17 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         remarks: String,
     ) {
         val state = uiState.value
+        val isAllocatedToLine = state.plans.any { it.lineId == line.id && it.orderStyleId == order.id }
+        if (!isAllocatedToLine) {
+            showToast("Blocked: ${order.styleId} is not allocated to Line ${line.code}. Allocate in Line Loading first.")
+            return
+        }
         val actor = state.currentUser?.email ?: "supervisor"
         val existing = state.production.firstOrNull {
             it.lineId == line.id && it.orderStyleId == order.id &&
                 it.dateIso == state.selectedDateIso && it.hourSlot == hourSlot
         }
+        val clampedQty = goodQty.coerceAtLeast(0)
         val entry = HourlyProductionEntity(
             id = existing?.id ?: UUID.randomUUID().toString(),
             clientSyncId = UUID.randomUUID().toString(),
@@ -513,7 +532,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             styleCode = order.styleId,
             dateIso = state.selectedDateIso,
             hourSlot = hourSlot,
-            goodQty = goodQty.coerceAtLeast(0),
+            goodQty = clampedQty,
             operators = operators.coerceAtLeast(0),
             helpers = helpers.coerceAtLeast(0),
             nptMin = nptMin.coerceAtLeast(0),
@@ -526,7 +545,21 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch {
             repo.saveHourlyProduction(entry, actor)
-            showToast("Saved ${line.code} · $hourSlot ($goodQty pcs) — PENDING sync.")
+            val priorQty = state.production
+                .filter { it.orderStyleId == order.id && it.id != existing?.id && it.hourSlot != "DAY-TOTAL" }
+                .sumOf { it.goodQty }
+            val orderStds = state.standards.filter { it.orderStyleId == order.id }
+            val nextStatus = IeFormulaEngine.deriveOrderStatus(
+                orderQty = order.qty,
+                totalGoodQty = priorQty + clampedQty,
+                plansCount = state.plans.count { it.orderStyleId == order.id },
+                hasOperations = orderStds.any { s -> state.operations.any { it.standardId == s.id } },
+                hasApprovedStandard = orderStds.any { it.status == "APPROVED" },
+            )
+            if (order.status != nextStatus) {
+                repo.updateOrderStatus(order, nextStatus, actor)
+            }
+            showToast("Saved ${line.code} · $hourSlot ($clampedQty pcs) — PENDING sync.")
         }
     }
 
@@ -587,6 +620,23 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         val actor = state.currentUser?.email ?: "supervisor"
         viewModelScope.launch {
             repo.deleteHourlyProduction(entry, actor, supabaseAccessToken)
+            val order = state.orders.firstOrNull { it.id == entry.orderStyleId }
+            if (order != null) {
+                val remainingQty = state.production
+                    .filter { it.orderStyleId == order.id && it.id != entry.id && it.hourSlot != "DAY-TOTAL" }
+                    .sumOf { it.goodQty }
+                val orderStds = state.standards.filter { it.orderStyleId == order.id }
+                val nextStatus = IeFormulaEngine.deriveOrderStatus(
+                    orderQty = order.qty,
+                    totalGoodQty = remainingQty,
+                    plansCount = state.plans.count { it.orderStyleId == order.id },
+                    hasOperations = orderStds.any { s -> state.operations.any { it.standardId == s.id } },
+                    hasApprovedStandard = orderStds.any { it.status == "APPROVED" },
+                )
+                if (order.status != nextStatus) {
+                    repo.updateOrderStatus(order, nextStatus, actor)
+                }
+            }
             showToast("Deleted Line ${entry.lineCode} · ${entry.hourSlot}.")
         }
     }

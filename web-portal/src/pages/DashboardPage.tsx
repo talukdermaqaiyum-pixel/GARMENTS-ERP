@@ -45,9 +45,9 @@ import {
   netAvailableMinutes,
   netEfficiencyPct,
   nptPct,
+  peakPlanEffByTier,
   planCapacityBeforeExFactoryMin,
   requiredMinutes,
-  standardPeakPlanEffPct,
   standardPlanningLadder,
 } from '../lib/ieFormulas';
 import { isSupabaseConfigured, supabaseConfigDiagnostic } from '../lib/supabaseClient';
@@ -141,7 +141,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         exFactory: ord.ex_factory,
         manpower: directManpower(line.std_operators, line.std_helpers),
         workingHours: shift.net_hours,
-        targetEffPct: standardPeakPlanEffPct(smv),
+        targetEffPct: peakPlanEffByTier(ord.complexity, smv),
         learningCurve: ladder,
         holidays: holidaySet,
       });
@@ -183,13 +183,14 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
     activePlans.forEach((p) => {
       const line = data.lines.find((l) => l.id === p.line_id);
       const shift = data.shifts.find((sh) => sh.id === p.shift_id);
+      const ord = data.orders.find((o) => o.id === p.order_style_id);
       if (!line || !shift) return;
       const smv = getSmv(p.order_style_id);
       const ramp = calculateRampUp({
         orderQty: p.qty,
         manpower: directManpower(line.std_operators, line.std_helpers),
         workingHours: shift.net_hours,
-        targetEffPct: standardPeakPlanEffPct(smv),
+        targetEffPct: peakPlanEffByTier(ord?.complexity, smv),
         smvMin: smv,
         learningCurve: standardPlanningLadder(smv, Boolean(p.is_repeat_style)),
         startDate: p.start_date,

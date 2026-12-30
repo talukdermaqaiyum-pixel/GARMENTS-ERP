@@ -246,6 +246,7 @@ object SupabaseRemoteClient {
                         poNo = o.optString("po_no"),
                         itemCategory = o.optString("item_category", "Shirt"),
                         commodity = o.optString("commodity", "WOVEN"),
+                        complexity = o.optString("complexity", "SEMI_CRITICAL").ifBlank { "SEMI_CRITICAL" },
                         qty = o.optInt("qty", 0),
                         exFactoryIso = o.optString("ex_factory"),
                         gsm = o.optDouble("gsm", 0.0),
@@ -257,20 +258,27 @@ object SupabaseRemoteClient {
                     )
                 }
                 val styleById = orders.associate { it.id to it.styleId }
+                val complexityByOrderId = orders.associate { it.id to it.complexity }
 
                 val standards = stdArr.mapObjects { o ->
                     val curveJson = o.optJSONArray("learning_curve")
                     val curveCsv = if (curveJson != null && curveJson.length() > 0) {
                         (0 until curveJson.length()).joinToString(",") { curveJson.optInt(it, 100).toString() }
                     } else {
-                        "40,60,80,100"
+                        "50,70,80,100"
                     }
+                    val orderId = o.optString("order_style_id")
+                    val smvVal = o.optDouble("smv", 15.0)
+                    val tierEff = com.example.domain.IeFormulaEngine.peakPlanEffByTier(
+                        complexity = complexityByOrderId[orderId],
+                        fallbackSmvMin = smvVal,
+                    )
                     IeStyleStandardEntity(
                         id = o.optString("id"),
-                        orderStyleId = o.optString("order_style_id"),
+                        orderStyleId = orderId,
                         version = o.optInt("version", 1),
-                        smv = o.optDouble("smv", 15.0),
-                        targetEffPct = o.optDouble("target_eff", 70.0),
+                        smv = smvVal,
+                        targetEffPct = tierEff,
                         learningCurveCsv = curveCsv,
                         cotMin = o.optInt("cot_min", 120),
                         status = o.optString("status", "DRAFT"),

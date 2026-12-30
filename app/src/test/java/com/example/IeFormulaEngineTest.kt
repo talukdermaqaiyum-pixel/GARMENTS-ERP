@@ -153,4 +153,44 @@ class IeFormulaEngineTest {
         // Excel monthly capacity budget: 165,480 * (1 - 5%) * 50% = 78,603
         assertEquals(78_603.0, IeFormulaEngine.monthlyBudgetCapacityHours(165_480.0, 5.0, 50.0), 1e-6)
     }
+
+    @Test
+    fun testPhase2_unifiedTierPeakEffAndShiftMinuteDailyTarget() {
+        // Peak plan efficiency strictly by tier: Basic 65%, Semi-Critical 55%, Critical 50%
+        assertEquals(65.0, IeFormulaEngine.peakPlanEffByTier("BASIC", 22.0), 1e-6)
+        assertEquals(55.0, IeFormulaEngine.peakPlanEffByTier("SEMI_CRITICAL", 12.0), 1e-6)
+        assertEquals(50.0, IeFormulaEngine.peakPlanEffByTier("CRITICAL", 10.0), 1e-6)
+
+        // ST-1047 (Semi-Critical, SMV 16.5m) must resolve to 55% everywhere
+        val st1047Eff = IeFormulaEngine.peakPlanEffByTier("SEMI_CRITICAL", 16.5)
+        assertEquals(55.0, st1047Eff, 1e-6)
+
+        // Daily target = manpower * shift minutes * efficiency / SMV
+        // 35 * 600 * 0.55 / 16.5 = 700.0 -> 700 pcs
+        assertEquals(600.0, IeFormulaEngine.shiftMinutesFromHours(10.0), 1e-6)
+        assertEquals(700, IeFormulaEngine.dailyTargetFromMinutes(35, 600.0, st1047Eff, 16.5))
+        assertEquals(700, IeFormulaEngine.dailyTarget(35, 10.0, st1047Eff, 100.0, 16.5))
+    }
+
+    @Test
+    fun testPhase3_workflowRules() {
+        // Rule 1: SMV cannot be approved without operations; header SMV = sum of operations
+        assertFalse(IeFormulaEngine.canApproveStandard(emptyList()))
+        assertFalse(IeFormulaEngine.canApproveStandard(listOf(0.0)))
+        val opSmvs = listOf(4.5, 4.5, 4.5, 3.0)
+        assertTrue(IeFormulaEngine.canApproveStandard(opSmvs))
+        assertEquals(16.5, IeFormulaEngine.sumOperationSmv(opSmvs), 1e-6)
+
+        // Rule 3: Order cannot be Running without BOTH allocation AND output > 0
+        assertFalse(IeFormulaEngine.canOrderBeRunning(plansCount = 0, totalGoodQty = 0))
+        assertFalse(IeFormulaEngine.canOrderBeRunning(plansCount = 1, totalGoodQty = 0))
+        assertFalse(IeFormulaEngine.canOrderBeRunning(plansCount = 0, totalGoodQty = 250))
+        assertTrue(IeFormulaEngine.canOrderBeRunning(plansCount = 1, totalGoodQty = 250))
+
+        // deriveOrderStatus reflects allocation + output invariant
+        assertEquals("Planned", IeFormulaEngine.deriveOrderStatus(10_000, 0, plansCount = 1, hasOperations = true, hasApprovedStandard = true))
+        assertEquals("Running", IeFormulaEngine.deriveOrderStatus(10_000, 120, plansCount = 1, hasOperations = true, hasApprovedStandard = true))
+        assertEquals("In Planning", IeFormulaEngine.deriveOrderStatus(10_000, 120, plansCount = 0, hasOperations = true, hasApprovedStandard = true))
+        assertEquals("Completed", IeFormulaEngine.deriveOrderStatus(10_000, 10_000, plansCount = 1, hasOperations = true, hasApprovedStandard = true))
+    }
 }

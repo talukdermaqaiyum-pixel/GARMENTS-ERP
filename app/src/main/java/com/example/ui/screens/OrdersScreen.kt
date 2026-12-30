@@ -99,11 +99,12 @@ fun OrdersScreen(
             subtitle = "Unique PO + Style constraint. Supports Woven and Knit (GSM, Dia, Loss%).",
             actions = {
                 OutlinedButton(onClick = {
-                    val header = listOf("Buyer", "Style", "PO", "Commodity", "Qty", "SMV", "Ex-Factory", "Status", "Knit Kg")
+                    val header = listOf("Buyer", "Style", "PO", "Commodity", "Tier", "Qty", "SMV", "Peak Eff%", "Ex-Factory", "Status", "Knit Kg")
                     val rows = state.orders.map { o ->
                         val smv = state.latestStandardForOrder(o.id)?.smv ?: 0.0
+                        val tierEff = IeFormulaEngine.peakPlanEffByTier(o.complexity, smv)
                         val knitKg = if (o.commodity == "KNIT") IeFormulaEngine.knitFabricKg(o.bodyAreaM2, o.gsm, o.qty, o.lossPct) else 0.0
-                        listOf(o.buyer, o.styleId, o.poNo, o.commodity, "${o.qty}", FormatUtils.num(smv), o.exFactoryIso, o.status, FormatUtils.num(knitKg, 1))
+                        listOf(o.buyer, o.styleId, o.poNo, o.commodity, o.complexity, "${o.qty}", FormatUtils.num(smv), "${tierEff.toInt()}%", o.exFactoryIso, o.status, FormatUtils.num(knitKg, 1))
                     }
                     CsvExporter.shareCsv(context, "orders_styles.csv", listOf(header) + rows)
                 }) {
@@ -201,9 +202,10 @@ fun OrdersScreen(
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
+                            val tierEff = IeFormulaEngine.peakPlanEffByTier(o.complexity, std?.smv)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 StatusPill(
-                                    label = "SMV ${FormatUtils.num(std?.smv ?: 0.0)}m · ${std?.status ?: "DRAFT"}",
+                                    label = "SMV ${FormatUtils.num(std?.smv ?: 0.0)}m · ${tierEff.toInt()}% · ${std?.status ?: "DRAFT"}",
                                     tone = orderStatusTone(std?.status ?: "DRAFT"),
                                 )
                                 if (o.commodity == "KNIT") {

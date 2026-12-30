@@ -30,33 +30,60 @@ object IeFormulaEngine {
     fun directManpower(operators: Int, helpers: Int): Int =
         (operators.coerceAtLeast(0)) + (helpers.coerceAtLeast(0))
 
-    /** Gross Available Minutes = M * hours * 60 (hours exclude breaks) */
+    /** Shift working minutes = workingHours * 60 (hours exclude breaks) */
+    fun shiftMinutesFromHours(workingHours: Double): Double =
+        if (workingHours <= 0.0) 0.0 else workingHours * 60.0
+
+    /** Gross Available Minutes = M * shiftMinutes */
     fun grossAvailableMinutes(manpower: Int, workingHours: Double): Double =
-        if (manpower <= 0 || workingHours <= 0.0) 0.0 else manpower * workingHours * 60.0
+        if (manpower <= 0 || workingHours <= 0.0) 0.0 else manpower * shiftMinutesFromHours(workingHours)
 
     /** Net Available Minutes = Gross - NPT man-minutes */
     fun netAvailableMinutes(grossMinutes: Double, nptManMinutes: Double): Double =
         (grossMinutes - nptManMinutes.coerceAtLeast(0.0)).coerceAtLeast(0.0)
 
+    /** Net Daily Capacity (min) = M * shiftMinutes * (eff% / 100) */
+    fun netDailyCapacityFromMinutes(manpower: Int, shiftMinutes: Double, targetEffPct: Double): Double =
+        if (manpower <= 0 || shiftMinutes <= 0.0 || targetEffPct <= 0.0) 0.0
+        else manpower * shiftMinutes * (targetEffPct / 100.0)
+
     /** Net Daily Capacity = M * hours * 60 * (eff% / 100) */
     fun netDailyCapacity(manpower: Int, workingHours: Double, targetEffPct: Double): Double =
-        if (manpower <= 0 || workingHours <= 0.0 || targetEffPct <= 0.0) 0.0
-        else grossAvailableMinutes(manpower, workingHours) * (targetEffPct / 100.0)
+        netDailyCapacityFromMinutes(manpower, shiftMinutesFromHours(workingHours), targetEffPct)
 
-    /** Daily Planned Target (pcs) = floor(M * hours * 60 * eff% * curve% / SMV + 1e-9) */
+    /**
+     * Canonical Daily Target Formula:
+     *   Daily Target = floor(manpower * shiftMinutes * (efficiencyPct / 100) * (curvePct / 100) / SMV)
+     * At steady state (curvePct = 100): manpower * shiftMinutes * efficiency / SMV.
+     */
+    fun dailyTargetFromMinutes(
+        manpower: Int,
+        shiftMinutes: Double,
+        targetEffPct: Double,
+        smvMin: Double,
+        learningCurvePct: Double = 100.0,
+    ): Int {
+        if (smvMin <= 0.0 || manpower <= 0 || shiftMinutes <= 0.0 || targetEffPct <= 0.0 || learningCurvePct <= 0.0) {
+            return 0
+        }
+        val raw = netDailyCapacityFromMinutes(manpower, shiftMinutes, targetEffPct) * (learningCurvePct / 100.0) / smvMin
+        return floor(raw + EPSILON).toInt().coerceAtLeast(0)
+    }
+
+    /** Daily Planned Target (pcs) = floor(M * shiftMinutes * eff% * curve% / SMV + 1e-9) */
     fun dailyTarget(
         manpower: Int,
         workingHours: Double,
         targetEffPct: Double,
         learningCurvePct: Double,
         smvMin: Double,
-    ): Int {
-        if (smvMin <= 0.0 || manpower <= 0 || workingHours <= 0.0 || targetEffPct <= 0.0 || learningCurvePct <= 0.0) {
-            return 0
-        }
-        val raw = netDailyCapacity(manpower, workingHours, targetEffPct) * (learningCurvePct / 100.0) / smvMin
-        return floor(raw + EPSILON).toInt().coerceAtLeast(0)
-    }
+    ): Int = dailyTargetFromMinutes(
+        manpower = manpower,
+        shiftMinutes = shiftMinutesFromHours(workingHours),
+        targetEffPct = targetEffPct,
+        smvMin = smvMin,
+        learningCurvePct = learningCurvePct,
+    )
 
     /** Hourly target = dailyTarget / workingHours */
     fun hourlyTarget(
@@ -276,13 +303,44 @@ object IeFormulaEngine {
 
     const val REPEAT_STYLE_WINDOW_DAYS = 42 // 6 weeks
 
-    /** Peak Production Plan Efficiency by SMV: <=14 -> 65%, 14.01..20 -> 55%, >20 -> 50% */
-    fun standardPeakPlanEffPct(smvMin: Double): Double = when {
-        smvMin <= 0.0 -> 0.0
-        smvMin <= 14.0 -> 65.0
-        smvMin <= 20.0 -> 55.0
-        else -> 50.0
+    const val PEAK_EFF_BASIC = 65.0
+    const val PEAK_EFF_SEMI_CRITICAL = 55.0
+    const val PEAK_EFF_CRITICAL = 50.0
+
+    /** Infers complexity tier from SMV when an explicit tier is not set. */
+    fun tierFromSmv(smvMin: Double): String = when {
+        smvMin <= 14.0 -> "BASIC"
+        smvMin <= 20.0 -> "SEMI_CRITICAL"
+        else -> "CRITICAL"
     }
+
+    /**
+     * Canonical Peak Plan Efficiency (%) by Complexity Tier (shared across Web & Android):
+     *  - BASIC -> 65%
+     *  - SEMI_CRITICAL -> 55%
+     *  - CRITICAL -> 50%
+     */
+    fun peakPlanEffByTier(complexity: String?, fallbackSmvMin: Double? = null): Double {
+        val norm = complexity?.trim()?.uppercase()?.replace(Regex("[\\s-]+"), "_") ?: ""
+        return when (norm) {
+            "BASIC" -> PEAK_EFF_BASIC
+            "SEMI_CRITICAL", "SEMICRITICAL" -> PEAK_EFF_SEMI_CRITICAL
+            "CRITICAL" -> PEAK_EFF_CRITICAL
+            else -> if (fallbackSmvMin != null && fallbackSmvMin > 0.0) {
+                when (tierFromSmv(fallbackSmvMin)) {
+                    "BASIC" -> PEAK_EFF_BASIC
+                    "SEMI_CRITICAL" -> PEAK_EFF_SEMI_CRITICAL
+                    else -> PEAK_EFF_CRITICAL
+                }
+            } else {
+                0.0
+            }
+        }
+    }
+
+    /** Peak Production Plan Efficiency (%): prefers explicit complexity tier, falls back to SMV range. */
+    fun standardPeakPlanEffPct(smvMin: Double, complexity: String? = null): Double =
+        peakPlanEffByTier(complexity, smvMin)
 
     /** New Style Planning Ladder (% of Peak Plan Target) by SMV range */
     fun newStylePlanningLadder(smvMin: Double): List<Int> = when {
@@ -400,5 +458,31 @@ object IeFormulaEngine {
             hasOverflow = overflow,
         )
     }
-}
 
+    // -------------------------------------------------------------------------
+    // Phase 3 Workflow Rules (Synced with Web Portal & PostgreSQL Migration 009)
+    // -------------------------------------------------------------------------
+
+    fun sumOperationSmv(operationSmvs: List<Double>): Double =
+        kotlin.math.round(operationSmvs.filter { it > 0.0 }.sum() * 10_000.0) / 10_000.0
+
+    fun canApproveStandard(operationSmvs: List<Double>): Boolean =
+        operationSmvs.isNotEmpty() && sumOperationSmv(operationSmvs) > 0.0
+
+    fun canOrderBeRunning(plansCount: Int, totalGoodQty: Int): Boolean =
+        plansCount > 0 && totalGoodQty > 0
+
+    fun deriveOrderStatus(
+        orderQty: Int,
+        totalGoodQty: Int,
+        plansCount: Int,
+        hasOperations: Boolean,
+        hasApprovedStandard: Boolean,
+    ): String = when {
+        orderQty > 0 && totalGoodQty >= orderQty -> "Completed"
+        canOrderBeRunning(plansCount, totalGoodQty) -> "Running"
+        plansCount > 0 -> "Planned"
+        hasOperations || hasApprovedStandard -> "In Planning"
+        else -> "Open"
+    }
+}

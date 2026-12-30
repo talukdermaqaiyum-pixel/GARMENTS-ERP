@@ -126,14 +126,14 @@ class ErpRepository(private val db: GarmentsDatabase) {
     suspend fun createOrder(order: OrderStyleEntity, actor: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             planning.insertOrder(order)
-            // Automatically create a draft IE standard linked to this order so IE can edit OB & approve
+            val initialSmv = 18.0
             val std = IeStyleStandardEntity(
                 orderStyleId = order.id,
                 version = 1,
-                smv = 18.0,
-                targetEffPct = 70.0,
-                learningCurveCsv = "40,60,80,100",
-                cotMin = 120,
+                smv = initialSmv,
+                targetEffPct = IeFormulaEngine.peakPlanEffByTier(order.complexity, initialSmv),
+                learningCurveCsv = IeFormulaEngine.newStylePlanningLadder(initialSmv).joinToString(","),
+                cotMin = IeFormulaEngine.lineFeedingTimeMinutes(initialSmv, order.complexity == "CRITICAL").toInt(),
                 status = "DRAFT",
             )
             planning.insertStandard(std)
@@ -161,7 +161,12 @@ class ErpRepository(private val db: GarmentsDatabase) {
     suspend fun deleteObOperation(op: ObOperationEntity, standard: IeStyleStandardEntity, allOpsForStd: List<ObOperationEntity>, actor: String) =
         withContext(Dispatchers.IO) {
             planning.deleteOperation(op.id)
-            val totalSmv = allOpsForStd.filter { it.id != op.id }.sumOf { it.smv }.coerceAtLeast(0.5)
+            val remaining = allOpsForStd.filter { it.id != op.id }
+            val totalSmv = if (remaining.isNotEmpty()) {
+                IeFormulaEngine.sumOperationSmv(remaining.map { it.smv })
+            } else {
+                standard.smv.coerceAtLeast(0.5)
+            }
             planning.updateStandard(standard.copy(smv = totalSmv, status = "DRAFT", approvedBy = null, approvedAt = null))
             audit("ob_operations", op.id, "DELETE", op.name, null, actor)
         }
@@ -189,14 +194,29 @@ class ErpRepository(private val db: GarmentsDatabase) {
         )
     }
 
-    suspend fun approveStandard(standard: IeStyleStandardEntity, approver: String) = withContext(Dispatchers.IO) {
+    suspend fun approveStandard(
+        standard: IeStyleStandardEntity,
+        opsForStd: List<ObOperationEntity>,
+        tierEffPct: Double,
+        approver: String,
+    ): Result<Double> = withContext(Dispatchers.IO) {
+        val smvs = opsForStd.map { it.smv }
+        if (!IeFormulaEngine.canApproveStandard(smvs)) {
+            return@withContext Result.failure(
+                IllegalStateException("SMV cannot be approved without operations. Add OB operations first."),
+            )
+        }
+        val opSum = IeFormulaEngine.sumOperationSmv(smvs)
         val updated = standard.copy(
+            smv = opSum,
+            targetEffPct = tierEffPct,
             status = "APPROVED",
             approvedBy = approver,
             approvedAt = ErpDate.timestampNow(),
         )
         planning.updateStandard(updated)
-        audit("ie_style_standards", standard.id, "APPROVE", "status=${standard.status}", "status=APPROVED smv=${standard.smv}", approver)
+        audit("ie_style_standards", standard.id, "APPROVE", "status=${standard.status}", "status=APPROVED smv=$opSum eff=$tierEffPct", approver)
+        Result.success(opSum)
     }
 
     suspend fun createLinePlan(plan: LineLoadingPlanEntity, actor: String) = withContext(Dispatchers.IO) {
@@ -601,19 +621,19 @@ class ErpRepository(private val db: GarmentsDatabase) {
         ).forEach { master.insertProfile(it) }
 
         // Orders & Styles (Woven + Knit)
-        val o1 = OrderStyleEntity("ord-1", "Northstar Apparel", "ST-1045", "PO-7788", "Woven Shirt", "WOVEN", 10_000, ErpDate.addDays(today, 14), status = "Running", createdAt = now)
-        val o2 = OrderStyleEntity("ord-2", "Zara Ltd", "ST-1046", "PO-7789", "Chino Trousers", "WOVEN", 12_500, ErpDate.addDays(today, 18), status = "Planned", createdAt = now)
-        val o3 = OrderStyleEntity("ord-3", "H&M Studio", "ST-1047", "PO-7790", "Oxford Shirt", "WOVEN", 14_000, ErpDate.addDays(today, 12), status = "In Planning", createdAt = now)
-        val o4 = OrderStyleEntity("ord-4", "Next Wear", "ST-1048", "PO-7791", "Pique Polo", "KNIT", 8_500, ErpDate.addDays(today, 25), gsm = 220.0, diaInch = 36.0, lossPct = 6.0, bodyAreaM2 = 0.88, status = "Planned", createdAt = now)
-        val o5 = OrderStyleEntity("ord-5", "Uniqlo Basic", "ST-1049", "PO-7792", "Poplin Shirt", "WOVEN", 9_000, ErpDate.addDays(today, 30), status = "Open", createdAt = now)
+        val o1 = OrderStyleEntity("ord-1", "Northstar Apparel", "ST-1045", "PO-7788", "Woven Shirt", "WOVEN", "SEMI_CRITICAL", 10_000, ErpDate.addDays(today, 14), status = "Running", createdAt = now)
+        val o2 = OrderStyleEntity("ord-2", "Zara Ltd", "ST-1046", "PO-7789", "Chino Trousers", "WOVEN", "CRITICAL", 12_500, ErpDate.addDays(today, 18), status = "Planned", createdAt = now)
+        val o3 = OrderStyleEntity("ord-3", "H&M Studio", "ST-1047", "PO-7790", "Oxford Shirt", "WOVEN", "SEMI_CRITICAL", 14_000, ErpDate.addDays(today, 12), status = "In Planning", createdAt = now)
+        val o4 = OrderStyleEntity("ord-4", "Next Wear", "ST-1048", "PO-7791", "Pique Polo", "KNIT", "BASIC", 8_500, ErpDate.addDays(today, 25), gsm = 220.0, diaInch = 36.0, lossPct = 6.0, bodyAreaM2 = 0.88, status = "Planned", createdAt = now)
+        val o5 = OrderStyleEntity("ord-5", "Uniqlo Basic", "ST-1049", "PO-7792", "Poplin Shirt", "WOVEN", "SEMI_CRITICAL", 9_000, ErpDate.addDays(today, 30), status = "Open", createdAt = now)
         listOf(o1, o2, o3, o4, o5).forEach { planning.insertOrder(it) }
 
-        // IE Style Standards (note: o1 matches exact TRD Section 4 vector: M=35, SMV=18.0, 10h, 70% eff, [40,60,80,100])
-        val s1 = IeStyleStandardEntity("std-1", o1.id, 1, smv = 18.0, targetEffPct = 70.0, learningCurveCsv = "40,60,80,100", cotMin = 120, status = "APPROVED", approvedBy = "Tanvir Ahmed", approvedAt = now)
-        val s2 = IeStyleStandardEntity("std-2", o2.id, 1, smv = 22.0, targetEffPct = 70.0, learningCurveCsv = "40,60,80,100", cotMin = 150, status = "APPROVED", approvedBy = "Tanvir Ahmed", approvedAt = now)
-        val s3 = IeStyleStandardEntity("std-3", o3.id, 1, smv = 16.5, targetEffPct = 72.0, learningCurveCsv = "45,65,85,100", cotMin = 120, status = "APPROVED", approvedBy = "Tanvir Ahmed", approvedAt = now)
-        val s4 = IeStyleStandardEntity("std-4", o4.id, 1, smv = 12.0, targetEffPct = 75.0, learningCurveCsv = "50,70,85,100", cotMin = 90, status = "APPROVED", approvedBy = "Tanvir Ahmed", approvedAt = now)
-        val s5 = IeStyleStandardEntity("std-5", o5.id, 1, smv = 17.5, targetEffPct = 70.0, learningCurveCsv = "40,60,80,100", cotMin = 120, status = "DRAFT")
+        // IE Style Standards aligned with tier Peak Plan Eff (Basic 65% / Semi-Critical 55% / Critical 50%)
+        val s1 = IeStyleStandardEntity("std-1", o1.id, 1, smv = 18.0, targetEffPct = IeFormulaEngine.peakPlanEffByTier(o1.complexity, 18.0), learningCurveCsv = "50,70,80,100", cotMin = 360, status = "APPROVED", approvedBy = "Tanvir Ahmed", approvedAt = now)
+        val s2 = IeStyleStandardEntity("std-2", o2.id, 1, smv = 22.0, targetEffPct = IeFormulaEngine.peakPlanEffByTier(o2.complexity, 22.0), learningCurveCsv = "40,60,80,100", cotMin = 440, status = "APPROVED", approvedBy = "Tanvir Ahmed", approvedAt = now)
+        val s3 = IeStyleStandardEntity("std-3", o3.id, 1, smv = 16.5, targetEffPct = IeFormulaEngine.peakPlanEffByTier(o3.complexity, 16.5), learningCurveCsv = "50,70,80,100", cotMin = 330, status = "APPROVED", approvedBy = "Tanvir Ahmed", approvedAt = now)
+        val s4 = IeStyleStandardEntity("std-4", o4.id, 1, smv = 12.0, targetEffPct = IeFormulaEngine.peakPlanEffByTier(o4.complexity, 12.0), learningCurveCsv = "50,70,80,100", cotMin = 240, status = "APPROVED", approvedBy = "Tanvir Ahmed", approvedAt = now)
+        val s5 = IeStyleStandardEntity("std-5", o5.id, 1, smv = 17.5, targetEffPct = IeFormulaEngine.peakPlanEffByTier(o5.complexity, 17.5), learningCurveCsv = "50,70,80,100", cotMin = 350, status = "DRAFT")
         listOf(s1, s2, s3, s4, s5).forEach { planning.insertStandard(it) }
 
         // Operation Bulletin for ST-1045 (sums EXACTLY to 18.00 min across 35 direct manpower!)
@@ -628,6 +648,21 @@ class ErpRepository(private val db: GarmentsDatabase) {
             ObOperationEntity("ob-8", s1.id, 8, "Bottom Hem", "SNLS", 1.35, 3),
             ObOperationEntity("ob-9", s1.id, 9, "Buttonhole & Attach", "BH/BA", 1.85, 3),
             ObOperationEntity("ob-10", s1.id, 10, "Thread Trim & Check (Helper)", "Manual", 1.50, 4),
+            // s2 (Chino Trousers, sum = 22.00 min)
+            ObOperationEntity("ob-11", s2.id, 1, "Front Fly & Zipper Set", "SNLS", 4.50, 8),
+            ObOperationEntity("ob-12", s2.id, 2, "Pocket & Welt Set", "DNLS", 5.50, 10),
+            ObOperationEntity("ob-13", s2.id, 3, "Inseam & Outseam Join", "5T OL", 4.50, 8),
+            ObOperationEntity("ob-14", s2.id, 4, "Waistband & Belt Loops", "Kansas", 4.50, 8),
+            ObOperationEntity("ob-15", s2.id, 5, "Bottom Hem & Trim", "Bartack", 3.00, 6),
+            // s3 (Oxford Shirt, sum = 16.50 min)
+            ObOperationEntity("ob-16", s3.id, 1, "Collar & Placket Set", "SNLS", 4.50, 11),
+            ObOperationEntity("ob-17", s3.id, 2, "Yoke, Shoulder & Sleeve", "5T OL", 4.50, 11),
+            ObOperationEntity("ob-18", s3.id, 3, "Side Seam & Cuff Attach", "FOFA", 4.50, 11),
+            ObOperationEntity("ob-19", s3.id, 4, "Hem, Button & Helper Trim", "BH/BA", 3.00, 9),
+            // s4 (Pique Polo, sum = 12.00 min)
+            ObOperationEntity("ob-20", s4.id, 1, "Polo Placket & Collar", "SNLS", 4.00, 13),
+            ObOperationEntity("ob-21", s4.id, 2, "Shoulder & Sleeve Attach", "4T OL", 4.00, 13),
+            ObOperationEntity("ob-22", s4.id, 3, "Side Seam, Hem & Trim", "Flatlock", 4.00, 12),
         )
         obOps.forEach { planning.insertOperation(it) }
 

@@ -17,6 +17,15 @@ const EPS = 1e-9;
 export const DEFAULT_LEARNING_CURVE = [40, 60, 80, 100];
 export const REPEAT_STYLE_WINDOW_DAYS = 42; // 6 weeks
 
+export type ComplexityTier = 'BASIC' | 'SEMI_CRITICAL' | 'CRITICAL';
+
+/** Canonical Peak Plan Efficiency (%) by Complexity Tier (shared across Web & Android). */
+export const TIER_PEAK_PLAN_EFF: Record<ComplexityTier, number> = {
+  BASIC: 65,
+  SEMI_CRITICAL: 55,
+  CRITICAL: 50,
+};
+
 export function basicTime(observed: number, ratingPct: number): number {
   return observed < 0 || ratingPct < 0 ? 0 : observed * (ratingPct / 100);
 }
@@ -33,31 +42,67 @@ export function directManpower(operators: number, helpers: number): number {
   return Math.max(0, operators) + Math.max(0, helpers);
 }
 
+export function shiftMinutesFromHours(workingHours: number): number {
+  return workingHours <= 0 ? 0 : workingHours * 60;
+}
+
 export function grossAvailableMinutes(manpower: number, workingHours: number): number {
-  return manpower <= 0 || workingHours <= 0 ? 0 : manpower * workingHours * 60;
+  return manpower <= 0 || workingHours <= 0 ? 0 : manpower * shiftMinutesFromHours(workingHours);
 }
 
 export function netAvailableMinutes(grossMin: number, nptManMin: number): number {
   return Math.max(0, grossMin - Math.max(0, nptManMin));
 }
 
-export function netDailyCapacity(manpower: number, workingHours: number, targetEffPct: number): number {
-  return manpower <= 0 || workingHours <= 0 || targetEffPct <= 0
+export function netDailyCapacityFromMinutes(
+  manpower: number,
+  shiftMinutes: number,
+  targetEffPct: number,
+): number {
+  return manpower <= 0 || shiftMinutes <= 0 || targetEffPct <= 0
     ? 0
-    : (grossAvailableMinutes(manpower, workingHours) * targetEffPct) / 100;
+    : (manpower * shiftMinutes * targetEffPct) / 100;
+}
+
+export function netDailyCapacity(manpower: number, workingHours: number, targetEffPct: number): number {
+  return netDailyCapacityFromMinutes(manpower, shiftMinutesFromHours(workingHours), targetEffPct);
+}
+
+/** Infers complexity tier from SMV when an explicit tier is not set. */
+export function tierFromSmv(smvMin: number): ComplexityTier {
+  if (smvMin <= 14.0) return 'BASIC';
+  if (smvMin <= 20.0) return 'SEMI_CRITICAL';
+  return 'CRITICAL';
 }
 
 /**
- * Production & Planning Dept Standard: Peak Production Plan Efficiency by SMV Range
- *  - SMV <= 14.00 (4.5 - 14): 65%
- *  - SMV 14.01 - 20.00:       55%
- *  - SMV > 20.00:             50%
+ * Canonical Peak Plan Efficiency (%) by Complexity Tier:
+ *  - Basic (BASIC):               65%
+ *  - Semi-Critical (SEMI_CRITICAL): 55%
+ *  - Critical (CRITICAL):         50%
+ * Falls back to SMV range only if complexity tier is absent.
  */
-export function standardPeakPlanEffPct(smvMin: number): number {
-  if (smvMin <= 0) return 0;
-  if (smvMin <= 14.0) return 65;
-  if (smvMin <= 20.0) return 55;
-  return 50;
+export function peakPlanEffByTier(
+  complexity?: string | null,
+  fallbackSmvMin?: number,
+): number {
+  const norm = (complexity ?? '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (norm === 'BASIC') return TIER_PEAK_PLAN_EFF.BASIC;
+  if (norm === 'SEMI_CRITICAL' || norm === 'SEMICRITICAL') return TIER_PEAK_PLAN_EFF.SEMI_CRITICAL;
+  if (norm === 'CRITICAL') return TIER_PEAK_PLAN_EFF.CRITICAL;
+  if (fallbackSmvMin !== undefined && fallbackSmvMin > 0) {
+    return TIER_PEAK_PLAN_EFF[tierFromSmv(fallbackSmvMin)];
+  }
+  return 0;
+}
+
+/**
+ * Resolves Peak Production Plan Efficiency (%):
+ * Prefers explicit style complexity tier (Basic 65% / Semi-Critical 55% / Critical 50%),
+ * falling back to SMV range (<=14: 65%, 14.01-20: 55%, >20: 50%) when tier is omitted.
+ */
+export function standardPeakPlanEffPct(smvMin: number, complexity?: string | null): number {
+  return peakPlanEffByTier(complexity, smvMin);
 }
 
 /**
@@ -168,6 +213,25 @@ export function monthlyBudgetCapacityHours(
   return (moHours * attendanceFactor * efficiencyPct) / 100;
 }
 
+/**
+ * Canonical Daily Target Formula:
+ *   Daily Target = floor(manpower * shiftMinutes * (efficiencyPct / 100) * (curvePct / 100) / smvMin)
+ * At steady state (curvePct = 100): manpower * shiftMinutes * efficiency / SMV.
+ */
+export function dailyTargetFromMinutes(
+  manpower: number,
+  shiftMinutes: number,
+  targetEffPct: number,
+  smvMin: number,
+  curvePct = 100,
+): number {
+  if (smvMin <= 0 || manpower <= 0 || shiftMinutes <= 0 || targetEffPct <= 0 || curvePct <= 0) {
+    return 0;
+  }
+  const raw = (netDailyCapacityFromMinutes(manpower, shiftMinutes, targetEffPct) * (curvePct / 100)) / smvMin;
+  return Math.max(0, Math.floor(raw + EPS));
+}
+
 export function dailyTarget(
   manpower: number,
   workingHours: number,
@@ -175,11 +239,7 @@ export function dailyTarget(
   curvePct: number,
   smvMin: number,
 ): number {
-  if (smvMin <= 0 || manpower <= 0 || workingHours <= 0 || targetEffPct <= 0 || curvePct <= 0) {
-    return 0;
-  }
-  const raw = (netDailyCapacity(manpower, workingHours, targetEffPct) * (curvePct / 100)) / smvMin;
-  return Math.max(0, Math.floor(raw + EPS));
+  return dailyTargetFromMinutes(manpower, shiftMinutesFromHours(workingHours), targetEffPct, smvMin, curvePct);
 }
 
 export function hourlyTarget(

@@ -76,7 +76,6 @@ private fun GarmentsMesRoot(
                 isSupabaseConfigured = state.isSupabaseConfigured,
                 isSyncing = state.isSyncing,
                 onEmailSignIn = viewModel::signInWithEmail,
-                onGoogleSignIn = viewModel::signInWithGoogle,
                 onClearError = viewModel::clearAuthError,
             )
         }

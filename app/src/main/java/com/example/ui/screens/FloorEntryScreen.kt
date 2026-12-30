@@ -87,8 +87,17 @@ fun FloorEntryScreen(
     var selectedLineId by remember(accessibleLines) { mutableStateOf(accessibleLines.firstOrNull()?.id ?: "") }
     val selectedLine = accessibleLines.firstOrNull { it.id == selectedLineId } ?: accessibleLines.firstOrNull()
 
-    var selectedOrderId by remember(state.orders) { mutableStateOf(state.orders.firstOrNull()?.id ?: "") }
-    val selectedOrder = state.orders.firstOrNull { it.id == selectedOrderId } ?: state.orders.firstOrNull()
+    val allocatedOrderIds = remember(state.plans, selectedLine?.id) {
+        state.plans.filter { it.lineId == selectedLine?.id }.map { it.orderStyleId }.toSet()
+    }
+    val allocatedOrders = remember(state.orders, allocatedOrderIds) {
+        state.orders.filter { it.id in allocatedOrderIds }
+    }
+    var selectedOrderId by remember(selectedLine?.id, allocatedOrders) {
+        mutableStateOf(allocatedOrders.firstOrNull()?.id ?: "")
+    }
+    val selectedOrder = allocatedOrders.firstOrNull { it.id == selectedOrderId } ?: allocatedOrders.firstOrNull()
+    val isAllocatedToLine = selectedOrder != null && selectedOrder.id in allocatedOrderIds
 
     var isFullDayMode by remember { mutableStateOf(false) }
     var hourSlot by remember { mutableStateOf("15:00-16:00") }
@@ -101,21 +110,24 @@ fun FloorEntryScreen(
 
     val canWrite = RbacPolicy.canWriteProduction(state.currentRole)
     val std = selectedOrder?.let { state.latestStandardForOrder(it.id) }
+    val smvMin = std?.smv ?: 18.0
+    val peakEff = IeFormulaEngine.peakPlanEffByTier(selectedOrder?.complexity, smvMin)
     val directM = IeFormulaEngine.directManpower(operators, helpers)
     val shiftHours = state.activeShift?.netHours ?: 10.0
+    val shiftMinutes = IeFormulaEngine.shiftMinutesFromHours(shiftHours)
     val hourlyTgt = IeFormulaEngine.hourlyTarget(
         manpower = directM,
         workingHours = shiftHours,
-        targetEffPct = std?.targetEffPct ?: 70.0,
+        targetEffPct = peakEff,
         learningCurvePct = 100.0,
-        smvMin = std?.smv ?: 18.0,
+        smvMin = smvMin,
     ).coerceAtLeast(1)
-    val dailyTgt = IeFormulaEngine.dailyTarget(
+    val dailyTgt = IeFormulaEngine.dailyTargetFromMinutes(
         manpower = directM,
-        workingHours = shiftHours,
-        targetEffPct = std?.targetEffPct ?: 70.0,
+        shiftMinutes = shiftMinutes,
+        targetEffPct = peakEff,
+        smvMin = smvMin,
         learningCurvePct = 100.0,
-        smvMin = std?.smv ?: 18.0,
     ).coerceAtLeast(1)
 
     val activeTarget = if (isFullDayMode) dailyTgt else hourlyTgt
@@ -240,14 +252,22 @@ fun FloorEntryScreen(
                         }
                     }
 
-                    Text("Style / Order", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.orders.forEach { o ->
-                            FilterChip(
-                                selected = selectedOrder?.id == o.id,
-                                onClick = { selectedOrderId = o.id },
-                                label = { Text(o.styleId) },
-                            )
+                    Text("Allocated Style / Order", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+                    if (allocatedOrders.isEmpty()) {
+                        ErpAlertBanner(
+                            title = "Entry Blocked: No Style Allocated to Line ${selectedLine?.code ?: "-"}",
+                            message = "Production can only be logged for a style allocated to this line. Allocate an approved style in Line Loading first.",
+                            tone = PillTone.DANGER,
+                        )
+                    } else {
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            allocatedOrders.forEach { o ->
+                                FilterChip(
+                                    selected = selectedOrder?.id == o.id,
+                                    onClick = { selectedOrderId = o.id },
+                                    label = { Text(o.styleId) },
+                                )
+                            }
                         }
                     }
 
@@ -325,7 +345,7 @@ fun FloorEntryScreen(
                             "Save Offline to Room Queue"
                         },
                         icon = Icons.Filled.Save,
-                        enabled = canWrite && selectedLine != null && selectedOrder != null,
+                        enabled = canWrite && selectedLine != null && selectedOrder != null && isAllocatedToLine,
                         onClick = {
                             val l = selectedLine ?: return@PrimaryActionButton
                             val o = selectedOrder ?: return@PrimaryActionButton

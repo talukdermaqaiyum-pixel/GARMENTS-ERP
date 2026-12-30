@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
@@ -29,7 +29,7 @@ import {
   isFullDaySlot,
   netAvailableMinutes,
   netEfficiencyPct,
-  standardPeakPlanEffPct,
+  peakPlanEffByTier,
   standardPlanningLadder,
   workingDaysBetweenIso,
 } from '../lib/ieFormulas';
@@ -75,7 +75,10 @@ export const FloorOpsPage: React.FC<Props> = ({
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [lineId, setLineId] = useState(data.lines[0]?.id ?? '');
-  const [orderId, setOrderId] = useState(data.orders[0]?.id ?? '');
+  const [orderId, setOrderId] = useState(() => {
+    const firstLineId = data.lines[0]?.id ?? '';
+    return data.plans.find((p) => p.line_id === firstLineId)?.order_style_id ?? '';
+  });
   const [hourSlot, setHourSlot] = useState('15:00-16:00');
   const [goodQty, setGoodQty] = useState(82);
   const [operators, setOperators] = useState(data.lines[0]?.std_operators ?? 30);
@@ -92,9 +95,10 @@ export const FloorOpsPage: React.FC<Props> = ({
   const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
 
   const getPlanTarget = (targetLineId: string, targetOrderId: string, dateIso: string): PlanTargetInfo => {
+    const ord = data.orders.find((o) => o.id === targetOrderId);
     const std = data.standards.find((s) => s.order_style_id === targetOrderId);
     const smv = std?.smv ?? 18;
-    const effPct = std?.target_eff ?? standardPeakPlanEffPct(smv);
+    const effPct = peakPlanEffByTier(ord?.complexity, smv);
     const plan = data.plans.find(
       (p) => p.line_id === targetLineId && p.order_style_id === targetOrderId,
     );
@@ -128,16 +132,19 @@ export const FloorOpsPage: React.FC<Props> = ({
     () => data.orders.filter((o) => assignedOrderIds.has(o.id)),
     [data.orders, assignedOrderIds],
   );
-  const otherOrders = useMemo(
-    () => data.orders.filter((o) => !assignedOrderIds.has(o.id)),
-    [data.orders, assignedOrderIds],
-  );
+
+  useEffect(() => {
+    if (editingId) return;
+    if (!orderId || !assignedOrderIds.has(orderId)) {
+      setOrderId(assignedOrders[0]?.id ?? '');
+    }
+  }, [lineId, assignedOrderIds, assignedOrders, orderId, editingId]);
 
   const selectedLine = data.lines.find((l) => l.id === lineId);
   const selectedOrder = data.orders.find((o) => o.id === orderId);
   const selectedStd = data.standards.find((s) => s.order_style_id === orderId);
-  const isAssignedToLine = assignedOrderIds.has(orderId);
-  const isDraftSmv = selectedStd?.status !== 'APPROVED';
+  const isAssignedToLine = Boolean(orderId && assignedOrderIds.has(orderId));
+  const isDraftSmv = Boolean(selectedOrder && selectedStd?.status !== 'APPROVED');
 
   const planInfo = useMemo(
     () => getPlanTarget(lineId, orderId, selectedDate),
@@ -201,7 +208,7 @@ export const FloorOpsPage: React.FC<Props> = ({
   const projectedStatus =
     selectedOrder && priorGoodQty + goodQty >= selectedOrder.qty
       ? 'Completed'
-      : priorGoodQty + goodQty > 0
+      : isAssignedToLine && priorGoodQty + goodQty > 0
         ? 'Running'
         : selectedOrder?.status ?? 'Open';
 
@@ -275,10 +282,8 @@ export const FloorOpsPage: React.FC<Props> = ({
       setOperators(l.std_operators);
       setHelpers(l.std_helpers);
     }
-    const linePlanOrder = data.plans.find((p) => p.line_id === newLineId)?.order_style_id;
-    if (linePlanOrder) {
-      setOrderId(linePlanOrder);
-    }
+    const linePlanOrder = data.plans.find((p) => p.line_id === newLineId)?.order_style_id ?? '';
+    setOrderId(linePlanOrder);
   };
 
   const handleStartEdit = (row: HourlyProduction) => {
@@ -312,7 +317,7 @@ export const FloorOpsPage: React.FC<Props> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWrite || nptExceedsGross) return;
+    if (!canWrite || nptExceedsGross || !isAssignedToLine || !orderId) return;
     const syncId =
       typeof crypto !== 'undefined' && 'randomUUID' in crypto
         ? crypto.randomUUID()
@@ -545,29 +550,21 @@ export const FloorOpsPage: React.FC<Props> = ({
             </label>
 
             <label className="block">
-              <span className="font-semibold text-slate-700">Style / PO</span>
+              <span className="font-semibold text-slate-700">Allocated Style / PO</span>
               <select
                 value={orderId}
+                disabled={assignedOrders.length === 0}
                 onChange={(e) => setOrderId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-50 disabled:text-slate-400"
               >
-                {assignedOrders.length > 0 && (
-                  <optgroup label={`Assigned to Line ${selectedLine?.code ?? ''}`}>
-                    {assignedOrders.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        {o.style_id} ({o.po_no}) · {o.status}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {otherOrders.length > 0 && (
-                  <optgroup label="Other / Unassigned Styles">
-                    {otherOrders.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        {o.style_id} ({o.po_no}) · {o.status}
-                      </option>
-                    ))}
-                  </optgroup>
+                {assignedOrders.length > 0 ? (
+                  assignedOrders.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.style_id} ({o.po_no}) · {o.status}
+                    </option>
+                  ))
+                ) : (
+                  <option value="">No style allocated to Line {selectedLine?.code ?? ''}</option>
                 )}
               </select>
             </label>
@@ -663,16 +660,20 @@ export const FloorOpsPage: React.FC<Props> = ({
             </label>
           </div>
 
-          {(!isAssignedToLine || isDraftSmv) && selectedOrder && (
+          {!isAssignedToLine && (
+            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-[11px] font-semibold text-red-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                <strong>Entry Blocked:</strong> No style is allocated to Line {selectedLine?.code ?? ''} in Line Loading Gantt. Production can only be logged for an allocated style.
+              </span>
+            </div>
+          )}
+
+          {isAssignedToLine && isDraftSmv && selectedOrder && (
             <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
-                <strong>Notice:</strong>{' '}
-                {isDraftSmv && !isAssignedToLine
-                  ? `${selectedOrder.style_id} has a DRAFT SMV and is not assigned to Line ${selectedLine?.code ?? ''}.`
-                  : isDraftSmv
-                    ? `${selectedOrder.style_id} SMV is still DRAFT — efficiency preview uses estimated SMV.`
-                    : `${selectedOrder.style_id} is not loaded on Line ${selectedLine?.code ?? ''} in Line Loading Gantt.`}
+                <strong>Notice:</strong> {selectedOrder.style_id} SMV is currently DRAFT — approve OB in IE Standards to re-lock target standards.
               </span>
             </div>
           )}
@@ -725,7 +726,7 @@ export const FloorOpsPage: React.FC<Props> = ({
           {canWrite && (
             <button
               type="submit"
-              disabled={nptExceedsGross}
+              disabled={nptExceedsGross || !isAssignedToLine || !orderId}
               className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#087F8C] text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Save className="h-4 w-4" />

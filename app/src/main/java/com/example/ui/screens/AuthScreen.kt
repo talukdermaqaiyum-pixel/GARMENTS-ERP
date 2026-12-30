@@ -1,9 +1,6 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,11 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
@@ -40,7 +34,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -67,22 +60,20 @@ import com.example.data.UserProfileEntity
 import com.example.ui.components.ErpAlertBanner
 import com.example.ui.components.PillTone
 import com.example.ui.components.StatusPill
-import com.example.ui.theme.BorderLine
 import com.example.ui.theme.CardSurface
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
-import com.example.ui.theme.MonoFormulaStyle
 import com.example.ui.theme.NavyDeep
 import com.example.ui.theme.NavySidebar
 import com.example.ui.theme.OrangeAccent
-import com.example.ui.theme.SurfaceSubtle
 import com.example.ui.theme.TealPrimary
 
 /**
- * Sign-in screen matching UI/UX Spec v1.0 & Audit Fix #7:
- * NO role selector dropdown! Role is strictly resolved from the server/user profile.
+ * Sign-in screen:
+ * NO role selector dropdown and NO seeded/demo account shortcuts.
+ * Authentication and role resolution are strictly enforced by Supabase Auth + PostgreSQL RLS.
  */
 @Composable
 fun SignInScreen(
@@ -90,13 +81,11 @@ fun SignInScreen(
     isSupabaseConfigured: Boolean,
     isSyncing: Boolean,
     onEmailSignIn: (email: String, password: String) -> Unit,
-    onGoogleSignIn: (email: String) -> Unit,
     onClearError: () -> Unit,
 ) {
-    var email by remember { mutableStateOf(if (isSupabaseConfigured) "" else "admin@factory.com") }
-    var password by remember { mutableStateOf(if (isSupabaseConfigured) "" else "demo") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
-    var showDemoAccounts by remember { mutableStateOf(!isSupabaseConfigured) }
     var showForgotDialog by remember { mutableStateOf(false) }
 
     Box(
@@ -163,8 +152,8 @@ fun SignInScreen(
                     ) {
                         Text("Sign in to workspace", style = MaterialTheme.typography.headlineSmall, color = InkPrimary)
                         StatusPill(
-                            label = if (isSupabaseConfigured) "Supabase Live" else "Local Preview",
-                            tone = if (isSupabaseConfigured) PillTone.SUCCESS else PillTone.INFO,
+                            label = if (isSupabaseConfigured) "Supabase Live" else "Config Required",
+                            tone = if (isSupabaseConfigured) PillTone.SUCCESS else PillTone.WARNING,
                         )
                     }
                     Spacer(Modifier.height(4.dp))
@@ -172,13 +161,22 @@ fun SignInScreen(
                         if (isSupabaseConfigured) {
                             "Sign in with your Supabase factory email & password to sync live with the web portal."
                         } else {
-                            "Access level and assigned sewing lines are verified from your factory profile."
+                            "Configure SUPABASE_URL and SUPABASE_ANON_KEY to authenticate with your factory account."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = InkMuted,
                     )
 
                     Spacer(Modifier.height(16.dp))
+
+                    if (!isSupabaseConfigured) {
+                        ErpAlertBanner(
+                            "Supabase not configured",
+                            "Add SUPABASE_URL and SUPABASE_ANON_KEY in app secrets to enable sign-in.",
+                            PillTone.WARNING,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
 
                     if (!errorMessage.isNullOrBlank()) {
                         ErpAlertBanner("Sign-in error", errorMessage, PillTone.DANGER)
@@ -223,7 +221,7 @@ fun SignInScreen(
 
                     Button(
                         onClick = { onEmailSignIn(email, password) },
-                        enabled = !isSyncing,
+                        enabled = !isSyncing && isSupabaseConfigured,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -233,95 +231,12 @@ fun SignInScreen(
                     ) {
                         Text(if (isSyncing) "Connecting to Supabase..." else "Sign in", fontWeight = FontWeight.Bold)
                     }
-
-                    if (!isSupabaseConfigured) {
-                        Spacer(Modifier.height(10.dp))
-
-                        OutlinedButton(
-                            onClick = { onGoogleSignIn(email.ifBlank { "admin@factory.com" }) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("google_login_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, BorderLine),
-                        ) {
-                            Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = InkSecondary)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Quick Local Preview Sign-In", color = InkPrimary, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-
-                    Spacer(Modifier.height(16.dp))
-
-                    // Reference helper for local evaluation accounts (still NO role selector!)
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { showDemoAccounts = !showDemoAccounts },
-                        shape = RoundedCornerShape(10.dp),
-                        color = SurfaceSubtle,
-                        border = BorderStroke(1.dp, BorderLine),
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    "Seeded factory accounts (pw: demo)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = InkSecondary,
-                                )
-                                Icon(
-                                    if (showDemoAccounts) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                    contentDescription = "Toggle seeded accounts",
-                                    tint = InkMuted,
-                                )
-                            }
-                            AnimatedVisibility(visible = showDemoAccounts) {
-                                Column(
-                                    modifier = Modifier.padding(top = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    listOf(
-                                        Triple("admin@factory.com", "Admin / DGM", PillTone.SUCCESS),
-                                        Triple("planner@factory.com", "Planner", PillTone.INFO),
-                                        Triple("ie@factory.com", "IE Engineer", PillTone.INFO),
-                                        Triple("sup.a@factory.com", "Supervisor · Line A", PillTone.WARNING),
-                                        Triple("qc.a@factory.com", "QC · Line A", PillTone.WARNING),
-                                        Triple("new.user@factory.com", "Pending approval", PillTone.DANGER),
-                                    ).forEach { (addr, tag, tone) ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 36.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
-                                                    email = addr
-                                                    password = "demo"
-                                                    onClearError()
-                                                }
-                                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(addr, style = MonoFormulaStyle, color = InkPrimary)
-                                            StatusPill(tag, tone)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
             Spacer(Modifier.height(14.dp))
             Text(
-                "Offline-first local SQLite mode · No stopwatch module · Role verified by profile",
+                "Role & line permissions strictly enforced by Supabase Auth and PostgreSQL RLS",
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFFA2BECB),
                 textAlign = TextAlign.Center,
@@ -335,7 +250,7 @@ fun SignInScreen(
             title = { Text("Reset password") },
             text = {
                 Text(
-                    "In production, Supabase Auth sends a password reset link to your verified factory email. In this local preview, use password 'demo' for seeded accounts.",
+                    "Contact your factory Admin to reset your password in Supabase Authentication, or request a password reset email for your verified work address.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },

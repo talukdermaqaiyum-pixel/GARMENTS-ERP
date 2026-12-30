@@ -87,6 +87,7 @@ data class OrderStyleEntity(
     val poNo: String,
     val itemCategory: String,
     val commodity: String = "WOVEN", // WOVEN or KNIT
+    val complexity: String = "SEMI_CRITICAL", // BASIC, SEMI_CRITICAL, CRITICAL
     val qty: Int,
     val exFactoryIso: String,
     val gsm: Double = 0.0,
@@ -103,8 +104,8 @@ data class IeStyleStandardEntity(
     val orderStyleId: String,
     val version: Int = 1,
     val smv: Double,
-    val targetEffPct: Double = 70.0,
-    val learningCurveCsv: String = "40,60,80,100",
+    val targetEffPct: Double = 55.0,
+    val learningCurveCsv: String = "50,70,80,100",
     val cotMin: Int = 120,
     val status: String = "DRAFT", // DRAFT or APPROVED
     val approvedBy: String? = null,

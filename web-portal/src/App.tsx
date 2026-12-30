@@ -31,12 +31,12 @@ import {
   capacityUtilizationPct,
   directManpower,
   lineFeedingTimeMinutes,
+  peakPlanEffByTier,
   planCapacityBeforeExFactoryMin,
   requiredMinutes,
-  standardPeakPlanEffPct,
   standardPlanningLadder,
 } from './lib/ieFormulas';
-import { deriveOrderStatus, isMissingColumnError } from './lib/orderLifecycle';
+import { canOrderBeRunning, deriveOrderStatus, isMissingColumnError } from './lib/orderLifecycle';
 import type {
   AuditLog,
   ErpDataset,
@@ -367,7 +367,8 @@ export default function App() {
   };
 
   const handleAddOrder = async (order: Omit<OrderStyle, 'id'>, initialSmv: number) => {
-    const peakEff = standardPeakPlanEffPct(initialSmv);
+    const safeStatus: OrderStyle['status'] = order.status === 'Running' ? 'Open' : order.status;
+    const peakEff = peakPlanEffByTier(order.complexity, initialSmv);
     const ladder = standardPlanningLadder(initialSmv, false);
     const feedMin = Math.round(lineFeedingTimeMinutes(initialSmv, order.complexity === 'CRITICAL'));
 
@@ -384,7 +385,7 @@ export default function App() {
         dia: order.dia,
         loss_pct: order.loss_pct,
         body_area_m2: order.body_area_m2,
-        status: order.status,
+        status: safeStatus,
       };
       let { data: ordRow, error } = await supabase
         .from('orders_styles')
@@ -419,7 +420,7 @@ export default function App() {
     const stdId = `std-${Date.now()}`;
     setData((prev) => ({
       ...prev,
-      orders: [{ ...order, id: orderId }, ...prev.orders],
+      orders: [{ ...order, status: safeStatus, id: orderId }, ...prev.orders],
       standards: [
         ...prev.standards,
         {
@@ -442,6 +443,19 @@ export default function App() {
   const handleUpdateOrderStatus = async (orderId: string, nextStatus: OrderStyle['status']) => {
     const oldOrder = data.orders.find((o) => o.id === orderId);
     if (!oldOrder || oldOrder.status === nextStatus) return;
+
+    if (nextStatus === 'Running') {
+      const orderPlansCount = data.plans.filter((p) => p.order_style_id === orderId).length;
+      const totalGoodQty = data.production
+        .filter((p) => p.order_style_id === orderId)
+        .reduce((sum, p) => sum + p.good_qty, 0);
+      if (!canOrderBeRunning(orderPlansCount, totalGoodQty)) {
+        alert(
+          `Cannot set ${oldOrder.style_id} to Running: an order requires both a sewing line allocation and recorded production output (> 0 pcs).`,
+        );
+        return;
+      }
+    }
 
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase
@@ -494,6 +508,13 @@ export default function App() {
             })
           : updates.status;
 
+    if (nextStatus === 'Running' && !canOrderBeRunning(orderPlans.length, totalGoodQty)) {
+      alert(
+        `Cannot set ${updates.style_id} to Running: an order requires both a sewing line allocation and recorded production output (> 0 pcs).`,
+      );
+      return;
+    }
+
     if (isSupabaseConfigured && supabase) {
       const basePayload = {
         buyer: updates.buyer,
@@ -521,6 +542,15 @@ export default function App() {
         alert(error.message);
         return;
       }
+      if (oldOrder.complexity !== updates.complexity) {
+        const linkedStd = data.standards.find((s) => s.order_style_id === orderId);
+        if (linkedStd) {
+          await supabase
+            .from('ie_style_standards')
+            .update({ target_eff: peakPlanEffByTier(updates.complexity, linkedStd.smv) })
+            .eq('id', linkedStd.id);
+        }
+      }
       await loadFromSupabase(profile);
       return;
     }
@@ -528,6 +558,11 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       orders: prev.orders.map((o) => (o.id === orderId ? { ...updates, id: orderId, status: nextStatus } : o)),
+      standards: prev.standards.map((s) =>
+        s.order_style_id === orderId
+          ? { ...s, target_eff: peakPlanEffByTier(updates.complexity, s.smv) }
+          : s,
+      ),
       plans: recomputeOrderPlansLocal(prev, orderId, undefined, updates.qty, updates.ex_factory),
       auditLogs: appendAudit(
         prev,
@@ -799,7 +834,7 @@ export default function App() {
       const std = prev.standards.find((s) => s.id === pl.standard_id);
       if (!line || !shift || !std) return pl;
       const smv = overrideSmv ?? std.smv;
-      const eff = standardPeakPlanEffPct(smv);
+      const eff = peakPlanEffByTier(order.complexity, smv);
       const ladder = standardPlanningLadder(smv, Boolean(pl.is_repeat_style));
       const manpower = directManpower(line.std_operators, line.std_helpers);
       const qty = overrideOrderQty !== undefined && prev.plans.filter((x) => x.order_style_id === orderId).length === 1
@@ -863,9 +898,10 @@ export default function App() {
         alert(opErr.message);
         return;
       }
+      const tierEff = peakPlanEffByTier(linkedOrder?.complexity, newSum);
       const { error: stdErr } = await supabase
         .from('ie_style_standards')
-        .update({ smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null })
+        .update({ smv: newSum, target_eff: tierEff, status: 'DRAFT', approved_by: null, approved_at: null })
         .eq('id', standardId);
       if (stdErr) {
         alert(stdErr.message);
@@ -881,12 +917,13 @@ export default function App() {
     setData((prev) => {
       const nextOp: ObOperation = { ...op, id: `ob-${Date.now()}`, standard_id: standardId, seq: nextSeq };
       const oldStd = prev.standards.find((s) => s.id === standardId);
+      const tierEff = peakPlanEffByTier(linkedOrder?.complexity, newSum);
       return {
         ...prev,
         operations: [...prev.operations, nextOp],
         standards: prev.standards.map((s) =>
           s.id === standardId
-            ? { ...s, smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null }
+            ? { ...s, smv: newSum, target_eff: tierEff, status: 'DRAFT', approved_by: null, approved_at: null }
             : s,
         ),
         plans: linkedOrder ? recomputeOrderPlansLocal(prev, linkedOrder.id, newSum) : prev.plans,
@@ -901,11 +938,13 @@ export default function App() {
 
   const handleDeleteOp = async (standardId: string, opId: string) => {
     const targetStd = data.standards.find((s) => s.id === standardId);
+    const linkedOrder = targetStd ? data.orders.find((o) => o.id === targetStd.order_style_id) : null;
     const remainingOps = data.operations.filter((o) => o.id !== opId && o.standard_id === standardId);
     // Preserve header SMV if the very last OB operation is deleted instead of forcing 0.5
     const newSum = remainingOps.length > 0
       ? remainingOps.reduce((s, o) => s + o.smv, 0)
       : Math.max(0.5, targetStd?.smv ?? 0.5);
+    const tierEff = peakPlanEffByTier(linkedOrder?.complexity, newSum);
 
     if (isSupabaseConfigured && supabase) {
       const { error: delErr } = await supabase.from('ob_operations').delete().eq('id', opId);
@@ -915,7 +954,7 @@ export default function App() {
       }
       await supabase
         .from('ie_style_standards')
-        .update({ smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null })
+        .update({ smv: newSum, target_eff: tierEff, status: 'DRAFT', approved_by: null, approved_at: null })
         .eq('id', standardId);
       await loadFromSupabase(profile);
       return;
@@ -926,7 +965,7 @@ export default function App() {
       operations: prev.operations.filter((o) => o.id !== opId),
       standards: prev.standards.map((s) =>
         s.id === standardId
-          ? { ...s, smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null }
+          ? { ...s, smv: newSum, target_eff: tierEff, status: 'DRAFT', approved_by: null, approved_at: null }
           : s,
       ),
       plans: targetStd ? recomputeOrderPlansLocal(prev, targetStd.order_style_id, newSum) : prev.plans,
@@ -959,13 +998,20 @@ export default function App() {
   const handleApproveStd = async (standardId: string) => {
     const nowIso = new Date().toISOString();
     const targetStd = data.standards.find((s) => s.id === standardId);
+    const stdOps = data.operations.filter((o) => o.standard_id === standardId);
+    const opSum = Number(stdOps.reduce((s, o) => s + o.smv, 0).toFixed(4));
+    if (stdOps.length === 0 || opSum <= 0) {
+      alert('SMV cannot be approved without operations. Add Operation Breakdown (OB) operations first.');
+      return;
+    }
     const linkedOrder = targetStd ? data.orders.find((o) => o.id === targetStd.order_style_id) : null;
     const shouldMoveInPlanning = linkedOrder?.status === 'Open';
+    const tierEff = peakPlanEffByTier(linkedOrder?.complexity, opSum);
 
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase
         .from('ie_style_standards')
-        .update({ status: 'APPROVED', approved_by: profile.user_id, approved_at: nowIso })
+        .update({ smv: opSum, target_eff: tierEff, status: 'APPROVED', approved_by: profile.user_id, approved_at: nowIso })
         .eq('id', standardId);
       if (error) {
         alert(error.message);
@@ -983,13 +1029,15 @@ export default function App() {
       return {
         ...prev,
         standards: prev.standards.map((s) =>
-          s.id === standardId ? { ...s, status: 'APPROVED', approved_by: profile.full_name, approved_at: nowIso } : s,
+          s.id === standardId
+            ? { ...s, smv: opSum, target_eff: tierEff, status: 'APPROVED', approved_by: profile.full_name, approved_at: nowIso }
+            : s,
         ),
         orders:
           linkedOrder && shouldMoveInPlanning
             ? prev.orders.map((o) => (o.id === linkedOrder.id ? { ...o, status: 'In Planning' } : o))
             : prev.orders,
-        auditLogs: appendAudit(prev, 'ie_style_standards', standardId, 'APPROVE', { status: oldStd?.status }, { status: 'APPROVED', smv: oldStd?.smv }),
+        auditLogs: appendAudit(prev, 'ie_style_standards', standardId, 'APPROVE', { status: oldStd?.status }, { status: 'APPROVED', smv: opSum, target_eff: tierEff }),
       };
     });
   };
@@ -998,6 +1046,17 @@ export default function App() {
     entry: Omit<HourlyProduction, 'id' | 'version'>,
     editEntryId?: string,
   ) => {
+    const isAllocatedToLine = data.plans.some(
+      (p) => p.line_id === entry.line_id && p.order_style_id === entry.order_style_id,
+    );
+    if (!isAllocatedToLine) {
+      const lineCode = data.lines.find((l) => l.id === entry.line_id)?.code ?? entry.line_id;
+      const styleCode = data.orders.find((o) => o.id === entry.order_style_id)?.style_id ?? entry.order_style_id;
+      alert(
+        `Production entry blocked: ${styleCode} is not allocated to Line ${lineCode}. Allocate this style in Line Loading Gantt first.`,
+      );
+      return;
+    }
     const existingSlot =
       (editEntryId ? data.production.find((p) => p.id === editEntryId) : undefined) ??
       data.production.find(
@@ -1585,9 +1644,12 @@ export default function App() {
         return;
       }
       const newSum = [...existing, ...rows.map((r) => r.op)].reduce((s, o) => s + o.smv, 0);
+      const targetStd = data.standards.find((s) => s.id === standardId);
+      const linkedOrd = targetStd ? data.orders.find((o) => o.id === targetStd.order_style_id) : null;
+      const tierEff = peakPlanEffByTier(linkedOrd?.complexity, newSum);
       await supabase
         .from('ie_style_standards')
-        .update({ smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null })
+        .update({ smv: newSum, target_eff: tierEff, status: 'DRAFT', approved_by: null, approved_at: null })
         .eq('id', standardId);
       await loadFromSupabase(profile);
       return;
@@ -1603,12 +1665,15 @@ export default function App() {
         seq: ++nextSeq,
       }));
       const newSum = [...existing, ...added].reduce((s, o) => s + o.smv, 0);
+      const targetStd = prev.standards.find((s) => s.id === standardId);
+      const linkedOrd = targetStd ? prev.orders.find((o) => o.id === targetStd.order_style_id) : null;
+      const tierEff = peakPlanEffByTier(linkedOrd?.complexity, newSum);
       return {
         ...prev,
         operations: [...prev.operations, ...added],
         standards: prev.standards.map((s) =>
           s.id === standardId
-            ? { ...s, smv: newSum, target_eff: standardPeakPlanEffPct(newSum), status: 'DRAFT', approved_by: null, approved_at: null }
+            ? { ...s, smv: newSum, target_eff: tierEff, status: 'DRAFT', approved_by: null, approved_at: null }
             : s,
         ),
       };
@@ -2014,6 +2079,7 @@ export default function App() {
           onQuickAssignLine={handleQuickAssignLine}
           onQuickOpenIe={handleQuickOpenIe}
           onOpenImport={() => setImportTarget('orders')}
+          onNavigate={setRoute}
         />
       )}
       {route === 'capacity' && <CapacityPage data={data} />}

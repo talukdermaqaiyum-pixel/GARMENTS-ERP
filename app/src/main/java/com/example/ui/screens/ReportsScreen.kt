@@ -144,12 +144,15 @@ fun ReportsScreen(
                                     }
                                 } else {
                                     val std = state.latestStandardForOrder(entry.orderStyleId)
+                                    val ord = state.orders.firstOrNull { it.id == entry.orderStyleId }
+                                    val smvMin = std?.smv ?: 18.0
+                                    val peakEff = IeFormulaEngine.peakPlanEffByTier(ord?.complexity, smvMin)
                                     val tgt = IeFormulaEngine.hourlyTarget(
                                         manpower = IeFormulaEngine.directManpower(entry.operators, entry.helpers),
                                         workingHours = state.activeShift?.netHours ?: 10.0,
-                                        targetEffPct = std?.targetEffPct ?: 70.0,
+                                        targetEffPct = peakEff,
                                         learningCurvePct = 100.0,
-                                        smvMin = std?.smv ?: 18.0,
+                                        smvMin = smvMin,
                                     ).coerceAtLeast(1)
                                     val pct = entry.goodQty.toDouble() / tgt * 100.0
                                     val (bg, fg) = when (IeFormulaEngine.achievementLevel(pct)) {
