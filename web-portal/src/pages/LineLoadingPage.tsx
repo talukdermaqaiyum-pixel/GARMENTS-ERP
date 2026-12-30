@@ -58,11 +58,16 @@ export const LineLoadingPage: React.FC<Props> = ({
     [data.orders, data.standards],
   );
 
+  const activeLines = useMemo(() => data.lines.filter((l) => l.active), [data.lines]);
+  const activeShifts = useMemo(() => data.shifts.filter((s) => s.active), [data.shifts]);
+
   const [showModal, setShowModal] = useState(false);
   const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
-  const [lineId, setLineId] = useState(data.lines[0]?.id ?? '');
+  const [lineId, setLineId] = useState(activeLines[0]?.id ?? data.lines[0]?.id ?? '');
   const [orderId, setOrderId] = useState(approvedOrders[0]?.id ?? '');
-  const [shiftId, setShiftId] = useState(data.shifts[1]?.id ?? data.shifts[0]?.id ?? '');
+  const [shiftId, setShiftId] = useState(
+    activeShifts[1]?.id ?? activeShifts[0]?.id ?? data.shifts[1]?.id ?? data.shifts[0]?.id ?? '',
+  );
   const [startDate, setStartDate] = useState(TODAY_ISO);
   const [qty, setQty] = useState(approvedOrders[0]?.qty ?? 10000);
   const [allowOverAllocation, setAllowOverAllocation] = useState(false);
@@ -72,6 +77,21 @@ export const LineLoadingPage: React.FC<Props> = ({
   const [prevBalanceQty, setPrevBalanceQty] = useState(0);
   const [prevDailyOutput, setPrevDailyOutput] = useState(800);
   const [wipAutoSourceLabel, setWipAutoSourceLabel] = useState<string | null>(null);
+
+  // Sync lineId & shiftId when master data loads asynchronously or records are deleted
+  useEffect(() => {
+    const linePool = activeLines.length > 0 ? activeLines : data.lines;
+    if (linePool.length > 0 && !data.lines.some((l) => l.id === lineId)) {
+      setLineId(linePool[0].id);
+    }
+  }, [activeLines, data.lines, lineId]);
+
+  useEffect(() => {
+    const shiftPool = activeShifts.length > 0 ? activeShifts : data.shifts;
+    if (shiftPool.length > 0 && !data.shifts.some((s) => s.id === shiftId)) {
+      setShiftId(shiftPool[1]?.id ?? shiftPool[0].id);
+    }
+  }, [activeShifts, data.shifts, shiftId]);
 
   // Keep selected orderId valid as approved styles change or when routed from Orders page
   useEffect(() => {
@@ -595,7 +615,13 @@ export const LineLoadingPage: React.FC<Props> = ({
               <label className="block">
                 <span className="font-semibold text-slate-700">Sewing Line</span>
                 <select value={lineId} onChange={(e) => setLineId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
-                  {data.lines.map((l) => <option key={l.id} value={l.id}>Line {l.code} ({directManpower(l.std_operators, l.std_helpers)}M)</option>)}
+                  {data.lines
+                    .filter((l) => l.active || l.id === lineId)
+                    .map((l) => (
+                      <option key={l.id} value={l.id}>
+                        Line {l.code} ({directManpower(l.std_operators, l.std_helpers)}M){!l.active ? ' [Inactive]' : ''}
+                      </option>
+                    ))}
                 </select>
               </label>
               <label className="block">
@@ -627,7 +653,13 @@ export const LineLoadingPage: React.FC<Props> = ({
               <label className="col-span-2 block">
                 <span className="font-semibold text-slate-700">Shift</span>
                 <select value={shiftId} onChange={(e) => setShiftId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
-                  {data.shifts.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.net_hours}h net, {s.break_min}m break)</option>)}
+                  {data.shifts
+                    .filter((s) => s.active || s.id === shiftId)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.net_hours}h net, {s.break_min}m break){!s.active ? ' [Inactive]' : ''}
+                      </option>
+                    ))}
                 </select>
               </label>
               <label className="block">
@@ -800,7 +832,7 @@ export const LineLoadingPage: React.FC<Props> = ({
                 <strong className="text-emerald-300">
                   {selectedOrder?.status === 'Completed'
                     ? 'Completed'
-                    : firstDayInfo.effectiveStartIso <= TODAY_ISO
+                    : (selectedAlloc?.producedQty ?? 0) > 0
                       ? 'Running'
                       : 'Planned'}
                 </strong>{' '}

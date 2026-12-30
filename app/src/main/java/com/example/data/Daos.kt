@@ -111,6 +111,9 @@ interface PlanningDao {
     @Update
     suspend fun updateOrder(order: OrderStyleEntity)
 
+    @Query("DELETE FROM orders_styles WHERE id = :id")
+    suspend fun deleteOrder(id: String)
+
     @Query("DELETE FROM orders_styles")
     suspend fun clearOrders()
 
@@ -122,6 +125,9 @@ interface PlanningDao {
 
     @Update
     suspend fun updateStandard(standard: IeStyleStandardEntity)
+
+    @Query("DELETE FROM ie_style_standards WHERE orderStyleId = :orderId")
+    suspend fun deleteStandardsForOrder(orderId: String)
 
     @Query("DELETE FROM ie_style_standards")
     suspend fun clearStandards()
@@ -135,6 +141,9 @@ interface PlanningDao {
     @Query("DELETE FROM ob_operations WHERE id = :id")
     suspend fun deleteOperation(id: String)
 
+    @Query("DELETE FROM ob_operations WHERE standardId IN (SELECT id FROM ie_style_standards WHERE orderStyleId = :orderId)")
+    suspend fun deleteOperationsForOrder(orderId: String)
+
     @Query("DELETE FROM ob_operations")
     suspend fun clearOperations()
 
@@ -146,6 +155,9 @@ interface PlanningDao {
 
     @Query("DELETE FROM line_loading_plans WHERE id = :id")
     suspend fun deletePlan(id: String)
+
+    @Query("DELETE FROM line_loading_plans WHERE orderStyleId = :orderId")
+    suspend fun deletePlansForOrder(orderId: String)
 
     @Query("DELETE FROM line_loading_plans")
     suspend fun clearPlans()
@@ -162,6 +174,9 @@ interface FloorDao {
     @Query("DELETE FROM hourly_production WHERE id = :id")
     suspend fun deleteProduction(id: String)
 
+    @Query("DELETE FROM hourly_production WHERE orderStyleId = :orderId")
+    suspend fun deleteProductionForOrder(orderId: String)
+
     @Query("DELETE FROM hourly_production WHERE syncStatus = 'SYNCED'")
     suspend fun clearSyncedProduction()
 
@@ -173,6 +188,9 @@ interface FloorDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertQcInspection(entry: QcInspectionEntity)
+
+    @Query("DELETE FROM qc_inspections WHERE orderStyleId = :orderId")
+    suspend fun deleteQcForOrder(orderId: String)
 
     @Query("DELETE FROM qc_inspections WHERE syncStatus = 'SYNCED'")
     suspend fun clearSyncedQc()
@@ -188,6 +206,9 @@ interface FloorDao {
 
     @Query("DELETE FROM wip_stage_logs WHERE id = :id")
     suspend fun deleteWipLog(id: String)
+
+    @Query("DELETE FROM wip_stage_logs WHERE orderStyleId = :orderId")
+    suspend fun deleteWipForOrder(orderId: String)
 
     @Query("DELETE FROM wip_stage_logs WHERE syncStatus = 'SYNCED'")
     suspend fun clearSyncedWipLogs()

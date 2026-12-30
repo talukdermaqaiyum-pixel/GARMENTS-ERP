@@ -24,7 +24,15 @@ import type {
   WipStageLog,
 } from '../types/erp';
 
-export const TODAY_ISO = new Date().toISOString().slice(0, 10);
+/** Local calendar date in YYYY-MM-DD (avoids UTC midnight-to-06:00 date shift in UTC+6). */
+export function localTodayIso(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export const TODAY_ISO = localTodayIso();
 
 export const SEEDED_PROFILES: Profile[] = [
   { user_id: 'usr-admin', email: 'admin@factory.com', full_name: 'Rahim Uddin (DGM)', role: 'admin', active: true },

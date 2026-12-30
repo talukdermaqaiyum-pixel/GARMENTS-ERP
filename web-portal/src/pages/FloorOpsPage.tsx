@@ -42,9 +42,14 @@ import { DailyBulkSheet, type PlanTargetInfo } from '../components/DailyBulkShee
 interface Props {
   data: ErpDataset;
   role: UserRole;
-  onAddProduction: (entry: Omit<HourlyProduction, 'id' | 'version'>, editEntryId?: string) => void;
+  onAddProduction: (
+    entry: Omit<HourlyProduction, 'id' | 'version'>,
+    editEntryId?: string,
+    options?: { skipReload?: boolean },
+  ) => Promise<boolean> | boolean | void;
   onDeleteProduction: (entryId: string) => void;
   onSyncPending: () => void;
+  onRefreshLive?: () => Promise<void> | void;
 }
 
 const SLOTS = [
@@ -66,6 +71,7 @@ export const FloorOpsPage: React.FC<Props> = ({
   onAddProduction,
   onDeleteProduction,
   onSyncPending,
+  onRefreshLive,
 }) => {
   const canWrite = role === 'admin' || role === 'supervisor';
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -142,6 +148,19 @@ export const FloorOpsPage: React.FC<Props> = ({
     [data.orders, assignedOrderIds],
   );
 
+  // Keep lineId & default manpower synced when Supabase data loads asynchronously
+  useEffect(() => {
+    if (editingId) return;
+    const activeLines = data.lines.filter((l) => l.active);
+    const pool = activeLines.length > 0 ? activeLines : data.lines;
+    if (pool.length > 0 && !data.lines.some((l) => l.id === lineId)) {
+      const first = pool[0];
+      setLineId(first.id);
+      setOperators(first.std_operators);
+      setHelpers(first.std_helpers);
+    }
+  }, [data.lines, lineId, editingId]);
+
   useEffect(() => {
     if (editingId) return;
     if (!orderId || !assignedOrderIds.has(orderId)) {
@@ -157,7 +176,7 @@ export const FloorOpsPage: React.FC<Props> = ({
 
   const planInfo = useMemo(
     () => getPlanTarget(lineId, orderId, selectedDate),
-    [lineId, orderId, selectedDate, data.standards, data.plans, data.shifts, data.lines, holidaySet],
+    [lineId, orderId, selectedDate, data.orders, data.standards, data.plans, data.shifts, data.lines, holidaySet],
   );
 
   const existingSlot = useMemo(
@@ -306,7 +325,7 @@ export const FloorOpsPage: React.FC<Props> = ({
       netSum += netAvailableMinutes(gr, p.npt_min);
     });
     return { totalQty, totalNpt, avgNetEff: netEfficiencyPct(earnedSum, netSum) };
-  }, [filteredLog, data.standards, data.plans, data.shifts, data.lines, holidaySet]);
+  }, [filteredLog, data.orders, data.standards, data.plans, data.shifts, data.lines, holidaySet]);
 
   const resetEdit = () => {
     setEditingId(null);
@@ -493,6 +512,7 @@ export const FloorOpsPage: React.FC<Props> = ({
           offlineMode={offlineMode}
           getPlanTarget={getPlanTarget}
           onSaveEntry={onAddProduction}
+          onBatchComplete={onRefreshLive}
         />
       )}
 

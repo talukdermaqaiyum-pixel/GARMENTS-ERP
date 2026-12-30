@@ -126,6 +126,7 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
           const dayLogs = byDate.get(dt) ?? [];
           const actualPcs = dayLogs.reduce((sum, p) => sum + p.good_qty, 0);
           runningActual += actualPcs;
+          const prevPlanCum = runningPlan;
           if (s) runningPlan = s.cumulative;
 
           let earned = 0;
@@ -142,7 +143,7 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
             npt += e.npt_min;
           });
 
-          const plannedPcs = s ? Math.min(s.plannedPcs, Math.max(0, plan.qty - (s.cumulative - Math.min(s.plannedPcs, s.cumulative)))) : 0;
+          const dayPlannedPcs = s ? Math.max(0, s.cumulative - prevPlanCum) : 0;
           const entryType: DrilldownDayRow['entryType'] =
             hasDaily && hasHourly ? 'MIXED' : hasDaily ? 'DAILY' : hasHourly ? 'HOURLY' : 'NONE';
 
@@ -150,10 +151,10 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
             day: s ? s.day : ++extraDayCounter,
             date: dt,
             curvePct: s?.curvePct ?? 100,
-            plannedPcs: s ? s.plannedPcs : 0,
+            plannedPcs: dayPlannedPcs,
             actualPcs,
-            dailyVariance: actualPcs - (s ? s.plannedPcs : 0),
-            cumPlan: s ? s.cumulative : Math.max(runningPlan, plannedPcs),
+            dailyVariance: actualPcs - dayPlannedPcs,
+            cumPlan: s ? s.cumulative : runningPlan,
             cumActual: runningActual,
             netEffPct: netEfficiencyPct(earned, netAvailableMinutes(gross, npt)),
             entryType,

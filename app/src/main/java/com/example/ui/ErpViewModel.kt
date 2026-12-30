@@ -351,6 +351,23 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deleteOrder(order: OrderStyleEntity) {
+        val state = uiState.value
+        if (!RbacPolicy.canWriteOrders(state.currentRole)) {
+            showToast("Only Admin or Planner can delete orders.")
+            return
+        }
+        val actor = state.currentUser?.fullName ?: "Planner"
+        viewModelScope.launch {
+            val result = repo.deleteOrder(order, actor, supabaseAccessToken)
+            if (result.isSuccess) {
+                showToast("Deleted order ${order.styleId} (${order.poNo}) and linked records.")
+            } else {
+                showToast("Delete failed: ${result.exceptionOrNull()?.message ?: "Unable to delete order."}")
+            }
+        }
+    }
+
     fun saveLinePlan(line: SewingLineEntity, order: OrderStyleEntity, shift: ShiftEntity, startDateIso: String, qty: Int) {
         val state = uiState.value
         val std = state.approvedStandardForOrder(order.id)

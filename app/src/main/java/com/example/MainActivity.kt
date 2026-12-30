@@ -110,6 +110,7 @@ private fun GarmentsMesRoot(
                         state = state,
                         isExpanded = isExpanded,
                         onCreateOrder = viewModel::createOrder,
+                        onDeleteOrder = viewModel::deleteOrder,
                     )
                     ErpModule.CAPACITY -> CapacityScreen(
                         state = state,

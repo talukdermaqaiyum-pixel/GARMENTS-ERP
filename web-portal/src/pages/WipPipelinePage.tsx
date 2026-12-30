@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -66,6 +66,11 @@ export const WipPipelinePage: React.FC<Props> = ({
 
   const [tab, setTab] = useState<'pipeline' | 'matrix'>('pipeline');
   const [matrixOrderId, setMatrixOrderId] = useState(data.orders[0]?.id ?? '');
+  useEffect(() => {
+    if (data.orders.length > 0 && !data.orders.some((o) => o.id === matrixOrderId)) {
+      setMatrixOrderId(data.orders[0].id);
+    }
+  }, [data.orders, matrixOrderId]);
   const [showLogModal, setShowLogModal] = useState(false);
 
   // Stage log form state

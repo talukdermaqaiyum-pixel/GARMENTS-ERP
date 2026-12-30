@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { BookOpen, CalendarOff, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { BookOpen, CalendarOff, Check, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { ErpDataset, SewingLine, Shift, UserRole } from '../types/erp';
 import { computeShiftNetHours, directManpower } from '../lib/ieFormulas';
 import { StatusBadge } from '../components/StatusBadge';
@@ -10,7 +10,14 @@ interface Props {
   role: UserRole;
   currentUserId: string;
   onAddLine: (line: Omit<SewingLine, 'id'>) => void;
+  onUpdateLine?: (
+    lineId: string,
+    updates: Partial<Pick<SewingLine, 'machines' | 'std_operators' | 'std_helpers' | 'active'>>,
+  ) => void;
+  onDeleteLine?: (lineId: string) => void;
   onAddShift: (shift: Omit<Shift, 'id'>) => void;
+  onToggleShiftActive?: (shiftId: string, active: boolean) => void;
+  onDeleteShift?: (shiftId: string) => void;
   onAddHoliday: (date: string, name: string) => void;
   onDeleteHoliday: (id: string) => void;
   onUpdateUserProfile: (userId: string, updates: { role?: UserRole; active?: boolean }) => Promise<void> | void;
@@ -23,7 +30,11 @@ export const MasterDataPage: React.FC<Props> = ({
   role,
   currentUserId,
   onAddLine,
+  onUpdateLine,
+  onDeleteLine,
   onAddShift,
+  onToggleShiftActive,
+  onDeleteShift,
   onAddHoliday,
   onDeleteHoliday,
   onUpdateUserProfile,
@@ -33,9 +44,18 @@ export const MasterDataPage: React.FC<Props> = ({
   const isAdmin = role === 'admin';
   const [lineCode, setLineCode] = useState('');
   const [floorId, setFloorId] = useState(data.floors[0]?.id ?? '');
+  useEffect(() => {
+    if (data.floors.length > 0 && !data.floors.some((f) => f.id === floorId)) {
+      setFloorId(data.floors[0].id);
+    }
+  }, [data.floors, floorId]);
   const [machines, setMachines] = useState(40);
   const [stdOps, setStdOps] = useState(32);
   const [stdHlp, setStdHlp] = useState(6);
+  const [editingLineId, setEditingLineId] = useState<string | null>(null);
+  const [editMachines, setEditMachines] = useState(40);
+  const [editOps, setEditOps] = useState(32);
+  const [editHlp, setEditHlp] = useState(6);
 
   const [shiftName, setShiftName] = useState('');
   const [shiftStart, setShiftStart] = useState('08:00');
@@ -141,18 +161,138 @@ export const MasterDataPage: React.FC<Props> = ({
                 <th className="px-3 py-2">M/Cs</th>
                 <th className="px-3 py-2">Op + Hlp = M</th>
                 <th className="px-3 py-2">Status</th>
+                {isAdmin && <th className="px-3 py-2 text-right">Action</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {data.lines.map((l) => (
-                <tr key={l.id}>
-                  <td className="px-3 py-2.5 font-bold">Line {l.code}</td>
-                  <td className="px-3 py-2.5 text-slate-600">{data.floors.find((f) => f.id === l.floor_id)?.name}</td>
-                  <td className="tnum px-3 py-2.5">{l.machines}</td>
-                  <td className="tnum px-3 py-2.5">{l.std_operators}+{l.std_helpers} = <strong>{directManpower(l.std_operators, l.std_helpers)}</strong></td>
-                  <td className="px-3 py-2.5"><StatusBadge label={l.active ? 'Active' : 'Inactive'} tone={l.active ? 'success' : 'neutral'} /></td>
-                </tr>
-              ))}
+              {data.lines.map((l) => {
+                const isEditing = editingLineId === l.id;
+                return (
+                  <tr key={l.id}>
+                    <td className="px-3 py-2.5 font-bold">Line {l.code}</td>
+                    <td className="px-3 py-2.5 text-slate-600">{data.floors.find((f) => f.id === l.floor_id)?.name}</td>
+                    <td className="tnum px-3 py-2.5">
+                      {isEditing ? (
+                        <input
+                          type="number"
+                          min={1}
+                          value={editMachines}
+                          onChange={(e) => setEditMachines(Math.max(1, Number(e.target.value) || 1))}
+                          className="w-14 rounded border border-teal-300 px-1.5 py-0.5 text-xs"
+                        />
+                      ) : (
+                        l.machines
+                      )}
+                    </td>
+                    <td className="tnum px-3 py-2.5">
+                      {isEditing ? (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={1}
+                            value={editOps}
+                            onChange={(e) => setEditOps(Math.max(1, Number(e.target.value) || 1))}
+                            className="w-12 rounded border border-teal-300 px-1.5 py-0.5 text-xs"
+                            title="Operators"
+                          />
+                          <span>+</span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={editHlp}
+                            onChange={(e) => setEditHlp(Math.max(0, Number(e.target.value) || 0))}
+                            className="w-12 rounded border border-teal-300 px-1.5 py-0.5 text-xs"
+                            title="Helpers"
+                          />
+                        </div>
+                      ) : (
+                        <>
+                          {l.std_operators}+{l.std_helpers} = <strong>{directManpower(l.std_operators, l.std_helpers)}</strong>
+                        </>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      {isAdmin && onUpdateLine ? (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateLine(l.id, { active: !l.active })}
+                          title={l.active ? 'Click to deactivate line' : 'Click to activate line'}
+                          className="cursor-pointer transition hover:opacity-80"
+                        >
+                          <StatusBadge label={l.active ? 'Active' : 'Inactive'} tone={l.active ? 'success' : 'neutral'} />
+                        </button>
+                      ) : (
+                        <StatusBadge label={l.active ? 'Active' : 'Inactive'} tone={l.active ? 'success' : 'neutral'} />
+                      )}
+                    </td>
+                    {isAdmin && (
+                      <td className="px-3 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {isEditing ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onUpdateLine?.(l.id, {
+                                    machines: editMachines,
+                                    std_operators: editOps,
+                                    std_helpers: editHlp,
+                                  });
+                                  setEditingLineId(null);
+                                }}
+                                className="rounded border border-emerald-200 p-1 text-emerald-700 hover:bg-emerald-50"
+                                title="Save line manpower"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingLineId(null)}
+                                className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
+                                title="Cancel"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              {onUpdateLine && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingLineId(l.id);
+                                    setEditMachines(l.machines);
+                                    setEditOps(l.std_operators);
+                                    setEditHlp(l.std_helpers);
+                                  }}
+                                  className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
+                                  title={`Edit Line ${l.code}`}
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {onDeleteLine && data.lines.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (window.confirm(`Delete Line ${l.code}?`)) {
+                                      onDeleteLine(l.id);
+                                    }
+                                  }}
+                                  className="rounded border border-red-200 p-1 text-red-600 hover:bg-red-50"
+                                  title={`Delete Line ${l.code}`}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -191,6 +331,8 @@ export const MasterDataPage: React.FC<Props> = ({
                 <th className="px-3 py-2">Window</th>
                 <th className="px-3 py-2">Break</th>
                 <th className="px-3 py-2">Net Hrs</th>
+                <th className="px-3 py-2">Status</th>
+                {isAdmin && <th className="px-3 py-2 text-right">Action</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -205,6 +347,38 @@ export const MasterDataPage: React.FC<Props> = ({
                   <td className="tnum px-3 py-2.5 font-bold">
                     {s.net_hours}h {s.net_hours > 10 && <span className="text-[10px] text-amber-600">(OT Warn)</span>}
                   </td>
+                  <td className="px-3 py-2.5">
+                    {isAdmin && onToggleShiftActive ? (
+                      <button
+                        type="button"
+                        onClick={() => onToggleShiftActive(s.id, !s.active)}
+                        title={s.active ? 'Click to deactivate shift' : 'Click to activate shift'}
+                        className="cursor-pointer transition hover:opacity-80"
+                      >
+                        <StatusBadge label={s.active ? 'Active' : 'Inactive'} tone={s.active ? 'success' : 'neutral'} />
+                      </button>
+                    ) : (
+                      <StatusBadge label={s.active ? 'Active' : 'Inactive'} tone={s.active ? 'success' : 'neutral'} />
+                    )}
+                  </td>
+                  {isAdmin && (
+                    <td className="px-3 py-2.5 text-right">
+                      {onDeleteShift && data.shifts.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (window.confirm(`Delete shift "${s.name}"?`)) {
+                              onDeleteShift(s.id);
+                            }
+                          }}
+                          className="rounded border border-red-200 p-1 text-red-600 hover:bg-red-50"
+                          title={`Delete ${s.name}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

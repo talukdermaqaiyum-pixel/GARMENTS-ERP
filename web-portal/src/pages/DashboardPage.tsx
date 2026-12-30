@@ -183,12 +183,17 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
     }
 
     const targetByDate: Record<string, number> = {};
+    const lineMap = new Map(data.lines.map((l) => [l.id, l]));
+    const shiftMap = new Map(data.shifts.map((sh) => [sh.id, sh]));
+    const orderMap = new Map(data.orders.map((o) => [o.id, o]));
+    const smvByOrder = new Map(data.standards.map((s) => [s.order_style_id, s.smv]));
+
     activePlans.forEach((p) => {
-      const line = data.lines.find((l) => l.id === p.line_id);
-      const shift = data.shifts.find((sh) => sh.id === p.shift_id);
-      const ord = data.orders.find((o) => o.id === p.order_style_id);
+      const line = lineMap.get(p.line_id);
+      const shift = shiftMap.get(p.shift_id);
+      const ord = orderMap.get(p.order_style_id);
       if (!line || !shift) return;
-      const smv = getSmv(p.order_style_id);
+      const smv = smvByOrder.get(p.order_style_id) ?? 18;
       const ramp = calculateRampUp({
         orderQty: p.qty,
         manpower: directManpower(line.std_operators, line.std_helpers),
@@ -199,8 +204,11 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         startDate: p.start_date,
         holidays: holidaySet,
       });
+      let prevCum = 0;
       ramp.schedule.forEach((row) => {
-        targetByDate[row.date] = (targetByDate[row.date] ?? 0) + row.plannedPcs;
+        const clampedPcs = Math.max(0, row.cumulative - prevCum);
+        prevCum = row.cumulative;
+        targetByDate[row.date] = (targetByDate[row.date] ?? 0) + clampedPcs;
       });
     });
 
@@ -223,7 +231,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         target: targetByDate[iso] ?? 0,
       };
     });
-  }, [activePlans, data.lines, data.shifts, data.production, lineIds, holidaySet, daysWindow]);
+  }, [activePlans, data.lines, data.shifts, data.orders, data.standards, data.production, lineIds, holidaySet, daysWindow]);
 
   const capLevel = capacityStatus(totals.avgUtil);
   const draftCount = data.standards.filter(

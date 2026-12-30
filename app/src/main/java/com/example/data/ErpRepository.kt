@@ -148,6 +148,23 @@ class ErpRepository(private val db: GarmentsDatabase) {
             audit("orders_styles", order.id, "UPDATE", "status=${order.status}", "status=$newStatus", actor)
         }
 
+    suspend fun deleteOrder(order: OrderStyleEntity, actor: String, accessToken: String?): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (accessToken != null && SupabaseRemoteClient.isConfigured) {
+                    SupabaseRemoteClient.deleteOrderCascade(accessToken, order.id).getOrThrow()
+                }
+                floor.deleteQcForOrder(order.id)
+                floor.deleteProductionForOrder(order.id)
+                floor.deleteWipForOrder(order.id)
+                planning.deletePlansForOrder(order.id)
+                planning.deleteOperationsForOrder(order.id)
+                planning.deleteStandardsForOrder(order.id)
+                planning.deleteOrder(order.id)
+                audit("orders_styles", order.id, "DELETE", "${order.styleId}/${order.poNo}", null, actor)
+            }
+        }
+
     suspend fun saveObOperation(op: ObOperationEntity, standard: IeStyleStandardEntity, allOpsForStd: List<ObOperationEntity>, actor: String) =
         withContext(Dispatchers.IO) {
             planning.insertOperation(op)

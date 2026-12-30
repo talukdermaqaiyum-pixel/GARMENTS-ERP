@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
@@ -24,6 +25,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -41,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.OrderStyleEntity
 import com.example.domain.ErpDate
 import com.example.domain.IeFormulaEngine
 import com.example.domain.RbacPolicy
@@ -71,11 +74,13 @@ fun OrdersScreen(
         buyer: String, styleId: String, poNo: String, item: String, commodity: String,
         qty: Int, exFactoryIso: String, gsm: Double, dia: Double, lossPct: Double, bodyAreaM2: Double,
     ) -> Unit,
+    onDeleteOrder: (OrderStyleEntity) -> Unit = {},
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("ALL") }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var pendingDeleteOrder by remember { mutableStateOf<OrderStyleEntity?>(null) }
 
     val canWrite = RbacPolicy.canWriteOrders(state.currentRole)
     val filtered = remember(state.orders, searchQuery, statusFilter) {
@@ -222,7 +227,21 @@ fun OrdersScreen(
                                     Spacer(Modifier.height(2.dp))
                                     Text("${o.buyer} · ${o.itemCategory}", style = MaterialTheme.typography.bodySmall, color = InkSecondary)
                                 }
-                                StatusPill(o.status, orderStatusTone(o.status))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    StatusPill(o.status, orderStatusTone(o.status))
+                                    if (canWrite) {
+                                        IconButton(
+                                            onClick = { pendingDeleteOrder = o },
+                                            modifier = Modifier.testTag("delete_order_${o.styleId}"),
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.DeleteOutline,
+                                                contentDescription = "Delete order ${o.styleId}",
+                                                tint = StatusDanger,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(6.dp))
                             Row(
@@ -276,6 +295,37 @@ fun OrdersScreen(
             onSave = { b, st, po, item, comm, qty, ex, gsm, dia, loss, area ->
                 onCreateOrder(b, st, po, item, comm, qty, ex, gsm, dia, loss, area)
                 showCreateDialog = false
+            },
+        )
+    }
+
+    pendingDeleteOrder?.let { target ->
+        val planCount = state.plans.count { it.orderStyleId == target.id }
+        val prodCount = state.production.count { it.orderStyleId == target.id }
+        val qcCount = state.qcInspections.count { it.orderStyleId == target.id }
+        AlertDialog(
+            onDismissRequest = { pendingDeleteOrder = null },
+            title = { Text("Delete ${target.styleId}?") },
+            text = {
+                Text(
+                    "Delete ${target.buyer} / ${target.styleId} (${target.poNo})? " +
+                        "Linked IE standard, $planCount line plan(s), $prodCount production log(s), and $qcCount QC log(s) will also be removed.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteOrder(target)
+                        pendingDeleteOrder = null
+                    },
+                ) {
+                    Text("Delete", color = StatusDanger, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteOrder = null }) {
+                    Text("Cancel")
+                }
             },
         )
     }

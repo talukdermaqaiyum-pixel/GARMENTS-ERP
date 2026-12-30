@@ -641,6 +641,31 @@ object SupabaseRemoteClient {
             }
         }
 
+    suspend fun deleteOrderCascade(accessToken: String, orderId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val steps = listOf(
+                    "qc_inspections" to "order_style_id",
+                    "hourly_production" to "order_style_id",
+                    "line_loading_plans" to "order_style_id",
+                    "ie_style_standards" to "order_style_id",
+                    "orders_styles" to "id",
+                )
+                for ((table, col) in steps) {
+                    val req = Request.Builder()
+                        .url("$baseUrl/rest/v1/$table?$col=eq.${enc(orderId)}")
+                        .addHeader("apikey", anonKey)
+                        .addHeader("Authorization", "Bearer $accessToken")
+                        .delete()
+                        .build()
+                    val (code, body) = execute(req)
+                    if (code !in 200..299) {
+                        error("Delete failed on $table (HTTP $code): ${body.take(160)}")
+                    }
+                }
+            }
+        }
+
     private fun getJsonArray(url: String, accessToken: String): JSONArray {
         val req = Request.Builder()
             .url(url)

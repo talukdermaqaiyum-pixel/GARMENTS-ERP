@@ -1,23 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Clock } from 'lucide-react';
 import { Layout } from './components/Layout';
 import { SignInPage } from './pages/SignInPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { OrdersPage } from './pages/OrdersPage';
-import { CapacityPage } from './pages/CapacityPage';
-import { LineLoadingPage } from './pages/LineLoadingPage';
-import { IeStandardsPage } from './pages/IeStandardsPage';
-import { PlanningSopsPage } from './pages/PlanningSopsPage';
-import { FloorOpsPage } from './pages/FloorOpsPage';
-import { AndonBoardPage } from './pages/AndonBoardPage';
-import { PlanVsActualPage } from './pages/PlanVsActualPage';
-import { WipPipelinePage } from './pages/WipPipelinePage';
-import { MachinePoolPage } from './pages/MachinePoolPage';
-import { QualityPage } from './pages/QualityPage';
-import { ReportsPage } from './pages/ReportsPage';
-import { MasterDataPage } from './pages/MasterDataPage';
-import { AuditLogPage } from './pages/AuditLogPage';
-import { ExcelImportModal } from './components/ExcelImportModal';
 import type {
   ImportTargetType,
   ParsedColorSizeImport,
@@ -62,14 +46,80 @@ import type {
 } from './types/erp';
 import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
 
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const OrdersPage = lazy(() => import('./pages/OrdersPage').then((m) => ({ default: m.OrdersPage })));
+const CapacityPage = lazy(() => import('./pages/CapacityPage').then((m) => ({ default: m.CapacityPage })));
+const LineLoadingPage = lazy(() => import('./pages/LineLoadingPage').then((m) => ({ default: m.LineLoadingPage })));
+const IeStandardsPage = lazy(() => import('./pages/IeStandardsPage').then((m) => ({ default: m.IeStandardsPage })));
+const PlanningSopsPage = lazy(() => import('./pages/PlanningSopsPage').then((m) => ({ default: m.PlanningSopsPage })));
+const FloorOpsPage = lazy(() => import('./pages/FloorOpsPage').then((m) => ({ default: m.FloorOpsPage })));
+const AndonBoardPage = lazy(() => import('./pages/AndonBoardPage').then((m) => ({ default: m.AndonBoardPage })));
+const PlanVsActualPage = lazy(() => import('./pages/PlanVsActualPage').then((m) => ({ default: m.PlanVsActualPage })));
+const WipPipelinePage = lazy(() => import('./pages/WipPipelinePage').then((m) => ({ default: m.WipPipelinePage })));
+const MachinePoolPage = lazy(() => import('./pages/MachinePoolPage').then((m) => ({ default: m.MachinePoolPage })));
+const QualityPage = lazy(() => import('./pages/QualityPage').then((m) => ({ default: m.QualityPage })));
+const ReportsPage = lazy(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })));
+const MasterDataPage = lazy(() => import('./pages/MasterDataPage').then((m) => ({ default: m.MasterDataPage })));
+const AuditLogPage = lazy(() => import('./pages/AuditLogPage').then((m) => ({ default: m.AuditLogPage })));
+const ExcelImportModal = lazy(() =>
+  import('./components/ExcelImportModal').then((m) => ({ default: m.ExcelImportModal })),
+);
+
 const GATE_CYCLE: GateStatus[] = ['PENDING', 'OK', 'WATCH', 'RISK'];
 const TA_CYCLE: TaMilestone['status'][] = ['PENDING', 'IN_PROGRESS', 'DONE', 'DELAYED'];
 const SAMPLE_CYCLE: SamplePlanItem['status'][] = ['PLANNED', 'SEWING', 'SUBMITTED', 'APPROVED'];
 
+const EMPTY_DATASET: ErpDataset = {
+  floors: [],
+  lines: [],
+  shifts: [],
+  holidays: [],
+  orders: [],
+  standards: [],
+  operations: [],
+  plans: [],
+  production: [],
+  qc: [],
+  taMilestones: [],
+  riskAnalysis: [],
+  samplePlan: [],
+  poColorSizes: [],
+  wipLogs: [],
+  machinePool: [],
+  profiles: [],
+  userLines: [],
+  auditLogs: [],
+};
+
+const isSameProfile = (a: Profile | null, b: Profile | null): boolean => {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.user_id === b.user_id &&
+    a.email === b.email &&
+    a.full_name === b.full_name &&
+    a.role === b.role &&
+    a.active === b.active
+  );
+};
+
+const PageLoader = () => (
+  <div className="flex min-h-[280px] items-center justify-center rounded-2xl border border-slate-200 bg-white/80 p-8 shadow-sm">
+    <div className="flex items-center gap-2.5 text-xs font-semibold text-slate-500">
+      <span className="h-4 w-4 animate-spin rounded-full border-2 border-teal-600 border-t-transparent" />
+      Loading workspace module...
+    </div>
+  </div>
+);
+
 export default function App() {
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [sessionReady, setSessionReady] = useState<boolean>(!isSupabaseConfigured);
+  const [initialDataLoaded, setInitialDataLoaded] = useState<boolean>(!isSupabaseConfigured);
   const [route, setRoute] = useState<WebRoute>('dashboard');
-  const [data, setData] = useState<ErpDataset>(() => buildSeedDataset());
+  const [data, setData] = useState<ErpDataset>(() =>
+    isSupabaseConfigured ? EMPTY_DATASET : buildSeedDataset(),
+  );
   const [syncError, setSyncError] = useState<string | null>(null);
   const [pendingAssignOrderId, setPendingAssignOrderId] = useState<string | null>(null);
   const [pendingIeOrderId, setPendingIeOrderId] = useState<string | null>(null);
@@ -79,8 +129,12 @@ export default function App() {
   const [machineTableMissing, setMachineTableMissing] = useState(false);
   const [importTarget, setImportTarget] = useState<ImportTargetType | null>(null);
 
+  const loadSeqRef = useRef(0);
+
   const loadFromSupabase = useCallback(async (activeProfile: Profile) => {
     if (!isSupabaseConfigured || !supabase || !activeProfile.active) return;
+
+    const seq = ++loadSeqRef.current;
 
     const [
       floorsRes,
@@ -97,6 +151,14 @@ export default function App() {
       qcDefectsRes,
       defectTypesRes,
       auditRes,
+      taRes,
+      riskRes,
+      sampleRes,
+      poCsRes,
+      wipRes,
+      machineRes,
+      profilesRes,
+      userLinesRes,
     ] = await Promise.all([
       supabase.from('units_floors').select('id, name'),
       supabase.from('sewing_lines').select('id, code, floor_id, machines, std_operators, std_helpers, active').order('code'),
@@ -114,15 +176,6 @@ export default function App() {
       activeProfile.role === 'admin'
         ? supabase.from('audit_logs').select('*').order('occurred_at', { ascending: false }).limit(150)
         : Promise.resolve({ data: [], error: null }),
-    ]);
-
-    if (floorsRes.error) {
-      setSyncError(floorsRes.error.message);
-      return;
-    }
-
-    // Optional Migration 002 SOP, Migration 005 WIP, Migration 006 Machine Pool & Admin User tables
-    const [taRes, riskRes, sampleRes, poCsRes, wipRes, machineRes, profilesRes, userLinesRes] = await Promise.all([
       supabase.from('ta_milestones').select('*').order('seq'),
       supabase.from('risk_analysis_items').select('*'),
       supabase.from('sample_plan_items').select('*').order('plan_date'),
@@ -136,6 +189,15 @@ export default function App() {
         ? supabase.from('user_lines').select('id, user_id, line_id')
         : Promise.resolve({ data: [], error: null }),
     ]);
+
+    // Ignore stale out-of-order responses
+    if (seq !== loadSeqRef.current) return;
+
+    if (floorsRes.error) {
+      setSyncError(floorsRes.error.message);
+      setInitialDataLoaded(true);
+      return;
+    }
     const isMissingTableErr = (err: { code?: string; message?: string } | null) =>
       Boolean(err && (err.code === '42P01' || err.code === 'PGRST205' || err.message?.includes('schema cache')));
     setWipTablesMissing(isMissingTableErr(poCsRes.error) || isMissingTableErr(wipRes.error));
@@ -203,7 +265,7 @@ export default function App() {
     }));
 
     setSyncError(null);
-    setData((prev) => ({
+    setData({
       floors: floorsRes.data ?? [],
       lines: (linesRes.data ?? []) as SewingLine[],
       shifts: (shiftsRes.data ?? []).map((s) => ({ ...s, net_hours: Number(s.net_hours) })) as Shift[],
@@ -236,48 +298,63 @@ export default function App() {
       })) as LineLoadingPlan[],
       production,
       qc,
-      taMilestones: !taRes.error ? ((taRes.data ?? []) as TaMilestone[]) : prev.taMilestones,
-      riskAnalysis: !riskRes.error ? ((riskRes.data ?? []) as RiskAnalysisItem[]) : prev.riskAnalysis,
-      samplePlan: !sampleRes.error ? ((sampleRes.data ?? []) as SamplePlanItem[]) : prev.samplePlan,
+      taMilestones: !taRes.error ? ((taRes.data ?? []) as TaMilestone[]) : [],
+      riskAnalysis: !riskRes.error ? ((riskRes.data ?? []) as RiskAnalysisItem[]) : [],
+      samplePlan: !sampleRes.error ? ((sampleRes.data ?? []) as SamplePlanItem[]) : [],
       poColorSizes: !poCsRes.error ? ((poCsRes.data ?? []) as PoColorSize[]) : [],
       wipLogs: !wipRes.error ? ((wipRes.data ?? []) as WipStageLog[]) : [],
       machinePool: !machineRes.error ? ((machineRes.data ?? []) as MachineAsset[]) : [],
-      profiles: !profilesRes.error ? ((profilesRes.data ?? []) as Profile[]) : prev.profiles,
-      userLines: !userLinesRes.error ? ((userLinesRes.data ?? []) as UserLineAssignment[]) : prev.userLines,
+      profiles: !profilesRes.error ? ((profilesRes.data ?? []) as Profile[]) : [activeProfile],
+      userLines: !userLinesRes.error ? ((userLinesRes.data ?? []) as UserLineAssignment[]) : [],
       auditLogs,
-    }));
+    });
+    setInitialDataLoaded(true);
   }, []);
 
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
     let active = true;
+    let inFlightUserId: string | null = null;
 
-    const restoreSession = async () => {
-      const { data: sessionRes } = await supabase!.auth.getSession();
-      const userId = sessionRes.session?.user?.id;
-      if (!userId || !active) return;
-      const { data: prof } = await supabase!
-        .from('profiles')
-        .select('user_id, email, full_name, role, active')
-        .eq('user_id', userId)
-        .single();
-      if (prof && active) setProfile(prof as Profile);
+    const syncProfileForUser = async (userId: string) => {
+      if (inFlightUserId === userId) return;
+      inFlightUserId = userId;
+      try {
+        const { data: prof } = await supabase!
+          .from('profiles')
+          .select('user_id, email, full_name, role, active')
+          .eq('user_id', userId)
+          .single();
+        if (prof && active) {
+          const next = prof as Profile;
+          setProfile((prev) => (isSameProfile(prev, next) ? prev : next));
+        }
+      } finally {
+        if (inFlightUserId === userId) inFlightUserId = null;
+        if (active) setSessionReady(true);
+      }
     };
 
-    restoreSession();
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'TOKEN_REFRESHED') return;
       if (!session?.user) {
         setProfile(null);
+        setData(EMPTY_DATASET);
+        setInitialDataLoaded(false);
+        setSessionReady(true);
         return;
       }
-      supabase!
-        .from('profiles')
-        .select('user_id, email, full_name, role, active')
-        .eq('user_id', session.user.id)
-        .single()
-        .then(({ data: prof }) => {
-          if (prof && active) setProfile(prof as Profile);
-        });
+      void syncProfileForUser(session.user.id);
+    });
+
+    supabase.auth.getSession().then(({ data: sessionRes }) => {
+      if (!active) return;
+      const userId = sessionRes.session?.user?.id;
+      if (!userId) {
+        setSessionReady(true);
+        return;
+      }
+      void syncProfileForUser(userId);
     });
 
     return () => {
@@ -288,8 +365,13 @@ export default function App() {
 
   useEffect(() => {
     if (profile?.active && isSupabaseConfigured) {
-      loadFromSupabase(profile);
+      void loadFromSupabase(profile);
     }
+  }, [profile, loadFromSupabase]);
+
+  const handleRefreshLive = useCallback(() => {
+    if (!profile || !isSupabaseConfigured) return Promise.resolve();
+    return loadFromSupabase(profile);
   }, [profile, loadFromSupabase]);
 
   const appendAudit = (
@@ -316,13 +398,26 @@ export default function App() {
   const handleSignOut = async () => {
     if (isSupabaseConfigured && supabase) {
       await supabase.auth.signOut();
+      setData(EMPTY_DATASET);
+      setInitialDataLoaded(false);
     }
     setProfile(null);
     setRoute('dashboard');
   };
 
+  if (!sessionReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#0B172A] p-6 text-slate-200">
+        <div className="flex items-center gap-3 rounded-2xl border border-slate-700/60 bg-slate-900/80 px-6 py-4 text-xs font-semibold shadow-xl">
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-teal-400 border-t-transparent" />
+          Restoring workspace session...
+        </div>
+      </div>
+    );
+  }
+
   if (!profile) {
-    return <SignInPage onSignedIn={(p) => setProfile(p)} />;
+    return <SignInPage onSignedIn={(p) => setProfile((prev) => (isSameProfile(prev, p) ? prev : p))} />;
   }
 
   if (!profile.active) {
@@ -366,7 +461,11 @@ export default function App() {
     setRoute('ie');
   };
 
-  const handleAddOrder = async (order: Omit<OrderStyle, 'id'>, initialSmv: number) => {
+  const handleAddOrder = async (
+    order: Omit<OrderStyle, 'id'>,
+    initialSmv: number,
+    options?: { skipReload?: boolean },
+  ): Promise<boolean> => {
     const safeStatus: OrderStyle['status'] = order.status === 'Running' ? 'Open' : order.status;
     const peakEff = peakPlanEffByTier(order.complexity, initialSmv);
     const ladder = standardPlanningLadder(initialSmv, false);
@@ -399,7 +498,7 @@ export default function App() {
       }
       if (error) {
         alert(error.message);
-        return;
+        return false;
       }
       if (ordRow) {
         await supabase.from('ie_style_standards').insert({
@@ -412,12 +511,14 @@ export default function App() {
           status: 'DRAFT',
         });
       }
-      await loadFromSupabase(profile);
-      return;
+      if (!options?.skipReload) {
+        await loadFromSupabase(profile);
+      }
+      return true;
     }
 
-    const orderId = `ord-${Date.now()}`;
-    const stdId = `std-${Date.now()}`;
+    const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const stdId = `std-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setData((prev) => ({
       ...prev,
       orders: [{ ...order, status: safeStatus, id: orderId }, ...prev.orders],
@@ -438,11 +539,22 @@ export default function App() {
       ],
       auditLogs: appendAudit(prev, 'orders_styles', orderId, 'INSERT', null, { style_id: order.style_id, qty: order.qty, smv: initialSmv }),
     }));
+    return true;
   };
 
   const handleUpdateOrderStatus = async (orderId: string, nextStatus: OrderStyle['status']) => {
     const oldOrder = data.orders.find((o) => o.id === orderId);
     if (!oldOrder || oldOrder.status === nextStatus) return;
+
+    if (nextStatus === 'Planned') {
+      const orderPlansCount = data.plans.filter((p) => p.order_style_id === orderId).length;
+      if (orderPlansCount === 0) {
+        alert(
+          `Cannot set ${oldOrder.style_id} to Planned: allocate the order to at least one sewing line in Line Loading Gantt first.`,
+        );
+        return;
+      }
+    }
 
     if (nextStatus === 'Running') {
       const orderPlansCount = data.plans.filter((p) => p.order_style_id === orderId).length;
@@ -580,9 +692,65 @@ export default function App() {
     if (!oldOrder) return;
 
     if (isSupabaseConfigured && supabase) {
+      // Delete child records in FK dependency order because 001_init_garments_mes.sql uses ON DELETE RESTRICT
+      const hasQc = data.qc.some((q) => q.order_style_id === orderId);
+      const hasProd = data.production.some((p) => p.order_style_id === orderId);
+      const hasPlans = data.plans.some((p) => p.order_style_id === orderId);
+      const hasStds = data.standards.some((s) => s.order_style_id === orderId);
+
+      if (hasQc) {
+        const { error: qcErr } = await supabase
+          .from('qc_inspections')
+          .delete()
+          .eq('order_style_id', orderId);
+        if (qcErr) {
+          alert(`Could not remove linked QC inspections: ${qcErr.message}`);
+          return;
+        }
+      }
+
+      if (hasProd) {
+        const { error: prodErr } = await supabase
+          .from('hourly_production')
+          .delete()
+          .eq('order_style_id', orderId);
+        if (prodErr) {
+          alert(`Could not remove linked production logs: ${prodErr.message}`);
+          return;
+        }
+      }
+
+      if (hasPlans) {
+        const { error: planErr } = await supabase
+          .from('line_loading_plans')
+          .delete()
+          .eq('order_style_id', orderId);
+        if (planErr) {
+          alert(`Could not remove linked line loading plans: ${planErr.message}`);
+          return;
+        }
+      }
+
+      if (hasStds) {
+        const { error: stdErr } = await supabase
+          .from('ie_style_standards')
+          .delete()
+          .eq('order_style_id', orderId);
+        if (stdErr) {
+          alert(`Could not remove linked IE standards: ${stdErr.message}`);
+          return;
+        }
+      }
+
       const { error } = await supabase.from('orders_styles').delete().eq('id', orderId);
       if (error) {
-        alert(error.message);
+        if (error.code === '23503') {
+          alert(
+            `Cannot delete ${oldOrder.style_id} because linked IE/Production/QC records still exist or require Admin permission to delete. Sign in as Admin or run migration 010_order_delete_and_status_cleanup.sql.`,
+          );
+        } else {
+          alert(error.message);
+        }
         return;
       }
       await loadFromSupabase(profile);
@@ -1045,7 +1213,8 @@ export default function App() {
   const handleAddProduction = async (
     entry: Omit<HourlyProduction, 'id' | 'version'>,
     editEntryId?: string,
-  ) => {
+    options?: { skipReload?: boolean },
+  ): Promise<boolean> => {
     const isAllocatedToLine = data.plans.some(
       (p) => p.line_id === entry.line_id && p.order_style_id === entry.order_style_id,
     );
@@ -1055,7 +1224,7 @@ export default function App() {
       alert(
         `Production entry blocked: ${styleCode} is not allocated to Line ${lineCode}. Allocate this style in Line Loading Gantt first.`,
       );
-      return;
+      return false;
     }
     const existingSlot =
       (editEntryId ? data.production.find((p) => p.id === editEntryId) : undefined) ??
@@ -1110,7 +1279,7 @@ export default function App() {
           .eq('id', existingSlot.id);
         if (updErr) {
           alert(updErr.message);
-          return;
+          return false;
         }
       } else {
         const { data: rpcRes, error } = await supabase.rpc('upsert_offline_production_log', {
@@ -1129,22 +1298,26 @@ export default function App() {
         });
         if (error) {
           alert(error.message);
-          return;
+          return false;
         }
         if (rpcRes && typeof rpcRes === 'object' && 'status' in rpcRes && (rpcRes as { status: string }).status === 'CONFLICT') {
           alert('Version conflict detected on server for this slot. Refreshing latest data.');
-          await loadFromSupabase(profile);
-          return;
+          if (!options?.skipReload) {
+            await loadFromSupabase(profile);
+          }
+          return false;
         }
       }
       if (targetOrder && nextStatus && targetOrder.status !== nextStatus) {
         await syncOrderStatusInDb(targetOrder.id, nextStatus);
       }
-      await loadFromSupabase(profile);
-      return;
+      if (!options?.skipReload) {
+        await loadFromSupabase(profile);
+      }
+      return true;
     }
 
-    const id = existingSlot?.id ?? `prod-${Date.now()}`;
+    const id = existingSlot?.id ?? `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const nextEntry: HourlyProduction = {
       ...entry,
       id,
@@ -1175,6 +1348,7 @@ export default function App() {
         },
       ),
     }));
+    return true;
   };
 
   const handleDeleteProduction = async (entryId: string) => {
@@ -1615,8 +1789,13 @@ export default function App() {
   };
 
   const handleImportOrders = async (rows: ParsedOrderImport[]) => {
+    let inserted = 0;
     for (const row of rows) {
-      await handleAddOrder(row.order, row.initialSmv);
+      const ok = await handleAddOrder(row.order, row.initialSmv, { skipReload: true });
+      if (ok) inserted++;
+    }
+    if (inserted > 0 && isSupabaseConfigured && supabase) {
+      await loadFromSupabase(profile);
     }
   };
 
@@ -1901,6 +2080,51 @@ export default function App() {
     setData((prev) => ({ ...prev, lines: [...prev.lines, { ...line, id: `line-${Date.now()}` }] }));
   };
 
+  const handleUpdateLine = async (
+    lineId: string,
+    updates: Partial<Pick<SewingLine, 'machines' | 'std_operators' | 'std_helpers' | 'active'>>,
+  ) => {
+    if (profile.role !== 'admin') return;
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('sewing_lines').update(updates).eq('id', lineId);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+    setData((prev) => ({
+      ...prev,
+      lines: prev.lines.map((l) => (l.id === lineId ? { ...l, ...updates } : l)),
+    }));
+  };
+
+  const handleDeleteLine = async (lineId: string) => {
+    if (profile.role !== 'admin') return;
+    const target = data.lines.find((l) => l.id === lineId);
+    if (!target) return;
+    const linkedPlans = data.plans.filter((p) => p.line_id === lineId).length;
+    const linkedProd = data.production.filter((p) => p.line_id === lineId).length;
+    const linkedQc = data.qc.filter((q) => q.line_id === lineId).length;
+    if (linkedPlans > 0 || linkedProd > 0 || linkedQc > 0) {
+      alert(
+        `Cannot delete Line ${target.code} while ${linkedPlans} plan(s), ${linkedProd} production log(s), and ${linkedQc} QC log(s) reference it. Mark it Inactive instead, or remove linked records first.`,
+      );
+      return;
+    }
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('sewing_lines').delete().eq('id', lineId);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+    setData((prev) => ({ ...prev, lines: prev.lines.filter((l) => l.id !== lineId) }));
+  };
+
   const handleAddShift = async (shift: Omit<Shift, 'id'>) => {
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase.from('shifts').insert(shift);
@@ -1912,6 +2136,46 @@ export default function App() {
       return;
     }
     setData((prev) => ({ ...prev, shifts: [...prev.shifts, { ...shift, id: `shift-${Date.now()}` }] }));
+  };
+
+  const handleToggleShiftActive = async (shiftId: string, active: boolean) => {
+    if (profile.role !== 'admin') return;
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('shifts').update({ active }).eq('id', shiftId);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+    setData((prev) => ({
+      ...prev,
+      shifts: prev.shifts.map((s) => (s.id === shiftId ? { ...s, active } : s)),
+    }));
+  };
+
+  const handleDeleteShift = async (shiftId: string) => {
+    if (profile.role !== 'admin') return;
+    const target = data.shifts.find((s) => s.id === shiftId);
+    if (!target) return;
+    const linkedPlans = data.plans.filter((p) => p.shift_id === shiftId).length;
+    if (linkedPlans > 0) {
+      alert(
+        `Cannot delete shift "${target.name}" while ${linkedPlans} line loading plan(s) use it. Set it Inactive instead or remove linked plans first.`,
+      );
+      return;
+    }
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('shifts').delete().eq('id', shiftId);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+    setData((prev) => ({ ...prev, shifts: prev.shifts.filter((s) => s.id !== shiftId) }));
   };
 
   const handleAddHoliday = async (date: string, name: string) => {
@@ -2060,138 +2324,154 @@ export default function App() {
           Supabase notice: {syncError}
         </div>
       )}
-      {route === 'dashboard' && (
-        <DashboardPage
-          data={data}
-          profile={profile}
-          onNavigate={setRoute}
-          onOpenImport={() => setImportTarget(defaultImportTargetForRoute)}
-        />
-      )}
-      {route === 'orders' && (
-        <OrdersPage
-          data={data}
-          role={profile.role}
-          onAddOrder={handleAddOrder}
-          onUpdateOrder={handleUpdateOrder}
-          onUpdateOrderStatus={handleUpdateOrderStatus}
-          onDeleteOrder={handleDeleteOrder}
-          onQuickAssignLine={handleQuickAssignLine}
-          onQuickOpenIe={handleQuickOpenIe}
-          onOpenImport={() => setImportTarget('orders')}
-          onNavigate={setRoute}
-        />
-      )}
-      {route === 'capacity' && <CapacityPage data={data} />}
-      {route === 'loading' && (
-        <LineLoadingPage
-          data={data}
-          role={profile.role}
-          onAddPlan={handleAddPlan}
-          onUpdatePlan={handleUpdatePlan}
-          onDeletePlan={handleDeletePlan}
-          preselectedOrderId={pendingAssignOrderId}
-          onClearPreselect={() => setPendingAssignOrderId(null)}
-        />
-      )}
-      {route === 'ie' && (
-        <IeStandardsPage
-          data={data}
-          role={profile.role}
-          onAddOp={handleAddOp}
-          onDeleteOp={handleDeleteOp}
-          onToggleCriticalOp={handleToggleCriticalOp}
-          onApproveStd={handleApproveStd}
-          preselectedOrderId={pendingIeOrderId}
-          onClearPreselect={() => setPendingIeOrderId(null)}
-        />
-      )}
-      {route === 'sops' && (
-        <PlanningSopsPage
-          data={data}
-          role={profile.role}
-          onAddTa={handleAddTa}
-          onToggleTaStatus={handleToggleTaStatus}
-          onDeleteTa={handleDeleteTa}
-          onCycleRiskGate={handleCycleRiskGate}
-          onAddSample={handleAddSample}
-          onCycleSampleStatus={handleCycleSampleStatus}
-          onDeleteSample={handleDeleteSample}
-        />
-      )}
-      {route === 'floor' && (
-        <FloorOpsPage
-          data={data}
-          role={profile.role}
-          onAddProduction={handleAddProduction}
-          onDeleteProduction={handleDeleteProduction}
-          onSyncPending={handleSyncPending}
-        />
-      )}
-      {route === 'andon' && (
-        <AndonBoardPage
-          data={data}
-          onNavigate={setRoute}
-          onRefreshLive={isSupabaseConfigured ? () => loadFromSupabase(profile) : undefined}
-        />
-      )}
-      {route === 'catchup' && <PlanVsActualPage data={data} onNavigate={setRoute} />}
-      {route === 'wip' && (
-        <WipPipelinePage
-          data={data}
-          role={profile.role}
-          wipTablesMissing={isSupabaseConfigured && wipTablesMissing}
-          onSaveWipLog={handleSaveWipLog}
-          onDeleteWipLog={handleDeleteWipLog}
-          onSaveColorSize={handleSaveColorSize}
-          onDeleteColorSize={handleDeleteColorSize}
-        />
-      )}
-      {route === 'machines' && (
-        <MachinePoolPage
-          data={data}
-          role={profile.role}
-          machineTableMissing={isSupabaseConfigured && machineTableMissing}
-          onSaveMachine={handleSaveMachine}
-          onDeleteMachine={handleDeleteMachine}
-          onOpenImport={() => setImportTarget('machines')}
-        />
-      )}
-      {route === 'quality' && (
-        <QualityPage
-          data={data}
-          role={profile.role}
-          onAddQc={handleAddQc}
-          onDeleteQc={handleDeleteQc}
-        />
-      )}
-      {route === 'reports' && <ReportsPage data={data} />}
-      {route === 'master' && (
-        <MasterDataPage
-          data={data}
-          role={profile.role}
-          currentUserId={profile.user_id}
-          onAddLine={handleAddLine}
-          onAddShift={handleAddShift}
-          onAddHoliday={handleAddHoliday}
-          onDeleteHoliday={handleDeleteHoliday}
-          onUpdateUserProfile={handleUpdateUserProfile}
-          onToggleUserLine={handleToggleUserLine}
-          onRefreshUsers={isSupabaseConfigured ? () => loadFromSupabase(profile) : undefined}
-        />
-      )}
-      {route === 'audit' && <AuditLogPage data={data} role={profile.role} />}
+      {!initialDataLoaded ? (
+        <div className="flex min-h-[320px] items-center justify-center rounded-2xl border border-slate-200 bg-white/90 p-8 shadow-sm">
+          <div className="flex items-center gap-2.5 text-xs font-semibold text-slate-600">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-teal-600 border-t-transparent" />
+            Syncing live factory data from Supabase...
+          </div>
+        </div>
+      ) : (
+        <Suspense fallback={<PageLoader />}>
+          {route === 'dashboard' && (
+            <DashboardPage
+              data={data}
+              profile={profile}
+              onNavigate={setRoute}
+              onOpenImport={() => setImportTarget(defaultImportTargetForRoute)}
+            />
+          )}
+          {route === 'orders' && (
+            <OrdersPage
+              data={data}
+              role={profile.role}
+              onAddOrder={handleAddOrder}
+              onUpdateOrder={handleUpdateOrder}
+              onUpdateOrderStatus={handleUpdateOrderStatus}
+              onDeleteOrder={handleDeleteOrder}
+              onQuickAssignLine={handleQuickAssignLine}
+              onQuickOpenIe={handleQuickOpenIe}
+              onOpenImport={() => setImportTarget('orders')}
+              onNavigate={setRoute}
+            />
+          )}
+          {route === 'capacity' && <CapacityPage data={data} />}
+          {route === 'loading' && (
+            <LineLoadingPage
+              data={data}
+              role={profile.role}
+              onAddPlan={handleAddPlan}
+              onUpdatePlan={handleUpdatePlan}
+              onDeletePlan={handleDeletePlan}
+              preselectedOrderId={pendingAssignOrderId}
+              onClearPreselect={() => setPendingAssignOrderId(null)}
+            />
+          )}
+          {route === 'ie' && (
+            <IeStandardsPage
+              data={data}
+              role={profile.role}
+              onAddOp={handleAddOp}
+              onDeleteOp={handleDeleteOp}
+              onToggleCriticalOp={handleToggleCriticalOp}
+              onApproveStd={handleApproveStd}
+              preselectedOrderId={pendingIeOrderId}
+              onClearPreselect={() => setPendingIeOrderId(null)}
+            />
+          )}
+          {route === 'sops' && (
+            <PlanningSopsPage
+              data={data}
+              role={profile.role}
+              onAddTa={handleAddTa}
+              onToggleTaStatus={handleToggleTaStatus}
+              onDeleteTa={handleDeleteTa}
+              onCycleRiskGate={handleCycleRiskGate}
+              onAddSample={handleAddSample}
+              onCycleSampleStatus={handleCycleSampleStatus}
+              onDeleteSample={handleDeleteSample}
+            />
+          )}
+          {route === 'floor' && (
+            <FloorOpsPage
+              data={data}
+              role={profile.role}
+              onAddProduction={handleAddProduction}
+              onDeleteProduction={handleDeleteProduction}
+              onSyncPending={handleSyncPending}
+              onRefreshLive={isSupabaseConfigured ? handleRefreshLive : undefined}
+            />
+          )}
+          {route === 'andon' && (
+            <AndonBoardPage
+              data={data}
+              onNavigate={setRoute}
+              onRefreshLive={isSupabaseConfigured ? handleRefreshLive : undefined}
+            />
+          )}
+          {route === 'catchup' && <PlanVsActualPage data={data} onNavigate={setRoute} />}
+          {route === 'wip' && (
+            <WipPipelinePage
+              data={data}
+              role={profile.role}
+              wipTablesMissing={isSupabaseConfigured && wipTablesMissing}
+              onSaveWipLog={handleSaveWipLog}
+              onDeleteWipLog={handleDeleteWipLog}
+              onSaveColorSize={handleSaveColorSize}
+              onDeleteColorSize={handleDeleteColorSize}
+            />
+          )}
+          {route === 'machines' && (
+            <MachinePoolPage
+              data={data}
+              role={profile.role}
+              machineTableMissing={isSupabaseConfigured && machineTableMissing}
+              onSaveMachine={handleSaveMachine}
+              onDeleteMachine={handleDeleteMachine}
+              onOpenImport={() => setImportTarget('machines')}
+            />
+          )}
+          {route === 'quality' && (
+            <QualityPage
+              data={data}
+              role={profile.role}
+              onAddQc={handleAddQc}
+              onDeleteQc={handleDeleteQc}
+            />
+          )}
+          {route === 'reports' && <ReportsPage data={data} />}
+          {route === 'master' && (
+            <MasterDataPage
+              data={data}
+              role={profile.role}
+              currentUserId={profile.user_id}
+              onAddLine={handleAddLine}
+              onUpdateLine={handleUpdateLine}
+              onDeleteLine={handleDeleteLine}
+              onAddShift={handleAddShift}
+              onToggleShiftActive={handleToggleShiftActive}
+              onDeleteShift={handleDeleteShift}
+              onAddHoliday={handleAddHoliday}
+              onDeleteHoliday={handleDeleteHoliday}
+              onUpdateUserProfile={handleUpdateUserProfile}
+              onToggleUserLine={handleToggleUserLine}
+              onRefreshUsers={isSupabaseConfigured ? handleRefreshLive : undefined}
+            />
+          )}
+          {route === 'audit' && <AuditLogPage data={data} role={profile.role} />}
 
-      {importTarget && (
-        <ExcelImportModal
-          data={data}
-          initialTarget={importTarget}
-          onClose={() => setImportTarget(null)}
-          onImportOrders={handleImportOrders}
-          onImportOb={handleImportOb}
-          onImportColorSize={handleImportColorSize}
-          onImportMachines={handleImportMachines}
-        />
+          {importTarget && (
+            <ExcelImportModal
+              data={data}
+              initialTarget={importTarget}
+              onClose={() => setImportTarget(null)}
+              onImportOrders={handleImportOrders}
+              onImportOb={handleImportOb}
+              onImportColorSize={handleImportColorSize}
+              onImportMachines={handleImportMachines}
+            />
+          )}
+        </Suspense>
       )}
     </Layout>
   );

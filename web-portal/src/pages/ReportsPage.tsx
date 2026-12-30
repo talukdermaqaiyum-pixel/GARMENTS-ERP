@@ -100,6 +100,8 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           totalHours,
           good,
           npt,
+          earnedMin: earned,
+          netMin: net,
           dailyRow,
           grossEff: grossEfficiencyPct(earned, gross),
           netEff: netEfficiencyPct(earned, net),
@@ -123,11 +125,9 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
     const totalGood = lineSummary.reduce((s, r) => s + r.good, 0);
     const totalM = lineSummary.reduce((s, r) => s + r.m, 0);
     const activeProdRows = lineSummary.filter((r) => r.totalHours > 0);
-    const activeEffRows = lineSummary.filter((r) => r.totalHours > 0 && r.netEff > 0);
-    const avgNetEff =
-      activeEffRows.length > 0
-        ? activeEffRows.reduce((s, r) => s + r.netEff, 0) / activeEffRows.length
-        : 0;
+    const totalEarned = activeProdRows.reduce((s, r) => s + r.earnedMin, 0);
+    const totalNet = activeProdRows.reduce((s, r) => s + r.netMin, 0);
+    const avgNetEff = netEfficiencyPct(totalEarned, totalNet);
     const totalChecked = lineSummary.reduce((s, r) => s + r.checked, 0);
     const weightedDhu =
       totalChecked > 0
@@ -142,7 +142,7 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
       totalM,
       hasProdOnDate: activeProdRows.length > 0,
       activeLinesCount: activeProdRows.length,
-      activeEffCount: activeEffRows.length,
+      activeEffCount: activeProdRows.filter((r) => r.netMin > 0).length,
       avgNetEff,
       totalChecked,
       weightedDhu,

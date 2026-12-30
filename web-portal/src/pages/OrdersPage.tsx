@@ -412,9 +412,20 @@ export const OrdersPage: React.FC<Props> = ({
 
   const handleDeleteClick = (o: OrderStyle) => {
     setOpenMenuId(null);
-    const ok = window.confirm(
-      `Delete order ${o.buyer} / ${o.style_id} (${o.po_no})? Linked line loading plans and IE records will also be removed.`,
-    );
+    const stdCount = data.standards.filter((s) => s.order_style_id === o.id).length;
+    const planCount = data.plans.filter((p) => p.order_style_id === o.id).length;
+    const prodCount = data.production.filter((p) => p.order_style_id === o.id).length;
+    const qcCount = data.qc.filter((q) => q.order_style_id === o.id).length;
+    const details = [
+      stdCount > 0 ? `${stdCount} IE standard` : null,
+      planCount > 0 ? `${planCount} line plan(s)` : null,
+      prodCount > 0 ? `${prodCount} production log(s)` : null,
+      qcCount > 0 ? `${qcCount} QC inspection(s)` : null,
+    ].filter(Boolean);
+    const suffix = details.length > 0
+      ? ` This will also remove: ${details.join(', ')}.`
+      : ' Linked IE records will also be removed.';
+    const ok = window.confirm(`Delete order ${o.buyer} / ${o.style_id} (${o.po_no})?${suffix}`);
     if (ok) {
       if (viewingOrder?.id === o.id) setViewingOrder(null);
       onDeleteOrder(o.id);
@@ -883,6 +894,7 @@ export const OrdersPage: React.FC<Props> = ({
                             className={`cursor-pointer rounded-full border py-1 pl-6 pr-3 text-[11px] font-bold outline-none focus:ring-2 focus:ring-teal-500/25 ${stStyle.pill}`}
                           >
                             {ORDER_STATUS_OPTIONS.map((st) => {
+                              const plannedBlocked = st === 'Planned' && alloc.allocatedQty === 0;
                               const runningBlocked =
                                 st === 'Running' &&
                                 !(alloc.allocatedQty > 0 && alloc.producedQty > 0);
@@ -890,10 +902,14 @@ export const OrdersPage: React.FC<Props> = ({
                                 <option
                                   key={st}
                                   value={st}
-                                  disabled={runningBlocked}
+                                  disabled={plannedBlocked || runningBlocked}
                                   className="bg-white text-slate-800"
                                 >
-                                  {runningBlocked ? 'Running (needs line + output)' : st}
+                                  {runningBlocked
+                                    ? 'Running (needs line + output)'
+                                    : plannedBlocked
+                                      ? 'Planned (needs line)'
+                                      : st}
                                 </option>
                               );
                             })}

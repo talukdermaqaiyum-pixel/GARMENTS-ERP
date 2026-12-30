@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -66,29 +66,39 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
 
   const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
 
-  // Wall clock & auto-refresh ticker
+  const onRefreshLiveRef = useRef(onRefreshLive);
+  onRefreshLiveRef.current = onRefreshLive;
+  const countdownRef = useRef(refreshSec);
+  const autoRefreshInFlightRef = useRef(false);
+
+  // Wall clock & auto-refresh ticker (side-effects kept outside state updaters)
   useEffect(() => {
+    countdownRef.current = refreshSec;
+    setCountdown(refreshSec);
     const id = window.setInterval(() => {
       setNowTime(new Date());
-      if (refreshSec > 0) {
-        setCountdown((prev) => {
-          if (prev <= 1) {
-            if (onRefreshLive) {
-              Promise.resolve(onRefreshLive()).finally(() => setLastSyncedAt(new Date()));
-            } else {
+      if (refreshSec <= 0) return;
+      if (countdownRef.current <= 1) {
+        countdownRef.current = refreshSec;
+        setCountdown(refreshSec);
+        if (!autoRefreshInFlightRef.current) {
+          const fn = onRefreshLiveRef.current;
+          if (fn) {
+            autoRefreshInFlightRef.current = true;
+            Promise.resolve(fn()).finally(() => {
+              autoRefreshInFlightRef.current = false;
               setLastSyncedAt(new Date());
-            }
-            return refreshSec;
+            });
+          } else {
+            setLastSyncedAt(new Date());
           }
-          return prev - 1;
-        });
+        }
+      } else {
+        countdownRef.current -= 1;
+        setCountdown(countdownRef.current);
       }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [refreshSec, onRefreshLive]);
-
-  useEffect(() => {
-    setCountdown(refreshSec);
   }, [refreshSec]);
 
   useEffect(() => {
@@ -112,8 +122,9 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
   const handleManualRefresh = async () => {
     setRefreshing(true);
     try {
-      if (onRefreshLive) await onRefreshLive();
+      if (onRefreshLiveRef.current) await onRefreshLiveRef.current();
       setLastSyncedAt(new Date());
+      countdownRef.current = refreshSec;
       setCountdown(refreshSec);
     } finally {
       setRefreshing(false);
@@ -269,6 +280,8 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
         fullDayTgt,
         cumVariance,
         achievementPct,
+        earnedMin,
+        netMin,
         netEff,
         nptMin,
         latestNptReason: latestNptEntry?.npt_reason_name ?? null,
@@ -287,9 +300,11 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
     const totalOut = lineCards.reduce((s, c) => s + c.goodQty, 0);
     const totalTgt = lineCards.reduce((s, c) => s + (c.isIdle ? 0 : c.toDateTarget), 0);
     const activeCards = lineCards.filter((c) => c.hasLogs);
+    const totalEarned = activeCards.reduce((s, c) => s + c.earnedMin, 0);
+    const totalNet = activeCards.reduce((s, c) => s + c.netMin, 0);
     const avgNetEff =
-      activeCards.length > 0
-        ? activeCards.reduce((s, c) => s + c.netEff, 0) / activeCards.length
+      activeCards.length > 0 && totalNet > 0
+        ? netEfficiencyPct(totalEarned, totalNet)
         : null;
     const totalNpt = lineCards.reduce((s, c) => s + c.nptMin, 0);
     const totalChecked = lineCards.reduce((s, c) => s + c.checked, 0);

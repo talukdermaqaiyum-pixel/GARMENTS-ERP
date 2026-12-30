@@ -40,7 +40,12 @@ interface Props {
   canWrite: boolean;
   offlineMode: boolean;
   getPlanTarget: (lineId: string, orderId: string, dateIso: string) => PlanTargetInfo;
-  onSaveEntry: (entry: Omit<HourlyProduction, 'id' | 'version'>, editEntryId?: string) => void;
+  onSaveEntry: (
+    entry: Omit<HourlyProduction, 'id' | 'version'>,
+    editEntryId?: string,
+    options?: { skipReload?: boolean },
+  ) => Promise<boolean> | boolean | void;
+  onBatchComplete?: () => Promise<void> | void;
 }
 
 const makeSyncId = () =>
@@ -55,8 +60,10 @@ export const DailyBulkSheet: React.FC<Props> = ({
   offlineMode,
   getPlanTarget,
   onSaveEntry,
+  onBatchComplete,
 }) => {
   const [notice, setNotice] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, BulkRowDraft>>({});
 
   const pickDefaultOrder = (lineId: string) => {
@@ -128,21 +135,24 @@ export const DailyBulkSheet: React.FC<Props> = ({
         !isFullDaySlot(p.hour_slot),
     ).length;
 
-  const saveSingleRow = (lineId: string): boolean => {
+  const saveSingleRow = async (
+    lineId: string,
+    options?: { skipReload?: boolean },
+  ): Promise<'saved' | 'invalid' | 'failed'> => {
     const row = drafts[lineId];
-    if (!row || !row.orderId) return false;
+    if (!row || !row.orderId) return 'invalid';
     const isAllocated = data.plans.some(
       (p) => p.line_id === lineId && p.order_style_id === row.orderId,
     );
-    if (!isAllocated) return false;
+    if (!isAllocated) return 'invalid';
     const qtyNum = row.goodQty.trim() === '' ? NaN : Number(row.goodQty);
-    if (!Number.isFinite(qtyNum) || qtyNum < 0) return false;
+    if (!Number.isFinite(qtyNum) || qtyNum < 0) return 'invalid';
     const info = getPlanTarget(lineId, row.orderId, selectedDate);
     const gross = grossAvailableMinutes(directManpower(row.operators, row.helpers), info.shiftHours);
-    if (row.nptMin > gross) return false;
+    if (row.nptMin > gross) return 'invalid';
 
     const existing = findExistingDaily(lineId, row.orderId);
-    onSaveEntry(
+    const ok = await onSaveEntry(
       {
         client_sync_id: makeSyncId(),
         line_id: lineId,
@@ -158,31 +168,48 @@ export const DailyBulkSheet: React.FC<Props> = ({
         sync_status: offlineMode ? 'PENDING' : 'SYNCED',
       },
       existing?.id,
+      options,
     );
-    return true;
+    return ok === false ? 'failed' : 'saved';
   };
 
-  const handleSaveAll = () => {
-    if (!canWrite) return;
+  const handleSaveAll = async () => {
+    if (!canWrite || saving) return;
+    setSaving(true);
     let saved = 0;
     let skippedInvalid = 0;
-    data.lines.forEach((line) => {
-      const row = drafts[line.id];
-      if (!row || row.goodQty.trim() === '') return;
-      const existing = findExistingDaily(line.id, row.orderId);
-      if (existing && !row.dirty) return;
-      if (saveSingleRow(line.id)) saved++;
-      else skippedInvalid++;
-    });
-    if (saved > 0) {
-      setNotice(
-        `Saved ${saved} daily line ${saved === 1 ? 'entry' : 'entries'} for ${selectedDate}.` +
-          (skippedInvalid > 0 ? ` (${skippedInvalid} skipped due to invalid NPT/qty)` : ''),
-      );
-    } else if (skippedInvalid > 0) {
-      setNotice(`No entries saved — ${skippedInvalid} row(s) have NPT > gross minutes or invalid qty.`);
-    } else {
-      setNotice('Enter Good Qty on at least one line (or modify an existing row) before saving all.');
+    let failed = 0;
+    try {
+      for (const line of data.lines) {
+        const row = drafts[line.id];
+        if (!row || row.goodQty.trim() === '') continue;
+        const existing = findExistingDaily(line.id, row.orderId);
+        if (existing && !row.dirty) continue;
+        const res = await saveSingleRow(line.id, { skipReload: true });
+        if (res === 'saved') saved++;
+        else if (res === 'failed') failed++;
+        else skippedInvalid++;
+      }
+      if (saved > 0) {
+        await onBatchComplete?.();
+      }
+      if (saved > 0) {
+        const extras: string[] = [];
+        if (skippedInvalid > 0) extras.push(`${skippedInvalid} invalid`);
+        if (failed > 0) extras.push(`${failed} failed`);
+        setNotice(
+          `Saved ${saved} daily line ${saved === 1 ? 'entry' : 'entries'} for ${selectedDate}.` +
+            (extras.length > 0 ? ` (${extras.join(', ')})` : ''),
+        );
+      } else if (failed > 0) {
+        setNotice(`Failed to save ${failed} row(s). Check allocation or connection.`);
+      } else if (skippedInvalid > 0) {
+        setNotice(`No entries saved — ${skippedInvalid} row(s) have NPT > gross minutes or invalid qty.`);
+      } else {
+        setNotice('Enter Good Qty on at least one line (or modify an existing row) before saving all.');
+      }
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -234,10 +261,11 @@ export const DailyBulkSheet: React.FC<Props> = ({
           {canWrite && (
             <button
               type="button"
+              disabled={saving}
               onClick={handleSaveAll}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white hover:bg-[#06636D]"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-60"
             >
-              <Save className="h-3.5 w-3.5" /> Save All Entered Lines
+              <Save className="h-3.5 w-3.5" /> {saving ? 'Saving...' : 'Save All Entered Lines'}
             </button>
           )}
         </div>
@@ -392,10 +420,18 @@ export const DailyBulkSheet: React.FC<Props> = ({
                     {canWrite ? (
                       <button
                         type="button"
-                        disabled={!isAllocated || !hasQty || nptBad || !row.orderId}
-                        onClick={() => {
-                          if (saveSingleRow(line.id)) {
-                            setNotice(`Saved Line ${line.code} daily total for ${selectedDate}.`);
+                        disabled={saving || !isAllocated || !hasQty || nptBad || !row.orderId}
+                        onClick={async () => {
+                          setSaving(true);
+                          try {
+                            const res = await saveSingleRow(line.id);
+                            if (res === 'saved') {
+                              setNotice(`Saved Line ${line.code} daily total for ${selectedDate}.`);
+                            } else if (res === 'failed') {
+                              setNotice(`Failed to save Line ${line.code}.`);
+                            }
+                          } finally {
+                            setSaving(false);
                           }
                         }}
                         className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-3 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${
