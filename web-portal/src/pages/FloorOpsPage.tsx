@@ -591,7 +591,7 @@ export const FloorOpsPage: React.FC<Props> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-3 text-xs">
+          <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
             <label className="block">
               <span className="font-semibold text-slate-700">Sewing Line</span>
               <select
@@ -707,7 +707,7 @@ export const FloorOpsPage: React.FC<Props> = ({
                 ))}
               </select>
             </label>
-            <label className="col-span-2 block">
+            <label className="block sm:col-span-2">
               <span className="font-semibold text-slate-700">Remarks</span>
               <input
                 value={remarks}
@@ -976,7 +976,7 @@ export const FloorOpsPage: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="erp-scroll overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
               <tr>

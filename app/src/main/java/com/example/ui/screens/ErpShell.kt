@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -52,6 +54,9 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -93,6 +98,7 @@ import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
 import com.example.ui.theme.TealLight
 import com.example.ui.theme.TealPrimary
+import com.example.ui.theme.TopBarBg
 import kotlinx.coroutines.launch
 
 fun moduleIcon(module: ErpModule): ImageVector = when (module) {
@@ -111,9 +117,10 @@ fun moduleIcon(module: ErpModule): ImageVector = when (module) {
 }
 
 /**
- * Adaptive shell:
- * - Expanded / Tablet / Web-style (width >= 840dp): Permanent #162238 sidebar + wide canvas.
- * - Compact / Phone (width < 840dp): Modal drawer + sticky topbar + M3 bottom NavigationBar.
+ * 3-tier Adaptive Shell (Compact / Medium / Expanded):
+ * - Expanded (width >= 840dp): Permanent #0E1B2E sidebar + centered max-1280dp canvas.
+ * - Medium (600dp..839dp — foldables, small tablets, landscape phones): Sleek NavigationRail + Drawer.
+ * - Compact (width < 600dp — handheld phones): Modal drawer + sticky topbar + M3 bottom NavigationBar.
  */
 @Composable
 fun ErpAppShell(
@@ -138,6 +145,8 @@ fun ErpAppShell(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpanded = maxWidth >= 840.dp
+        val isMedium = maxWidth >= 600.dp && maxWidth < 840.dp
+
         if (isExpanded) {
             Row(modifier = Modifier.fillMaxSize().background(CanvasBg)) {
                 ErpSidebar(
@@ -162,20 +171,28 @@ fun ErpAppShell(
                         )
                     },
                 ) { padding ->
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(padding),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
-                        OfflineBannerIfNeeded(state)
-                        content(state.activeModule, true)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .widthIn(max = 1280.dp)
+                                .fillMaxWidth(),
+                        ) {
+                            OfflineBannerIfNeeded(state)
+                            content(state.activeModule, true)
+                        }
                     }
                 }
             }
         } else {
             val drawerState = rememberDrawerState(DrawerValue.Closed)
             val scope = rememberCoroutineScope()
-            val bottomTabs = remember(state.currentRole, visibleModules) {
+            val quickTabs = remember(state.currentRole, visibleModules) {
                 pickBottomTabs(state.currentRole, visibleModules)
             }
             ModalNavigationDrawer(
@@ -183,7 +200,7 @@ fun ErpAppShell(
                 drawerContent = {
                     ModalDrawerSheet(
                         drawerContainerColor = NavySidebar,
-                        modifier = Modifier.width(276.dp),
+                        modifier = Modifier.width(280.dp),
                     ) {
                         ErpSidebar(
                             state = state,
@@ -201,28 +218,30 @@ fun ErpAppShell(
                     }
                 },
             ) {
-                Scaffold(
-                    containerColor = CanvasBg,
-                    snackbarHost = { SnackbarHost(snackbarHostState) },
-                    topBar = {
-                        ErpTopBar(
-                            state = state,
-                            showMenuButton = true,
-                            onMenuClick = { scope.launch { drawerState.open() } },
-                            onToggleOffline = onToggleOffline,
-                            onSyncNow = onSyncNow,
-                            onSyncClick = { onNavigate(ErpModule.SYNC_QUEUE) },
-                        )
-                    },
-                    bottomBar = {
-                        NavigationBar(
-                            containerColor = CardSurface,
-                            tonalElevation = 2.dp,
-                            windowInsets = WindowInsets.navigationBars,
+                if (isMedium) {
+                    Row(modifier = Modifier.fillMaxSize().background(CanvasBg)) {
+                        NavigationRail(
+                            containerColor = NavySidebar,
+                            contentColor = Color.White,
+                            modifier = Modifier.fillMaxHeight(),
+                            header = {
+                                Spacer(Modifier.height(6.dp))
+                                IconButton(
+                                    onClick = { scope.launch { drawerState.open() } },
+                                    modifier = Modifier.testTag("menu_button"),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Menu,
+                                        contentDescription = "Open all modules",
+                                        tint = Color.White,
+                                    )
+                                }
+                            },
                         ) {
-                            bottomTabs.forEach { module ->
+                            Spacer(Modifier.height(6.dp))
+                            quickTabs.forEach { module ->
                                 val selected = state.activeModule == module
-                                NavigationBarItem(
+                                NavigationRailItem(
                                     selected = selected,
                                     onClick = { onNavigate(module) },
                                     icon = {
@@ -246,26 +265,110 @@ fun ErpAppShell(
                                             style = MaterialTheme.typography.labelSmall,
                                         )
                                     },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = TealPrimary,
-                                        selectedTextColor = TealPrimary,
-                                        indicatorColor = TealLight,
-                                        unselectedIconColor = InkMuted,
-                                        unselectedTextColor = InkMuted,
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = Color.White,
+                                        selectedTextColor = Color.White,
+                                        indicatorColor = TealPrimary,
+                                        unselectedIconColor = Color(0xFFADC4CF),
+                                        unselectedTextColor = Color(0xFFADC4CF),
                                     ),
                                     modifier = Modifier.testTag("tab_${module.name.lowercase()}"),
                                 )
                             }
                         }
-                    },
-                ) { padding ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(padding),
-                    ) {
-                        OfflineBannerIfNeeded(state)
-                        content(state.activeModule, false)
+
+                        Scaffold(
+                            modifier = Modifier.weight(1f),
+                            containerColor = CanvasBg,
+                            snackbarHost = { SnackbarHost(snackbarHostState) },
+                            topBar = {
+                                ErpTopBar(
+                                    state = state,
+                                    showMenuButton = false,
+                                    onMenuClick = {},
+                                    onToggleOffline = onToggleOffline,
+                                    onSyncNow = onSyncNow,
+                                    onSyncClick = { onNavigate(ErpModule.SYNC_QUEUE) },
+                                )
+                            },
+                        ) { padding ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(padding),
+                            ) {
+                                OfflineBannerIfNeeded(state)
+                                content(state.activeModule, true)
+                            }
+                        }
+                    }
+                } else {
+                    Scaffold(
+                        containerColor = CanvasBg,
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        topBar = {
+                            ErpTopBar(
+                                state = state,
+                                showMenuButton = true,
+                                onMenuClick = { scope.launch { drawerState.open() } },
+                                onToggleOffline = onToggleOffline,
+                                onSyncNow = onSyncNow,
+                                onSyncClick = { onNavigate(ErpModule.SYNC_QUEUE) },
+                            )
+                        },
+                        bottomBar = {
+                            NavigationBar(
+                                containerColor = CardSurface,
+                                tonalElevation = 3.dp,
+                                windowInsets = WindowInsets.navigationBars,
+                            ) {
+                                quickTabs.forEach { module ->
+                                    val selected = state.activeModule == module
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { onNavigate(module) },
+                                        icon = {
+                                            if (module == ErpModule.SYNC_QUEUE && (state.pendingSyncCount + state.conflictCount) > 0) {
+                                                BadgedBox(badge = {
+                                                    Badge(containerColor = if (state.conflictCount > 0) StatusDanger else StatusWarning) {
+                                                        Text("${state.pendingSyncCount + state.conflictCount}")
+                                                    }
+                                                }) {
+                                                    Icon(moduleIcon(module), contentDescription = module.title)
+                                                }
+                                            } else {
+                                                Icon(moduleIcon(module), contentDescription = module.title)
+                                            }
+                                        },
+                                        label = {
+                                            Text(
+                                                shortTabTitle(module),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = TealPrimary,
+                                            selectedTextColor = TealPrimary,
+                                            indicatorColor = TealLight,
+                                            unselectedIconColor = InkMuted,
+                                            unselectedTextColor = InkMuted,
+                                        ),
+                                        modifier = Modifier.testTag("tab_${module.name.lowercase()}"),
+                                    )
+                                }
+                            }
+                        },
+                    ) { padding ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(padding),
+                        ) {
+                            OfflineBannerIfNeeded(state)
+                            content(state.activeModule, false)
+                        }
                     }
                 }
             }
@@ -296,7 +399,7 @@ private fun ErpTopBar(
     onSyncClick: () -> Unit,
 ) {
     Surface(
-        color = CardSurface,
+        color = TopBarBg,
         tonalElevation = 0.dp,
         shadowElevation = 1.dp,
         modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars),
@@ -360,14 +463,16 @@ private fun ErpTopBar(
                             tint = if (state.isOnline) StatusSuccess else StatusWarning,
                         )
                     }
-                    // Sync status pill/icon
+                    // Sync status pill/icon with 48dp accessible touch height
                     if (state.pendingSyncCount > 0 || state.conflictCount > 0) {
                         val tone = if (state.conflictCount > 0) PillTone.DANGER else PillTone.WARNING
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(20.dp))
                                 .clickable(onClick = onSyncClick)
-                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             StatusPill(
                                 label = if (state.conflictCount > 0) "${state.conflictCount} Conflict" else "${state.pendingSyncCount} Pending",

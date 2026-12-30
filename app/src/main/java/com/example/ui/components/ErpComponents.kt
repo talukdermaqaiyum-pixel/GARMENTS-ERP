@@ -6,8 +6,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -73,6 +77,7 @@ import com.example.ui.theme.TealPrimary
 
 enum class PillTone { SUCCESS, WARNING, DANGER, INFO, NEUTRAL }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PageHeader(
     eyebrow: String,
@@ -81,20 +86,17 @@ fun PageHeader(
     modifier: Modifier = Modifier,
     actions: @Composable () -> Unit = {},
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
-        Text(
-            text = eyebrow.uppercase(),
-            style = MaterialTheme.typography.labelSmall,
-            color = TealPrimary,
-            letterSpacing = 1.1.sp,
-        )
-        Spacer(Modifier.height(3.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val isCompactWidth = maxWidth < 460.dp
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = eyebrow.uppercase(),
+                style = MaterialTheme.typography.labelSmall,
+                color = TealPrimary,
+                letterSpacing = 1.1.sp,
+            )
+            Spacer(Modifier.height(3.dp))
+            if (isCompactWidth) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.headlineMedium,
@@ -106,12 +108,40 @@ fun PageHeader(
                     style = MaterialTheme.typography.bodySmall,
                     color = InkMuted,
                 )
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                actions()
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    actions()
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = InkPrimary,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkMuted,
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        actions()
+                    }
+                }
             }
         }
     }
@@ -127,11 +157,11 @@ fun ErpPanel(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = CardSurface,
         border = BorderStroke(1.dp, BorderLine),
         tonalElevation = 0.dp,
-        shadowElevation = 1.dp,
+        shadowElevation = 2.dp,
     ) {
         Column {
             Row(
@@ -141,11 +171,23 @@ fun ErpPanel(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, color = InkPrimary)
+                Column(modifier = Modifier.weight(1f).padding(end = if (headerAction != null) 8.dp else 0.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = InkPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     if (!subtitle.isNullOrBlank()) {
                         Spacer(Modifier.height(2.dp))
-                        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = InkMuted)
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 if (headerAction != null) {
@@ -156,7 +198,7 @@ fun ErpPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(Color(0xFFEDF2F7)),
+                    .background(BorderLine.copy(alpha = 0.7f)),
             )
             Column(
                 modifier = Modifier
@@ -182,22 +224,35 @@ fun KpiCard(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = CardSurface,
-        border = BorderStroke(1.dp, BorderLine),
-        shadowElevation = 1.dp,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.16f)),
+        shadowElevation = 2.dp,
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            // Subtle decorative corner glow matching prototype aesthetic
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            tint.copy(alpha = 0.55f),
+                            tint.copy(alpha = 0.18f),
+                            CardSurface,
+                        ),
+                    ),
+                ),
+        ) {
+            val isTightCard = maxWidth < 175.dp
+            // Subtle decorative corner glow matching Web Portal pastel KPI cards
             Box(
                 modifier = Modifier
-                    .size(72.dp)
+                    .size(68.dp)
                     .align(Alignment.TopEnd)
-                    .offset(x = 20.dp, y = (-22).dp)
+                    .offset(x = 18.dp, y = (-20).dp)
                     .clip(CircleShape)
-                    .background(tint.copy(alpha = 0.85f)),
+                    .background(tint.copy(alpha = 0.75f)),
             )
-            Column(modifier = Modifier.padding(14.dp)) {
+            Column(modifier = Modifier.padding(if (isTightCard) 12.dp else 14.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -206,7 +261,7 @@ fun KpiCard(
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelMedium,
-                        color = InkMuted,
+                        color = InkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -214,8 +269,8 @@ fun KpiCard(
                     Spacer(Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .background(tint),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -231,13 +286,15 @@ fun KpiCard(
                 Text(
                     text = value,
                     style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = if (isTightCard) 19.sp else 22.sp,
                         fontFeatureSettings = "tnum",
                         fontWeight = FontWeight.ExtraBold,
                     ),
                     color = InkPrimary,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(6.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -448,14 +505,14 @@ fun PrimaryActionButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.heightIn(min = 48.dp),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(containerColor = TealPrimary, contentColor = Color.White),
     ) {
         if (icon != null) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
         }
-        Text(text, style = MaterialTheme.typography.labelLarge)
+        Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

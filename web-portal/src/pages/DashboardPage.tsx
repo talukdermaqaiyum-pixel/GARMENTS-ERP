@@ -421,12 +421,12 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         </div>
 
         {/* Second Row: Filter Pills & Action Buttons */}
-        <div className="relative z-10 mt-4 flex flex-wrap items-center gap-2.5">
+        <div className="relative z-10 mt-4 flex flex-wrap items-center gap-2 sm:gap-2.5">
           <select
             value={floorFilter}
             onChange={(e) => setFloorFilter(e.target.value)}
             aria-label="Filter by floor"
-            className="h-10 rounded-xl border border-slate-200/90 bg-white/95 px-3.5 pr-8 text-xs font-semibold text-slate-800 shadow-xs focus:border-teal-600 focus:outline-none"
+            className="h-10 min-w-[130px] flex-1 rounded-xl border border-slate-200/90 bg-white/95 px-3.5 pr-8 text-xs font-semibold text-slate-800 shadow-2xs focus:border-teal-600 focus:outline-none sm:flex-none"
           >
             <option value="ALL">All Floors</option>
             {data.floors.map((f) => (
@@ -436,13 +436,13 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
             ))}
           </select>
 
-          <div className="relative inline-flex items-center">
+          <div className="relative inline-flex min-w-[175px] flex-1 items-center sm:flex-none">
             <Calendar className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-slate-500" />
             <select
               value={daysWindow}
               onChange={(e) => setDaysWindow(Number(e.target.value) as 6 | 10 | 14)}
               aria-label="Working days window"
-              className="h-10 rounded-xl border border-slate-200/90 bg-white/95 pl-8 pr-7 text-xs font-semibold text-slate-800 shadow-xs focus:border-teal-600 focus:outline-none"
+              className="h-10 w-full rounded-xl border border-slate-200/90 bg-white/95 pl-8 pr-7 text-xs font-semibold text-slate-800 shadow-2xs focus:border-teal-600 focus:outline-none"
             >
               <option value={6}>Last 6 Working Days</option>
               <option value={10}>Last 10 Working Days</option>
@@ -451,11 +451,11 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
           </div>
 
           {onNavigate && (
-            <>
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
               <button
                 type="button"
                 onClick={() => onNavigate('orders')}
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#0D8A8C] px-4 text-xs font-bold text-white shadow-sm shadow-teal-900/15 transition hover:bg-[#0A7072]"
+                className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0D8A8C] px-4 text-xs font-bold text-white shadow-sm shadow-teal-900/15 transition hover:bg-[#0A7072] sm:flex-none"
               >
                 <Plus className="h-4 w-4" /> New Order
               </button>
@@ -463,7 +463,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
               <button
                 type="button"
                 onClick={() => onNavigate('loading')}
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/95 px-4 text-xs font-semibold text-slate-800 shadow-xs transition hover:bg-slate-50"
+                className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/95 px-3.5 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-50 sm:flex-none sm:px-4"
               >
                 <Calendar className="h-3.5 w-3.5 text-slate-600" /> Line Gantt
               </button>
@@ -471,11 +471,11 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
               <button
                 type="button"
                 onClick={() => onNavigate('reports')}
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/95 px-4 text-xs font-semibold text-slate-800 shadow-xs transition hover:bg-slate-50"
+                className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/95 px-3.5 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-50 sm:flex-none sm:px-4"
               >
                 <BarChart2 className="h-3.5 w-3.5 text-slate-600" /> Reports
               </button>
-            </>
+            </div>
           )}
         </div>
       </div>
@@ -840,7 +840,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         </div>
 
         {/* Order Snapshot */}
-        <div className="mes-card rounded-2xl border border-white/80 bg-white p-5 lg:col-span-7">
+        <div className="mes-card rounded-2xl border border-white/80 bg-white p-4 sm:p-5 lg:col-span-7">
           <div className="mb-4 flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5">
               <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-teal-50 text-[#0D8A8C]">
@@ -856,14 +856,58 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
               <button
                 type="button"
                 onClick={() => onNavigate('orders')}
-                className="inline-flex items-center gap-1 text-xs font-bold text-[#0D8A8C] hover:text-[#086365]"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2 text-xs font-bold text-[#0D8A8C] transition hover:bg-teal-50 hover:text-[#086365]"
               >
                 View all <ArrowRight className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Compact Order Cards (< sm) */}
+          <div className="space-y-2.5 sm:hidden">
+            {sortedSnapshot.map((o) => {
+              const risk = orderRisks.get(o.id);
+              return (
+                <button
+                  key={`m-${o.id}`}
+                  type="button"
+                  onClick={() => onNavigate?.('orders')}
+                  className={`block w-full rounded-xl border p-3 text-left transition ${
+                    risk?.isRedAlert
+                      ? 'border-red-200 bg-red-50/45'
+                      : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-extrabold text-slate-900">{o.style_id}</div>
+                      <div className="truncate text-[11px] text-slate-500">{o.buyer}</div>
+                    </div>
+                    {renderOrderStatusPill(o.status)}
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="tnum font-bold text-slate-800">{fmtInt(o.qty)} pcs</span>
+                    <span className={`tnum ${risk?.isRedAlert ? 'font-bold text-red-700' : 'text-slate-600'}`}>
+                      Ex-F: {o.ex_factory}
+                    </span>
+                  </div>
+                  {risk?.isRedAlert && (
+                    <span className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">
+                      {risk.label}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+            {sortedSnapshot.length === 0 && (
+              <div className="py-8 text-center text-xs text-slate-400">
+                No buyer orders found. Click <strong>+ New Order</strong> to add one.
+              </div>
+            )}
+          </div>
+
+          {/* Tablet/Desktop Table (sm+) */}
+          <div className="erp-scroll hidden overflow-x-auto sm:block">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="rounded-lg bg-[#EEF4FA] text-[10px] font-bold uppercase tracking-wider text-slate-500">

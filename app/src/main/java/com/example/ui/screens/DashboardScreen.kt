@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -236,8 +238,8 @@ fun DashboardScreen(
             title = "Factory Performance",
             subtitle = "Live Room SQLite metrics computed via IeFormulaEngine (manpower = operators + helpers).",
             actions = {
-                if (isExpanded) {
-                    OutlinedButton(onClick = {
+                OutlinedButton(
+                    onClick = {
                         CsvExporter.shareCsv(
                             context,
                             "garments_mes_dashboard.csv",
@@ -252,18 +254,20 @@ fun DashboardScreen(
                                 listOf("Pending Sync Entries", "${state.pendingSyncCount}"),
                             ),
                         )
-                    }) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Export CSV")
-                    }
-                    if (RbacPolicy.canWriteOrders(state.currentRole)) {
-                        PrimaryActionButton(
-                            text = "Orders",
-                            icon = Icons.Filled.Add,
-                            onClick = { onNavigate(ErpModule.ORDERS) },
-                        )
-                    }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Export CSV")
+                }
+                if (RbacPolicy.canWriteOrders(state.currentRole)) {
+                    PrimaryActionButton(
+                        text = "Orders",
+                        icon = Icons.Filled.Add,
+                        onClick = { onNavigate(ErpModule.ORDERS) },
+                    )
                 }
             },
         )
@@ -317,8 +321,8 @@ fun DashboardScreen(
                         "No production logs"
                     },
                     icon = Icons.Filled.Speed,
-                    accent = if (!hasTodayProd) InkMuted else StatusSuccess,
-                    tint = if (!hasTodayProd) SurfaceSubtle else StatusSuccessBg,
+                    accent = if (!hasTodayProd) InkMuted else OrangeAccent,
+                    tint = if (!hasTodayProd) SurfaceSubtle else OrangeContainer,
                     badgeText = if (!hasTodayProd) "No data" else if (netEff >= 70.0) "On Target" else "Watch",
                     badgeTone = if (!hasTodayProd) PillTone.NEUTRAL else if (netEff >= 70.0) PillTone.SUCCESS else PillTone.WARNING,
                     modifier = mod,
@@ -561,12 +565,13 @@ fun DashboardScreen(
                 subtitle = "Ex-factory readiness & IE SMV status",
                 modifier = mod,
                 headerAction = {
-                    Text(
-                        "View all →",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TealPrimary,
-                        modifier = Modifier.clickable { onNavigate(ErpModule.ORDERS) }.padding(8.dp),
-                    )
+                    TextButton(onClick = { onNavigate(ErpModule.ORDERS) }) {
+                        Text(
+                            "View all →",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TealPrimary,
+                        )
+                    }
                 },
             ) {
                 Column {

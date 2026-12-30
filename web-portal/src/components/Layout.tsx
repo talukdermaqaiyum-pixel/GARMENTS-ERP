@@ -312,8 +312,9 @@ export const Layout: React.FC<LayoutProps> = ({
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="no-print fixed inset-0 z-50 flex lg:hidden">
-          <div className="w-64 shadow-2xl">{sidebarContent(false)}</div>
+          <div className="w-[84vw] max-w-[290px] shadow-2xl">{sidebarContent(false)}</div>
           <button
+            type="button"
             aria-label="Close menu"
             className="flex-1 bg-slate-950/60 backdrop-blur-[2px]"
             onClick={() => setMobileOpen(false)}
@@ -321,39 +322,54 @@ export const Layout: React.FC<LayoutProps> = ({
         </div>
       )}
 
+      {/* Click-outside overlay for header popovers */}
+      {(helpOpen || userMenuOpen) && (
+        <button
+          type="button"
+          aria-label="Close menu"
+          className="no-print fixed inset-0 z-20 cursor-default bg-transparent"
+          onClick={() => {
+            setHelpOpen(false);
+            setUserMenuOpen(false);
+          }}
+        />
+      )}
+
       {/* Main Content Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Translucent Header Bar matching Mockup */}
-        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-slate-200/75 bg-[#E3EEF9]/85 px-4 backdrop-blur-md lg:px-7">
+        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-2.5 border-b border-slate-200/75 bg-[#E3EEF9]/90 px-3 backdrop-blur-md sm:gap-3 sm:px-4 lg:px-7">
           {/* Left: Mobile Menu + Breadcrumb */}
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <button
+              type="button"
               onClick={() => setMobileOpen((o) => !o)}
               aria-label="Toggle navigation"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/80 text-slate-700 hover:bg-white lg:hidden"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200/80 bg-white/85 text-slate-700 shadow-2xs transition hover:bg-white lg:hidden"
             >
               {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
             <div className="flex min-w-0 items-center gap-1.5 text-sm">
               <span className="hidden text-slate-500 sm:inline">Workspace /</span>
-              <h1 className="truncate font-bold text-slate-900">
+              <h1 className="truncate text-[14px] font-bold text-slate-900 sm:text-sm">
                 {currentItem?.label ?? 'Executive Dashboard'}
               </h1>
             </div>
           </div>
 
           {/* Right: Search Input Pill + Bell + Help + User Avatar */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              className="inline-flex h-9 items-center gap-2.5 rounded-xl border border-slate-200/90 bg-white/90 px-3 text-xs text-slate-400 shadow-xs transition hover:border-teal-300 hover:bg-white sm:w-64 md:w-72"
+              aria-label="Search orders, styles, lines"
+              className="inline-flex h-10 w-10 items-center justify-center gap-2.5 rounded-xl border border-slate-200/90 bg-white/90 text-xs text-slate-500 shadow-2xs transition hover:border-teal-300 hover:bg-white sm:h-9 sm:w-64 sm:justify-start sm:px-3 md:w-72"
             >
-              <Search className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+              <Search className="h-4 w-4 shrink-0 text-slate-600 sm:h-3.5 sm:w-3.5 sm:text-slate-500" />
               <span className="hidden flex-1 truncate text-left text-slate-500 sm:inline">
                 Search order, style, line...
               </span>
-              <span className="hidden text-[11px] font-medium text-slate-400 sm:inline">
+              <span className="hidden text-[11px] font-medium text-slate-400 md:inline">
                 (Ctrl + K)
               </span>
             </button>
@@ -364,16 +380,16 @@ export const Layout: React.FC<LayoutProps> = ({
               onClick={() => onNavigate('dashboard')}
               title={alertCount > 0 ? `${alertCount} active operational alert(s)` : 'No active alerts'}
               aria-label="Operational alerts"
-              className="relative inline-flex h-9 w-9 items-center justify-center rounded-full text-slate-700 transition hover:bg-white/80"
+              className="relative inline-flex h-10 w-10 items-center justify-center rounded-full text-slate-700 transition hover:bg-white/80 sm:h-9 sm:w-9"
             >
               <Bell className="h-[19px] w-[19px]" />
               {alertCount > 0 && (
-                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-[#E3EEF9]" />
+                <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-red-500 ring-2 ring-[#E3EEF9] sm:right-1.5 sm:top-1.5" />
               )}
             </button>
 
             {/* Help Button */}
-            <div className="relative">
+            <div className="relative hidden sm:block">
               <button
                 type="button"
                 onClick={() => {
@@ -387,7 +403,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 <HelpCircle className="h-[19px] w-[19px]" />
               </button>
               {helpOpen && (
-                <div className="absolute right-0 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-3.5 text-xs shadow-xl">
+                <div className="absolute right-0 z-40 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-3.5 text-xs shadow-xl">
                   <div className="font-bold text-slate-900">Quick Tips</div>
                   <ul className="mt-2 space-y-1.5 text-slate-600">
                     <li>• Press <strong>Ctrl + K</strong> to jump to any order, line, or page.</li>
@@ -400,7 +416,7 @@ export const Layout: React.FC<LayoutProps> = ({
                       setHelpOpen(false);
                       onNavigate('master');
                     }}
-                    className="mt-3 w-full rounded-lg bg-slate-100 py-1.5 font-semibold text-slate-700 hover:bg-slate-200"
+                    className="mt-3 w-full rounded-lg bg-slate-100 py-2 font-semibold text-slate-700 hover:bg-slate-200"
                   >
                     Open Master Data &amp; SOPs
                   </button>
@@ -417,16 +433,16 @@ export const Layout: React.FC<LayoutProps> = ({
                   setHelpOpen(false);
                 }}
                 aria-label="Account menu"
-                className="inline-flex items-center gap-1 rounded-full p-0.5 transition hover:bg-white/70"
+                className="inline-flex h-10 items-center gap-1 rounded-full px-1 transition hover:bg-white/70 sm:h-9"
               >
-                <span className="grid h-8 w-8 place-items-center rounded-full bg-[#0F4C5C] text-xs font-extrabold text-white shadow-xs">
+                <span className="grid h-8 w-8 place-items-center rounded-full bg-[#0F4C5C] text-xs font-extrabold text-white shadow-2xs">
                   {userInitial}
                 </span>
                 <ChevronDown className="hidden h-3.5 w-3.5 text-slate-600 sm:block" />
               </button>
 
               {userMenuOpen && (
-                <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-slate-200 bg-white p-2 text-xs shadow-xl">
+                <div className="absolute right-0 z-40 mt-2 w-56 rounded-2xl border border-slate-200 bg-white p-2 text-xs shadow-xl">
                   <div className="border-b border-slate-100 px-3 py-2">
                     <div className="font-bold text-slate-900">{profile.full_name}</div>
                     <div className="truncate text-[11px] text-slate-500">{profile.email}</div>
@@ -440,7 +456,7 @@ export const Layout: React.FC<LayoutProps> = ({
                       setUserMenuOpen(false);
                       onNavigate('master');
                     }}
-                    className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-medium text-slate-700 hover:bg-slate-50"
+                    className="mt-1 flex min-h-[38px] w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-medium text-slate-700 hover:bg-slate-50"
                   >
                     <Settings className="h-3.5 w-3.5 text-slate-400" /> Settings &amp; Users
                   </button>
@@ -450,7 +466,7 @@ export const Layout: React.FC<LayoutProps> = ({
                       setUserMenuOpen(false);
                       onSignOut();
                     }}
-                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-semibold text-red-600 hover:bg-red-50"
+                    className="flex min-h-[38px] w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-semibold text-red-600 hover:bg-red-50"
                   >
                     <LogOut className="h-3.5 w-3.5" /> Sign Out
                   </button>
@@ -460,10 +476,56 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 lg:px-7 lg:py-5 print:max-w-none print:p-0">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 pb-24 pt-4 sm:px-5 lg:px-7 lg:py-5 print:max-w-none print:p-0">
           {children}
         </main>
       </div>
+
+      {/* Responsive Mobile & Tablet Bottom Quick-Navigation Bar */}
+      <nav
+        aria-label="Quick navigation"
+        className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/90 bg-white/95 px-2 pt-1.5 shadow-[0_-6px_24px_-8px_rgba(15,23,42,0.12)] backdrop-blur-md lg:hidden"
+        style={{ paddingBottom: 'max(0.45rem, env(safe-area-inset-bottom))' }}
+      >
+        <div className="mx-auto grid max-w-lg grid-cols-5 gap-1">
+          {[
+            { id: 'dashboard' as WebRoute, label: 'Home', icon: Home },
+            { id: 'orders' as WebRoute, label: 'Orders', icon: ClipboardList },
+            { id: 'loading' as WebRoute, label: 'Gantt', icon: GanttChartSquare },
+            { id: 'floor' as WebRoute, label: 'Floor', icon: Factory },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeRoute === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onNavigate(tab.id)}
+                className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-bold transition ${
+                  active
+                    ? 'bg-teal-50 text-[#0D8A8C]'
+                    : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'
+                }`}
+              >
+                <Icon className={`h-[18px] w-[18px] ${active ? 'text-[#0D8A8C]' : 'text-slate-400'}`} />
+                <span className="truncate">{tab.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileOpen(true)}
+            className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[10px] font-bold transition ${
+              !['dashboard', 'orders', 'loading', 'floor'].includes(activeRoute)
+                ? 'bg-teal-50 text-[#0D8A8C]'
+                : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'
+            }`}
+          >
+            <Menu className="h-[18px] w-[18px]" />
+            <span>More</span>
+          </button>
+        </div>
+      </nav>
 
       <GlobalSearchModal
         open={searchOpen}

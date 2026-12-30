@@ -2,23 +2,24 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Design tokens from UI/UX Spec v1.0 & Interactive Prototype
-val NavySidebar = Color(0xFF162238)
-val NavyDeep = Color(0xFF0B2638)
-val NavyAccent = Color(0xFF12394B)
+// Modern Garments MES palette unified with Web Portal
+val NavySidebar = Color(0xFF0E1B2E)
+val NavyDeep = Color(0xFF091322)
+val NavyAccent = Color(0xFF14314A)
 
-val TealPrimary = Color(0xFF087F8C)
-val TealDark = Color(0xFF06636D)
-val TealLight = Color(0xFFE6F4F5)
-val CyanAccent = Color(0xFF20B6BD)
+val TealPrimary = Color(0xFF0D8A8C)
+val TealDark = Color(0xFF096B6D)
+val TealLight = Color(0xFFE2F5F5)
+val CyanAccent = Color(0xFF14B8A6)
 
-val OrangeAccent = Color(0xFFF19A38)
-val OrangeContainer = Color(0xFFFFF4E5)
+val OrangeAccent = Color(0xFFF59E0B)
+val OrangeContainer = Color(0xFFFEF3C7)
 
-val CanvasBg = Color(0xFFF8FAFC)
+val CanvasBg = Color(0xFFEDF4FC)
+val TopBarBg = Color(0xFFE3EEF9)
 val CardSurface = Color(0xFFFFFFFF)
-val SurfaceSubtle = Color(0xFFF1F5F9)
-val BorderLine = Color(0xFFE2E8F0)
+val SurfaceSubtle = Color(0xFFF2F7FD)
+val BorderLine = Color(0xFFDCE7F3)
 
 val InkPrimary = Color(0xFF0F172A)
 val InkSecondary = Color(0xFF334155)

@@ -620,9 +620,9 @@ export const OrdersPage: React.FC<Props> = ({
       )}
 
       {/* Filter Tabs + Search + Dropdowns + New Order Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        {/* Left: Status Quick Pill Tabs */}
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+        {/* Left: Status Quick Pill Tabs (horizontally scrollable on mobile) */}
+        <div className="no-scrollbar -mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-0.5 sm:flex-wrap sm:overflow-visible">
           {[
             { id: 'ALL' as QuickTab, label: `All Orders (${tabCounts.all})`, icon: LayoutGrid },
             { id: 'PLANNING' as QuickTab, label: `In Planning (${tabCounts.planning})`, icon: Clock },
@@ -636,7 +636,7 @@ export const OrdersPage: React.FC<Props> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setQuickTab(tab.id)}
-                className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold transition ${
+                className={`inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 text-xs font-bold transition ${
                   active
                     ? 'bg-[#0D7C86] text-white shadow-sm shadow-teal-900/15'
                     : 'border border-slate-200/90 bg-white/95 text-slate-700 hover:bg-slate-50'
@@ -650,8 +650,8 @@ export const OrdersPage: React.FC<Props> = ({
         </div>
 
         {/* Right: Search + Buyer/Status/Tier Dropdowns + New Order CTA */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[210px] flex-1 sm:w-56 sm:flex-none">
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+          <div className="relative col-span-2 sm:w-56 sm:flex-none">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               value={query}
@@ -705,7 +705,7 @@ export const OrdersPage: React.FC<Props> = ({
             <button
               type="button"
               onClick={openCreateModal}
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#0D7C86] px-4 text-xs font-bold text-white shadow-sm shadow-teal-900/15 transition hover:bg-[#09646D]"
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#0D7C86] px-4 text-xs font-bold text-white shadow-sm shadow-teal-900/15 transition hover:bg-[#09646D]"
             >
               <Plus className="h-4 w-4" /> New Order
             </button>
@@ -713,9 +713,214 @@ export const OrdersPage: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Main Orders Register Table Card */}
-      <div className="mes-card overflow-hidden rounded-2xl border border-white/85 bg-white">
-        <div className="overflow-x-auto">
+      {/* Mobile Responsive Orders Card List (< md) */}
+      <div className="space-y-3 md:hidden">
+        {filtered.map((o) => {
+          const std = data.standards.find((s) => s.order_style_id === o.id);
+          const alloc = getOrderAllocationSummary(
+            o.id,
+            o.qty,
+            data.plans,
+            data.lines,
+            data.production,
+          );
+          const isSmvApproved = std?.status === 'APPROVED';
+          const mono = buyerMonogram(o.buyer);
+          const tierLabel =
+            o.complexity === 'CRITICAL'
+              ? 'Critical'
+              : o.complexity === 'SEMI_CRITICAL'
+                ? 'Semi-Crit'
+                : 'Basic';
+          const stStyle = STATUS_PILL_STYLE[o.status];
+          const risk = orderRiskMap.get(o.id);
+          const tierEff = std ? peakPlanEffByTier(o.complexity, std.smv) : null;
+
+          return (
+            <div
+              key={`mob-${o.id}`}
+              className={`mes-card rounded-2xl border p-4 ${
+                risk?.isRedAlert ? 'border-red-200 bg-red-50/40' : 'border-white/90 bg-white'
+              }`}
+            >
+              {/* Top Row: Buyer + Style/PO + Status */}
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    className={`grid h-9 w-10 shrink-0 place-items-center rounded-lg border text-[10px] tracking-tight ${mono.style}`}
+                  >
+                    {mono.text}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-extrabold text-slate-900">
+                      {o.style_id}{' '}
+                      <span className="font-mono text-[11px] font-semibold text-blue-700">
+                        {o.po_no}
+                      </span>
+                    </div>
+                    <div className="truncate text-xs font-medium text-slate-500">
+                      {o.buyer} · {o.item_category} ({tierLabel})
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Risk Badge */}
+              {risk?.isRedAlert && (
+                <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-red-300 bg-red-100 px-2.5 py-0.5 text-[10px] font-extrabold text-red-800">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  {risk.label} · Ex {o.ex_factory}
+                </div>
+              )}
+
+              {/* 2x2 Key Metrics Grid */}
+              <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl bg-slate-50/90 p-2.5 text-[11px]">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase text-slate-400">Qty / Output</div>
+                  <div className="tnum font-extrabold text-slate-900">
+                    {fmtInt(o.qty)}{' '}
+                    <span className="font-semibold text-slate-500">
+                      ({fmtNum(alloc.progressPct, 0)}%)
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold uppercase text-slate-400">SMV / Peak Eff</div>
+                  <div className="tnum font-bold text-slate-800">
+                    {std ? (
+                      <>
+                        {fmtNum(std.smv, 2)}m ·{' '}
+                        <span className={isSmvApproved ? 'text-emerald-700' : 'text-amber-700'}>
+                          {tierEff}%{!isSmvApproved ? ' (Draft)' : ''}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-slate-400">--</span>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold uppercase text-slate-400">Assigned Line(s)</div>
+                  <div className="truncate font-bold text-slate-800">
+                    {alloc.allocatedQty > 0 ? alloc.assignedLineLabel : 'Unassigned'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold uppercase text-slate-400">Ex-Factory</div>
+                  <div className={`tnum font-bold ${risk?.isRedAlert ? 'text-red-700' : 'text-slate-800'}`}>
+                    {o.ex_factory}
+                  </div>
+                </div>
+              </div>
+
+              {/* Status + Quick Actions */}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                {canWrite ? (
+                  <div className="relative inline-flex items-center">
+                    <span
+                      className={`pointer-events-none absolute left-2.5 h-2 w-2 rounded-full ${stStyle.dot}`}
+                    />
+                    <select
+                      aria-label={`Change status for ${o.style_id}`}
+                      value={o.status}
+                      onChange={(e) =>
+                        onUpdateOrderStatus(o.id, e.target.value as OrderStyle['status'])
+                      }
+                      className={`min-h-[34px] cursor-pointer rounded-full border py-1 pl-6 pr-3 text-[11px] font-bold outline-none ${stStyle.pill}`}
+                    >
+                      {ORDER_STATUS_OPTIONS.map((st) => {
+                        const plannedBlocked = st === 'Planned' && alloc.allocatedQty === 0;
+                        const runningBlocked =
+                          st === 'Running' &&
+                          !(alloc.allocatedQty > 0 && alloc.producedQty > 0);
+                        return (
+                          <option
+                            key={st}
+                            value={st}
+                            disabled={plannedBlocked || runningBlocked}
+                            className="bg-white text-slate-800"
+                          >
+                            {runningBlocked
+                              ? 'Running (needs line + output)'
+                              : plannedBlocked
+                                ? 'Planned (needs line)'
+                                : st}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                ) : (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold ${stStyle.pill}`}
+                  >
+                    <span className={`h-2 w-2 rounded-full ${stStyle.dot}`} />
+                    {o.status}
+                  </span>
+                )}
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setViewingOrder(o)}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-sky-50 hover:text-blue-700"
+                    aria-label={`View ${o.style_id}`}
+                    title="View"
+                  >
+                    <Eye className="h-4 w-4" />
+                  </button>
+                  {canWrite && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(o)}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                        aria-label={`Edit ${o.style_id}`}
+                        title="Edit"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onQuickOpenIe(o.id)}
+                        className="inline-flex h-9 items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2.5 text-[11px] font-bold text-amber-800"
+                      >
+                        IE
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onQuickAssignLine(o.id)}
+                        className="inline-flex h-9 items-center gap-1 rounded-xl border border-teal-200 bg-teal-50 px-2.5 text-[11px] font-bold text-teal-800"
+                      >
+                        Gantt
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteClick(o)}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-600"
+                        aria-label={`Delete ${o.style_id}`}
+                        title="Delete"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+
+        {filtered.length === 0 && (
+          <div className="mes-card rounded-2xl border border-white/85 bg-white px-4 py-10 text-center text-xs text-slate-400">
+            No orders match the current filter.
+          </div>
+        )}
+      </div>
+
+      {/* Main Orders Register Table Card (md+) */}
+      <div className="mes-card hidden overflow-hidden rounded-2xl border border-white/85 bg-white md:block">
+        <div className="erp-scroll overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200/80 bg-[#EEF4FA] text-[10px] font-extrabold uppercase tracking-wider text-slate-600">
@@ -1299,7 +1504,7 @@ export const OrdersPage: React.FC<Props> = ({
                 ? 'Update PO details, quantity, complexity tier, ex-factory date, or status. SMV is managed inside IE Standards & OB.'
                 : `Automatically creates a DRAFT IE Standard with Peak Plan Efficiency (${peakPlanEffByTier(complexity, initialSmv)}%) by complexity tier (Basic 65% / Semi-Critical 55% / Critical 50%).`}
             </p>
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
               <label className="block">
                 <span className="font-semibold text-slate-700">Buyer</span>
                 <input
@@ -1475,7 +1680,7 @@ export const OrdersPage: React.FC<Props> = ({
                       className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
                     />
                   </label>
-                  <div className="col-span-2 rounded-lg border border-indigo-200 bg-indigo-50 p-2.5 text-[11px] text-indigo-900">
+                  <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-2.5 text-[11px] text-indigo-900 sm:col-span-2">
                     Knit Fabric Required (excluding Dia):{' '}
                     <strong>{fmtNum(knitFabricKg(bodyArea, gsm, qty, lossPct), 1)} kg</strong>
                   </div>

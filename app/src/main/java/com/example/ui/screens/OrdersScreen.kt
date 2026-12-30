@@ -1,13 +1,17 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,12 +27,13 @@ import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,11 +64,16 @@ import com.example.ui.components.PrimaryActionButton
 import com.example.ui.components.StatusPill
 import com.example.ui.components.orderStatusTone
 import com.example.ui.theme.BorderLine
+import com.example.ui.theme.CardSurface
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.MonoFormulaStyle
 import com.example.ui.theme.StatusDanger
+import com.example.ui.theme.StatusDangerBg
+import com.example.ui.theme.StatusDangerBorder
+import com.example.ui.theme.SurfaceSubtle
+import com.example.ui.theme.TealLight
 import com.example.ui.theme.TealPrimary
 
 @Composable
@@ -130,21 +140,23 @@ fun OrdersScreen(
             title = "Orders & Style Master",
             subtitle = "Unique PO + Style constraint. Supports Woven and Knit (GSM, Dia, Loss%).",
             actions = {
-                OutlinedButton(onClick = {
-                    val header = listOf("Buyer", "Style", "PO", "Commodity", "Tier", "Qty", "SMV", "Peak Eff%", "Ex-Factory", "Status", "Knit Kg")
-                    val rows = state.orders.map { o ->
-                        val smv = state.latestStandardForOrder(o.id)?.smv ?: 0.0
-                        val tierEff = IeFormulaEngine.peakPlanEffByTier(o.complexity, smv)
-                        val knitKg = if (o.commodity == "KNIT") IeFormulaEngine.knitFabricKg(o.bodyAreaM2, o.gsm, o.qty, o.lossPct) else 0.0
-                        listOf(o.buyer, o.styleId, o.poNo, o.commodity, o.complexity, "${o.qty}", FormatUtils.num(smv), "${tierEff.toInt()}%", o.exFactoryIso, o.status, FormatUtils.num(knitKg, 1))
-                    }
-                    CsvExporter.shareCsv(context, "orders_styles.csv", listOf(header) + rows)
-                }) {
+                OutlinedButton(
+                    onClick = {
+                        val header = listOf("Buyer", "Style", "PO", "Commodity", "Tier", "Qty", "SMV", "Peak Eff%", "Ex-Factory", "Status", "Knit Kg")
+                        val rows = state.orders.map { o ->
+                            val smv = state.latestStandardForOrder(o.id)?.smv ?: 0.0
+                            val tierEff = IeFormulaEngine.peakPlanEffByTier(o.complexity, smv)
+                            val knitKg = if (o.commodity == "KNIT") IeFormulaEngine.knitFabricKg(o.bodyAreaM2, o.gsm, o.qty, o.lossPct) else 0.0
+                            listOf(o.buyer, o.styleId, o.poNo, o.commodity, o.complexity, "${o.qty}", FormatUtils.num(smv), "${tierEff.toInt()}%", o.exFactoryIso, o.status, FormatUtils.num(knitKg, 1))
+                        }
+                        CsvExporter.shareCsv(context, "orders_styles.csv", listOf(header) + rows)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    if (isExpanded) {
-                        Spacer(Modifier.width(6.dp))
-                        Text("CSV")
-                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("CSV")
                 }
                 if (canWrite) {
                     PrimaryActionButton(
@@ -163,7 +175,7 @@ fun OrdersScreen(
             placeholder = { Text("Search buyer, style ID or PO number...") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             singleLine = true,
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth().testTag("order_search_input"),
         )
 
@@ -176,6 +188,10 @@ fun OrdersScreen(
                     selected = statusFilter == s,
                     onClick = { statusFilter = s },
                     label = { Text(if (s == "ALL") "All (${state.orders.size})" else s) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = TealLight,
+                        selectedLabelColor = TealPrimary,
+                    ),
                 )
             }
         }
@@ -202,27 +218,35 @@ fun OrdersScreen(
                     "Try clearing filters or add a new buyer PO.",
                 )
             } else {
-                Column {
-                    filtered.forEachIndexed { idx, o ->
-                        val std = state.latestStandardForOrder(o.id)
-                        val risk = orderRisks[o.id]
-                        val requiredMin = IeFormulaEngine.requiredMinutes(o.qty, std?.smv ?: 0.0)
-                        val knitKg = if (o.commodity == "KNIT") {
-                            IeFormulaEngine.knitFabricKg(o.bodyAreaM2, o.gsm, o.qty, o.lossPct)
-                        } else 0.0
-                        val daysLeft = risk?.workingDaysLeft ?: ErpDate.workingDaysBetween(state.selectedDateIso, o.exFactoryIso, state.holidayDates)
+                val renderOrderCard: @Composable (OrderStyleEntity, Modifier) -> Unit = { o, cardModifier ->
+                    val std = state.latestStandardForOrder(o.id)
+                    val risk = orderRisks[o.id]
+                    val requiredMin = IeFormulaEngine.requiredMinutes(o.qty, std?.smv ?: 0.0)
+                    val knitKg = if (o.commodity == "KNIT") {
+                        IeFormulaEngine.knitFabricKg(o.bodyAreaM2, o.gsm, o.qty, o.lossPct)
+                    } else 0.0
+                    val daysLeft = risk?.workingDaysLeft ?: ErpDate.workingDaysBetween(state.selectedDateIso, o.exFactoryIso, state.holidayDates)
+                    val tierEff = IeFormulaEngine.peakPlanEffByTier(o.complexity, std?.smv)
 
-                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                    Surface(
+                        modifier = cardModifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (risk?.isRedAlert == true) StatusDangerBg.copy(alpha = 0.55f) else SurfaceSubtle.copy(alpha = 0.7f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (risk?.isRedAlert == true) StatusDangerBorder else BorderLine,
+                        ),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(o.styleId, style = MaterialTheme.typography.titleMedium, color = InkPrimary)
                                         Text(o.poNo, style = MonoFormulaStyle, color = TealPrimary)
-                                        StatusPill(o.commodity, if (o.commodity == "KNIT") PillTone.INFO else PillTone.NEUTRAL)
                                     }
                                     Spacer(Modifier.height(2.dp))
                                     Text("${o.buyer} · ${o.itemCategory}", style = MaterialTheme.typography.bodySmall, color = InkSecondary)
@@ -243,15 +267,16 @@ fun OrdersScreen(
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(8.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    "Qty: ${FormatUtils.intComma(o.qty)} pcs · Req: ${FormatUtils.doubleComma(requiredMin)} min",
+                                    "Qty: ${FormatUtils.intComma(o.qty)} pcs · ${FormatUtils.doubleComma(requiredMin)} min",
                                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                     color = InkMuted,
+                                    modifier = Modifier.weight(1f).padding(end = 6.dp),
                                 )
                                 Text(
                                     "Ex: ${o.exFactoryIso} (${daysLeft}wd)",
@@ -259,13 +284,13 @@ fun OrdersScreen(
                                     color = if (risk?.isRedAlert == true) StatusDanger else InkSecondary,
                                 )
                             }
-                            Spacer(Modifier.height(4.dp))
-                            val tierEff = IeFormulaEngine.peakPlanEffByTier(o.complexity, std?.smv)
+                            Spacer(Modifier.height(8.dp))
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                StatusPill(o.commodity, if (o.commodity == "KNIT") PillTone.INFO else PillTone.NEUTRAL)
                                 if (risk != null && risk.isRedAlert) {
                                     StatusPill(label = risk.label, tone = PillTone.DANGER)
                                 }
@@ -275,13 +300,36 @@ fun OrdersScreen(
                                 )
                                 if (o.commodity == "KNIT") {
                                     StatusPill(
-                                        label = "Fabric ${FormatUtils.doubleComma(knitKg, 1)} kg (GSM ${o.gsm.toInt()}, Dia ${o.diaInch.toInt()}\")",
+                                        label = "Fabric ${FormatUtils.doubleComma(knitKg, 1)} kg (${o.gsm.toInt()} GSM)",
                                         tone = PillTone.INFO,
                                     )
                                 }
                             }
                         }
-                        if (idx < filtered.lastIndex) HorizontalDivider(color = BorderLine)
+                    }
+                }
+
+                if (isExpanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        filtered.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                renderOrderCard(pair[0], Modifier.weight(1f))
+                                if (pair.size > 1) {
+                                    renderOrderCard(pair[1], Modifier.weight(1f))
+                                } else {
+                                    Box(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        filtered.forEach { o ->
+                            renderOrderCard(o, Modifier)
+                        }
                     }
                 }
             }
@@ -354,7 +402,9 @@ private fun CreateOrderDialog(
         title = { Text("Create Order / Style", fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .imePadding()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (err != null) {

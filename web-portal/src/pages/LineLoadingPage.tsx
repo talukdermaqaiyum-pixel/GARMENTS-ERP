@@ -406,7 +406,7 @@ export const LineLoadingPage: React.FC<Props> = ({
       </div>
 
       {/* Gantt Grid */}
-      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="erp-scroll overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="min-w-[1060px]">
           <div className="grid border-b border-slate-200 bg-slate-50" style={{ gridTemplateColumns: `110px repeat(${totalDays}, minmax(30px, 1fr))` }}>
             <div className="px-3 py-2 text-[10px] font-bold uppercase text-slate-500">Line / M</div>
@@ -514,7 +514,7 @@ export const LineLoadingPage: React.FC<Props> = ({
       </div>
 
       {/* Plan Table */}
-      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="erp-scroll overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
         <table className="w-full text-left text-xs">
           <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
             <tr>
@@ -611,7 +611,7 @@ export const LineLoadingPage: React.FC<Props> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
               <label className="block">
                 <span className="font-semibold text-slate-700">Sewing Line</span>
                 <select value={lineId} onChange={(e) => setLineId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
@@ -650,7 +650,7 @@ export const LineLoadingPage: React.FC<Props> = ({
                   })}
                 </select>
               </label>
-              <label className="col-span-2 block">
+              <label className="block sm:col-span-2">
                 <span className="font-semibold text-slate-700">Shift</span>
                 <select value={shiftId} onChange={(e) => setShiftId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
                   {data.shifts
@@ -672,7 +672,7 @@ export const LineLoadingPage: React.FC<Props> = ({
               </label>
 
               {/* Auto 75% WIP First-Day Rule pull & inputs */}
-              <div className="col-span-2 rounded-xl border border-teal-100 bg-teal-50/50 p-3">
+              <div className="rounded-xl border border-teal-100 bg-teal-50/50 p-3 sm:col-span-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-[11px] text-teal-900">
                     <strong>75% WIP First-Day Rule:</strong>{' '}
@@ -697,7 +697,7 @@ export const LineLoadingPage: React.FC<Props> = ({
                     </button>
                   )}
                 </div>
-                <div className="mt-2 grid grid-cols-2 gap-3">
+                <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <label className="block">
                     <span className="font-semibold text-slate-700">Prev. Order WIP Balance</span>
                     <input
@@ -727,12 +727,12 @@ export const LineLoadingPage: React.FC<Props> = ({
                 </div>
               </div>
 
-              <label className="col-span-2 flex cursor-pointer items-center gap-2 pt-1 font-semibold text-slate-700">
+              <label className="flex cursor-pointer items-center gap-2 pt-1 font-semibold text-slate-700 sm:col-span-2">
                 <input type="checkbox" checked={effectiveRepeat} onChange={(e) => setIsRepeatStyle(e.target.checked)} className="h-4 w-4 accent-[#087F8C]" />
                 Repeat Style on same line within 6 weeks {autoRepeatDetected && <span className="text-teal-700">(Auto-detected!)</span>}
               </label>
 
-              <label className="col-span-2 block">
+              <label className="block sm:col-span-2">
                 <span className="font-semibold text-slate-700">Changeover Complexity (Feeding Time)</span>
                 <select value={changeoverType} onChange={(e) => setChangeoverType(e.target.value as ChangeoverType)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
                   <option value="STANDARD">Standard Changeover — SMV × 20 ({Math.round(activeSmv * 20)} min)</option>

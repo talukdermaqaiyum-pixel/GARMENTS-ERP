@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -93,18 +96,37 @@ fun SignInScreen(
             .fillMaxSize()
             .background(
                 Brush.linearGradient(
-                    colors = listOf(NavySidebar, NavyDeep, Color(0xFF0A4752)),
-                )
+                    colors = listOf(NavySidebar, NavyDeep, Color(0xFF075E68)),
+                ),
             )
-            .windowInsetsPadding(WindowInsets.safeDrawing),
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .imePadding(),
         contentAlignment = Alignment.Center,
     ) {
+        // Subtle ambient corner highlights
+        Box(
+            modifier = Modifier
+                .size(220.dp)
+                .align(Alignment.TopStart)
+                .offset(x = (-70).dp, y = (-70).dp)
+                .clip(CircleShape)
+                .background(CyanAccent.copy(alpha = 0.12f)),
+        )
+        Box(
+            modifier = Modifier
+                .size(240.dp)
+                .align(Alignment.BottomEnd)
+                .offset(x = 80.dp, y = 80.dp)
+                .clip(CircleShape)
+                .background(TealPrimary.copy(alpha = 0.14f)),
+        )
+
         Column(
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(20.dp),
+                .padding(horizontal = 16.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // Brand mark
@@ -136,21 +158,26 @@ fun SignInScreen(
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(20.dp))
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(22.dp),
                 color = CardSurface,
-                shadowElevation = 6.dp,
+                shadowElevation = 8.dp,
             ) {
-                Column(modifier = Modifier.padding(22.dp)) {
+                Column(modifier = Modifier.padding(20.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Sign in to workspace", style = MaterialTheme.typography.headlineSmall, color = InkPrimary)
+                        Text(
+                            "Sign in to workspace",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = InkPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
                         StatusPill(
                             label = if (isSupabaseConfigured) "Supabase Live" else "Config Required",
                             tone = if (isSupabaseConfigured) PillTone.SUCCESS else PillTone.WARNING,

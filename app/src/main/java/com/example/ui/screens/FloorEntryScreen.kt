@@ -4,12 +4,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -179,6 +182,7 @@ fun FloorEntryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = if (isExpanded) 24.dp else 14.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -258,7 +262,11 @@ fun FloorEntryScreen(
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next day")
                             }
                         }
-                        OutlinedButton(onClick = { onDateChange(ErpDate.today()) }) {
+                        OutlinedButton(
+                            onClick = { onDateChange(ErpDate.today()) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
                             Text("Today")
                         }
                     }
@@ -337,23 +345,44 @@ fun FloorEntryScreen(
                         testTagPrefix = "floor_good_qty",
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FloorStepper(
-                            label = "Operators",
-                            value = operators,
-                            onValueChange = { operators = it },
-                            step = 1,
-                            testTagPrefix = "floor_ops",
-                            modifier = Modifier.weight(1f),
-                        )
-                        FloorStepper(
-                            label = "Helpers",
-                            value = helpers,
-                            onValueChange = { helpers = it },
-                            step = 1,
-                            testTagPrefix = "floor_hlp",
-                            modifier = Modifier.weight(1f),
-                        )
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        if (maxWidth < 380.dp) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                FloorStepper(
+                                    label = "Operators",
+                                    value = operators,
+                                    onValueChange = { operators = it },
+                                    step = 1,
+                                    testTagPrefix = "floor_ops",
+                                )
+                                FloorStepper(
+                                    label = "Helpers",
+                                    value = helpers,
+                                    onValueChange = { helpers = it },
+                                    step = 1,
+                                    testTagPrefix = "floor_hlp",
+                                )
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                FloorStepper(
+                                    label = "Operators",
+                                    value = operators,
+                                    onValueChange = { operators = it },
+                                    step = 1,
+                                    testTagPrefix = "floor_ops",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                FloorStepper(
+                                    label = "Helpers",
+                                    value = helpers,
+                                    onValueChange = { helpers = it },
+                                    step = 1,
+                                    testTagPrefix = "floor_hlp",
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
 
                     FloorStepper(

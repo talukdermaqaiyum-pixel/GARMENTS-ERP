@@ -86,15 +86,15 @@ export const PastelKpiCard: React.FC<PastelKpiCardProps> = ({
 
   const innerContent = (
     <>
-      <div className="relative z-10 flex items-start gap-3.5">
+      <div className="relative z-10 flex items-start gap-3 sm:gap-3.5">
         <div
-          className={`grid h-11 w-11 shrink-0 place-items-center rounded-full ${palette.iconBg}`}
+          className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl sm:h-11 sm:w-11 sm:rounded-full ${palette.iconBg}`}
         >
           {icon}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-xs font-bold text-slate-700">{title}</div>
-          <div className="tnum mt-1 text-[26px] font-extrabold leading-tight text-slate-900 sm:text-[28px]">
+          <div className="truncate text-[11px] font-bold text-slate-700 sm:text-xs">{title}</div>
+          <div className="tnum mt-1 break-words text-[21px] font-extrabold leading-tight tracking-tight text-slate-900 sm:text-[25px] lg:text-[27px]">
             {value}
           </div>
           {(badge || subtitle) && (
@@ -107,7 +107,9 @@ export const PastelKpiCard: React.FC<PastelKpiCardProps> = ({
                 </span>
               )}
               {subtitle && (
-                <span className="tnum text-[11px] font-medium text-slate-500">{subtitle}</span>
+                <span className="tnum text-[11px] font-medium leading-snug text-slate-500">
+                  {subtitle}
+                </span>
               )}
             </div>
           )}
@@ -116,14 +118,14 @@ export const PastelKpiCard: React.FC<PastelKpiCardProps> = ({
     </>
   );
 
-  const baseClass = `mes-card relative overflow-hidden rounded-2xl border p-5 text-left ${palette.card} ${className}`;
+  const baseClass = `mes-card relative overflow-hidden rounded-2xl border p-4 text-left sm:p-5 ${palette.card} ${className}`;
 
   if (onClick) {
     return (
       <button
         type="button"
         onClick={onClick}
-        className={`${baseClass} group w-full transition hover:-translate-y-0.5 ${palette.hover}`}
+        className={`${baseClass} group w-full transition duration-200 hover:-translate-y-0.5 hover:shadow-md ${palette.hover}`}
       >
         {innerContent}
       </button>
