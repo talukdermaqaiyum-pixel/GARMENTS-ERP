@@ -56,6 +56,7 @@ import com.example.data.OrderStyleEntity
 import com.example.data.SewingLineEntity
 import com.example.data.ShiftEntity
 import com.example.domain.ErpDate
+import com.example.domain.IeFormulaEngine
 import com.example.domain.RbacPolicy
 import com.example.ui.ErpUiState
 import com.example.ui.components.ErpAlertBanner
@@ -90,6 +91,77 @@ fun LineLoadingScreen(
 
     val approvedOrders = remember(state.orders, state.standards) {
         state.orders.filter { state.approvedStandardForOrder(it.id) != null }
+    }
+
+    val forecastByPlanId = remember(
+        state.plans,
+        state.lines,
+        state.orders,
+        state.shifts,
+        state.standards,
+        state.production,
+        state.holidayDates,
+        state.selectedDateIso,
+    ) {
+        val lineMap = state.lines.associateBy { it.id }
+        val orderMap = state.orders.associateBy { it.id }
+        val shiftMap = state.shifts.associateBy { it.id }
+        val stdMap = state.standards.associateBy { it.id }
+        state.plans.associate { p ->
+            val line = lineMap[p.lineId]
+            val ord = orderMap[p.orderStyleId]
+            val shift = shiftMap[p.shiftId]
+            val std = stdMap[p.standardId] ?: state.latestStandardForOrder(p.orderStyleId)
+            val smv = std?.smv ?: 18.0
+            val manpower = line?.totalManpower ?: 0
+            val shiftHrs = shift?.netHours ?: 10.0
+            val peakEff = IeFormulaEngine.peakPlanEffByTier(ord?.complexity, smv)
+            val curve = std?.learningCurveCsv?.let { IeFormulaEngine.parseLearningCurve(it) }
+                ?: IeFormulaEngine.newStylePlanningLadder(smv)
+
+            val entries = state.production.filter {
+                it.lineId == p.lineId && it.orderStyleId == p.orderStyleId
+            }
+            var producedQty = 0
+            var lastLogDateIso: String? = null
+            var hasLogOnAsOf = false
+            val byDate = mutableMapOf<String, Pair<Int, Boolean>>()
+            entries.forEach { e ->
+                producedQty += e.goodQty
+                if (lastLogDateIso == null || e.dateIso > lastLogDateIso!!) lastLogDateIso = e.dateIso
+                if (e.dateIso == state.selectedDateIso && e.goodQty > 0) hasLogOnAsOf = true
+                val prev = byDate[e.dateIso] ?: (0 to false)
+                byDate[e.dateIso] = (prev.first + e.goodQty) to (prev.second || e.hourSlot == IeFormulaEngine.FULL_DAY_SLOT)
+            }
+            var completedQty = 0
+            var completedCount = 0
+            byDate.forEach { (dateIso, agg) ->
+                if (agg.first > 0 && (dateIso < state.selectedDateIso || agg.second)) {
+                    completedQty += agg.first
+                    completedCount++
+                }
+            }
+
+            p.id to IeFormulaEngine.computePlanLiveForecast(
+                planQty = p.qty,
+                producedQty = producedQty,
+                baselineProjectedEndIso = p.projectedEndIso,
+                startDateIso = p.startDateIso,
+                asOfIso = state.selectedDateIso,
+                exFactoryIso = ord?.exFactoryIso,
+                manpower = manpower,
+                workingHours = shiftHrs,
+                targetEffPct = peakEff,
+                smvMin = smv,
+                learningCurve = curve,
+                feedingTimeMin = p.cotMin.toDouble(),
+                holidays = state.holidayDates,
+                completedDaysQty = completedQty,
+                completedDaysCount = completedCount,
+                hasLogOnAsOfDate = hasLogOnAsOf,
+                lastLogDateIso = lastLogDateIso,
+            )
+        }
     }
 
     Column(
@@ -133,6 +205,7 @@ fun LineLoadingScreen(
             GanttLegend(StatusSuccess, "On Track (<85%)")
             GanttLegend(OrangeAccent, "COT Block (Hatched)")
             GanttLegend(StatusDanger, "Overbooked / Late")
+            GanttLegend(OrangeAccent.copy(alpha = 0.7f), "Forecast Slip")
             GanttLegend(Color(0xFF94A3B8), "Friday Off / Holiday")
         }
 
@@ -233,10 +306,16 @@ fun LineLoadingScreen(
                                             val endIdx = ErpDate.daysDiff(startHorizon, plan.projectedEndIso).coerceAtMost(totalDays - 1)
                                             val spanDays = (endIdx - startIdx + 1).coerceAtLeast(1)
                                             val order = state.orders.firstOrNull { it.id == plan.orderStyleId }
+                                            val fc = forecastByPlanId[plan.id]
                                             val isLate = order != null && plan.projectedEndIso > order.exFactoryIso
+                                            val isForecastLate = fc?.isLateForecast == true
                                             val isOver = plan.utilizationPct > 100.0
+                                            val hasSlip = fc != null && fc.forecastEndIso > plan.projectedEndIso && fc.paceSource != IeFormulaEngine.ForecastPaceSource.COMPLETED
+                                            val fcEndIdx = fc?.let { ErpDate.daysDiff(startHorizon, it.forecastEndIso).coerceAtMost(totalDays - 1) } ?: endIdx
+                                            val slipStartIdx = endIdx + 1
+                                            val slipSpan = if (hasSlip && fcEndIdx >= slipStartIdx) fcEndIdx - slipStartIdx + 1 else 0
                                             val barColor = when {
-                                                isLate || isOver -> StatusDanger
+                                                isLate || isForecastLate || isOver -> StatusDanger
                                                 plan.utilizationPct < 85.0 -> StatusSuccess
                                                 else -> TealPrimary
                                             }
@@ -249,7 +328,7 @@ fun LineLoadingScreen(
                                                     .height(36.dp)
                                                     .clip(RoundedCornerShape(7.dp))
                                                     .border(
-                                                        BorderStroke(if (isOver || isLate) 2.dp else 0.dp, if (isOver || isLate) StatusDanger else Color.Transparent),
+                                                        BorderStroke(if (isOver || isLate || isForecastLate) 2.dp else 0.dp, if (isOver || isLate || isForecastLate) StatusDanger else Color.Transparent),
                                                         RoundedCornerShape(7.dp),
                                                     ),
                                             ) {
@@ -284,12 +363,37 @@ fun LineLoadingScreen(
                                                     contentAlignment = Alignment.CenterStart,
                                                 ) {
                                                     Text(
-                                                        "${plan.styleCode} · ${FormatUtils.pct(plan.utilizationPct, 0)}",
+                                                        "${plan.styleCode} · ${FormatUtils.pct(plan.utilizationPct, 0)}" +
+                                                            if (fc != null && fc.slippageDays > 0) " · +${fc.slippageDays}d" else "",
                                                         color = Color.White,
                                                         fontSize = 10.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                            if (slipSpan > 0 && fc != null) {
+                                                val slipColor = if (isForecastLate) StatusDanger else OrangeAccent
+                                                Box(
+                                                    modifier = Modifier
+                                                        .offset(x = dayWidth * slipStartIdx, y = 14.dp)
+                                                        .width(dayWidth * slipSpan)
+                                                        .height(36.dp)
+                                                        .clip(RoundedCornerShape(topEnd = 7.dp, bottomEnd = 7.dp))
+                                                        .background(slipColor.copy(alpha = 0.22f))
+                                                        .border(
+                                                            BorderStroke(1.5.dp, slipColor),
+                                                            RoundedCornerShape(topEnd = 7.dp, bottomEnd = 7.dp),
+                                                        ),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        "+${fc.slippageDays}d",
+                                                        color = slipColor,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        maxLines = 1,
                                                     )
                                                 }
                                             }
@@ -322,7 +426,9 @@ fun LineLoadingScreen(
             Column {
                 state.plans.forEachIndexed { idx, plan ->
                     val order = state.orders.firstOrNull { it.id == plan.orderStyleId }
+                    val fc = forecastByPlanId[plan.id]
                     val isLate = order != null && plan.projectedEndIso > order.exFactoryIso
+                    val isForecastLate = fc?.isLateForecast == true
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -333,12 +439,22 @@ fun LineLoadingScreen(
                                 Text("Line ${plan.lineCode} · ${plan.styleCode}", style = MaterialTheme.typography.titleSmall, color = InkPrimary)
                                 if (plan.utilizationPct > 100.0) StatusPill("Overbooked", PillTone.DANGER)
                                 if (isLate) StatusPill("Late vs Ex-F", PillTone.DANGER)
+                                else if (isForecastLate) StatusPill("Forecast Late", PillTone.DANGER)
+                                else if (fc?.isBehindPlan == true) StatusPill("Slip +${fc.slippageDays}d", PillTone.WARNING)
                             }
                             Text(
                                 "${FormatUtils.intComma(plan.qty)} pcs · ${plan.startDateIso} → ${plan.projectedEndIso} · COT ${plan.cotMin}m",
                                 style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                 color = InkMuted,
                             )
+                            if (fc != null && fc.forecastEndIso != plan.projectedEndIso) {
+                                val slipLabel = if (fc.slippageDays > 0) "+${fc.slippageDays}d" else "${fc.slippageDays}d"
+                                Text(
+                                    "Live Forecast → ${fc.forecastEndIso} ($slipLabel) · Rem ${FormatUtils.intComma(fc.remainingQty)} pcs",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.SemiBold),
+                                    color = if (isForecastLate) StatusDanger else if (fc.slippageDays > 0) OrangeAccent else StatusSuccess,
+                                )
+                            }
                         }
                         if (canWrite) {
                             IconButton(onClick = { onDeletePlan(plan) }) {

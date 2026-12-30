@@ -577,5 +577,88 @@ class IeFormulaEngineTest {
         assertEquals(0.0, spill.schedule[2].feedingUsedMin, 0.01)
         assertEquals(480.0, spill.schedule[2].availableMin, 0.01)
     }
+
+    @Test
+    fun testGap3_dynamicGanttReForecasting() {
+        // 1. Completed days running slower than plan: 5,000 qty, 800 produced over 2 days (400/d)
+        // Baseline 2027-01-05, today 2026-12-30 (no log today) -> 4200 / 400 = 11 wd skipping Fri Jan 1 & Jan 8 -> 2027-01-11 (+6d)
+        val slow = IeFormulaEngine.computePlanLiveForecast(
+            planQty = 5_000,
+            producedQty = 800,
+            baselineProjectedEndIso = "2027-01-05",
+            startDateIso = "2026-12-28",
+            asOfIso = "2026-12-30",
+            exFactoryIso = "2027-01-08",
+            manpower = 35,
+            workingHours = 10.0,
+            targetEffPct = 55.0,
+            smvMin = 18.0,
+            completedDaysQty = 800,
+            completedDaysCount = 2,
+            hasLogOnAsOfDate = false,
+        )
+        assertEquals(IeFormulaEngine.ForecastPaceSource.ACTUAL_PACE, slow.paceSource)
+        assertEquals("2027-01-11", slow.forecastEndIso)
+        assertEquals(6, slow.slippageDays)
+        assertTrue(slow.isBehindPlan)
+        assertTrue(slow.isLateForecast)
+
+        // 2. Fast pace pulls forecast earlier than baseline (-3d)
+        val fast = IeFormulaEngine.computePlanLiveForecast(
+            planQty = 5_000,
+            producedQty = 2_000,
+            baselineProjectedEndIso = "2027-01-05",
+            startDateIso = "2026-12-28",
+            asOfIso = "2026-12-30",
+            exFactoryIso = "2027-01-08",
+            manpower = 35,
+            workingHours = 10.0,
+            targetEffPct = 55.0,
+            smvMin = 18.0,
+            completedDaysQty = 2_000,
+            completedDaysCount = 2,
+            hasLogOnAsOfDate = false,
+        )
+        assertEquals("2027-01-02", fast.forecastEndIso)
+        assertEquals(-3, fast.slippageDays)
+        assertFalse(fast.isBehindPlan)
+        assertFalse(fast.isLateForecast)
+
+        // 3. Partial today output only (completedDaysCount = 0) uses planned remaining rate, not partial-hour extrapolation
+        val partial = IeFormulaEngine.computePlanLiveForecast(
+            planQty = 5_000,
+            producedQty = 120,
+            baselineProjectedEndIso = "2027-01-05",
+            startDateIso = "2026-12-30",
+            asOfIso = "2026-12-30",
+            exFactoryIso = "2027-01-15",
+            manpower = 35,
+            workingHours = 10.0,
+            targetEffPct = 55.0,
+            smvMin = 18.0,
+            completedDaysQty = 0,
+            completedDaysCount = 0,
+            hasLogOnAsOfDate = true,
+        )
+        assertEquals(IeFormulaEngine.ForecastPaceSource.PLANNED_REMAINING, partial.paceSource)
+        assertEquals(null, partial.actualDailyAvg)
+
+        // 4. Delayed start (0 output after startDate) triggers SLIPPED_START
+        val delayed = IeFormulaEngine.computePlanLiveForecast(
+            planQty = 5_000,
+            producedQty = 0,
+            baselineProjectedEndIso = "2027-01-05",
+            startDateIso = "2026-12-28",
+            asOfIso = "2026-12-30",
+            exFactoryIso = "2027-01-15",
+            manpower = 35,
+            workingHours = 10.0,
+            targetEffPct = 55.0,
+            smvMin = 18.0,
+        )
+        assertEquals(IeFormulaEngine.ForecastPaceSource.SLIPPED_START, delayed.paceSource)
+        assertTrue(delayed.isBehindPlan)
+    }
 }
+
 

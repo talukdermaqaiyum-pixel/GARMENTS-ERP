@@ -1055,4 +1055,165 @@ object IeFormulaEngine {
             )
         }
     }
+
+    enum class ForecastPaceSource {
+        COMPLETED,
+        BASELINE,
+        SLIPPED_START,
+        ACTUAL_PACE,
+        PLANNED_REMAINING,
+    }
+
+    data class PlanLiveForecastResult(
+        val forecastEndIso: String,
+        val remainingQty: Int,
+        val producedQty: Int,
+        val slippageDays: Int,
+        val isBehindPlan: Boolean,
+        val isLateForecast: Boolean,
+        val actualDailyAvg: Double?,
+        val completedDaysCount: Int,
+        val paceSource: ForecastPaceSource,
+    )
+
+    /**
+     * Dynamic Gantt Re-Forecasting (Gap #3):
+     * Compares the frozen baseline `projectedEndIso` against a live `forecastEndIso`
+     * computed from remaining quantity, actual completed-day run rate (avoiding
+     * partial-day hourly distortion), and working calendar (Fridays/holidays skipped).
+     */
+    fun computePlanLiveForecast(
+        planQty: Int,
+        producedQty: Int,
+        baselineProjectedEndIso: String,
+        startDateIso: String,
+        asOfIso: String,
+        exFactoryIso: String? = null,
+        manpower: Int,
+        workingHours: Double,
+        targetEffPct: Double,
+        smvMin: Double,
+        learningCurve: List<Int> = DEFAULT_LEARNING_CURVE,
+        feedingTimeMin: Double = 0.0,
+        holidays: Set<String> = emptySet(),
+        completedDaysQty: Int = 0,
+        completedDaysCount: Int = 0,
+        hasLogOnAsOfDate: Boolean = false,
+        lastLogDateIso: String? = null,
+    ): PlanLiveForecastResult {
+        val curve = if (learningCurve.isNotEmpty()) learningCurve else DEFAULT_LEARNING_CURVE
+        val remainingQty = (planQty - producedQty).coerceAtLeast(0)
+
+        if (planQty > 0 && remainingQty <= 0) {
+            val doneDate = lastLogDateIso ?: baselineProjectedEndIso
+            val slip = ErpDate.daysDiff(baselineProjectedEndIso, doneDate)
+            return PlanLiveForecastResult(
+                forecastEndIso = doneDate,
+                remainingQty = 0,
+                producedQty = producedQty,
+                slippageDays = slip,
+                isBehindPlan = false,
+                isLateForecast = false,
+                actualDailyAvg = if (completedDaysCount > 0 && completedDaysQty > 0) {
+                    completedDaysQty.toDouble() / completedDaysCount.toDouble()
+                } else null,
+                completedDaysCount = completedDaysCount,
+                paceSource = ForecastPaceSource.COMPLETED,
+            )
+        }
+
+        // Case 1: No output logged yet
+        if (producedQty <= 0) {
+            if (asOfIso <= startDateIso) {
+                return PlanLiveForecastResult(
+                    forecastEndIso = baselineProjectedEndIso,
+                    remainingQty = remainingQty,
+                    producedQty = 0,
+                    slippageDays = 0,
+                    isBehindPlan = false,
+                    isLateForecast = exFactoryIso != null && baselineProjectedEndIso > exFactoryIso,
+                    actualDailyAvg = null,
+                    completedDaysCount = 0,
+                    paceSource = ForecastPaceSource.BASELINE,
+                )
+            }
+            val slippedRamp = calculateRampUp(
+                orderQty = planQty,
+                manpower = manpower,
+                workingHours = workingHours,
+                targetEffPct = targetEffPct,
+                smvMin = smvMin,
+                learningCurve = curve,
+                startDateIso = asOfIso,
+                holidays = holidays,
+                feedingTimeMin = feedingTimeMin,
+            )
+            val fcEnd = if (slippedRamp.schedule.isNotEmpty()) slippedRamp.projectedEndDateIso else baselineProjectedEndIso
+            val slip = ErpDate.daysDiff(baselineProjectedEndIso, fcEnd)
+            return PlanLiveForecastResult(
+                forecastEndIso = fcEnd,
+                remainingQty = remainingQty,
+                producedQty = 0,
+                slippageDays = slip,
+                isBehindPlan = fcEnd > baselineProjectedEndIso,
+                isLateForecast = exFactoryIso != null && fcEnd > exFactoryIso,
+                actualDailyAvg = null,
+                completedDaysCount = 0,
+                paceSource = ForecastPaceSource.SLIPPED_START,
+            )
+        }
+
+        // Case 2: Running
+        val forecastStart = if (hasLogOnAsOfDate) ErpDate.addDays(asOfIso, 1) else asOfIso
+        val actualAvg = if (completedDaysCount > 0 && completedDaysQty > 0) {
+            completedDaysQty.toDouble() / completedDaysCount.toDouble()
+        } else null
+
+        if (actualAvg != null && actualAvg > 0.0) {
+            val wdNeeded = ceil(remainingQty.toDouble() / actualAvg - EPSILON).toInt().coerceAtLeast(1)
+            val fcEnd = ErpDate.advanceWorkingDays(forecastStart, wdNeeded, holidays)
+            val slip = ErpDate.daysDiff(baselineProjectedEndIso, fcEnd)
+            return PlanLiveForecastResult(
+                forecastEndIso = fcEnd,
+                remainingQty = remainingQty,
+                producedQty = producedQty,
+                slippageDays = slip,
+                isBehindPlan = fcEnd > baselineProjectedEndIso,
+                isLateForecast = exFactoryIso != null && fcEnd > exFactoryIso,
+                actualDailyAvg = actualAvg,
+                completedDaysCount = completedDaysCount,
+                paceSource = ForecastPaceSource.ACTUAL_PACE,
+            )
+        }
+
+        // Only partial today output exists — use remaining planned ramp-up
+        val elapsedWd = ErpDate.workingDaysBetween(startDateIso, asOfIso, holidays).coerceAtLeast(0)
+        val remCurveStart = elapsedWd.coerceAtMost((curve.size - 1).coerceAtLeast(0))
+        val remCurve = curve.drop(remCurveStart).ifEmpty { curve }
+        val remRamp = calculateRampUp(
+            orderQty = remainingQty,
+            manpower = manpower,
+            workingHours = workingHours,
+            targetEffPct = targetEffPct,
+            smvMin = smvMin,
+            learningCurve = remCurve,
+            startDateIso = forecastStart,
+            holidays = holidays,
+            feedingTimeMin = 0.0,
+        )
+        val fcEnd = if (remRamp.schedule.isNotEmpty()) remRamp.projectedEndDateIso else baselineProjectedEndIso
+        val slip = ErpDate.daysDiff(baselineProjectedEndIso, fcEnd)
+        return PlanLiveForecastResult(
+            forecastEndIso = fcEnd,
+            remainingQty = remainingQty,
+            producedQty = producedQty,
+            slippageDays = slip,
+            isBehindPlan = fcEnd > baselineProjectedEndIso,
+            isLateForecast = exFactoryIso != null && fcEnd > exFactoryIso,
+            actualDailyAvg = null,
+            completedDaysCount = completedDaysCount,
+            paceSource = ForecastPaceSource.PLANNED_REMAINING,
+        )
+    }
 }
+

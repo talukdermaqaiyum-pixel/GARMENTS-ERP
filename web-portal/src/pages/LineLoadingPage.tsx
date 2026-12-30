@@ -5,6 +5,7 @@ import {
   addDaysIso,
   calculateRampUp,
   capacityUtilizationPct,
+  computePlanLiveForecast,
   dailyTarget,
   daysDiffIso,
   directManpower,
@@ -12,6 +13,7 @@ import {
   fmtInt,
   fmtNum,
   fmtPct,
+  FULL_DAY_SLOT,
   isRepeatStyleWithin6Weeks,
   isWorkingDayIso,
   lineFeedingTimeMinutes,
@@ -21,6 +23,7 @@ import {
   resolveNewStyleFirstDay,
   standardPlanningLadder,
 } from '../lib/ieFormulas';
+import type { PlanLiveForecastResult } from '../lib/ieFormulas';
 import { StatusBadge } from '../components/StatusBadge';
 import { TODAY_ISO } from '../data/seedData';
 import { downloadCsv } from '../lib/exportCsv';
@@ -66,6 +69,77 @@ export const LineLoadingPage: React.FC<Props> = ({
 
   const activeLines = useMemo(() => data.lines.filter((l) => l.active), [data.lines]);
   const activeShifts = useMemo(() => data.shifts.filter((s) => s.active), [data.shifts]);
+
+  const forecastByPlanId = useMemo(() => {
+    const map = new Map<string, PlanLiveForecastResult>();
+    const lineMap = new Map(data.lines.map((l) => [l.id, l]));
+    const orderMap = new Map(data.orders.map((o) => [o.id, o]));
+    const shiftMap = new Map(data.shifts.map((s) => [s.id, s]));
+    const stdMap = new Map(data.standards.map((s) => [s.id, s]));
+
+    data.plans.forEach((p) => {
+      const line = lineMap.get(p.line_id);
+      const ord = orderMap.get(p.order_style_id);
+      const shift = shiftMap.get(p.shift_id);
+      const std = stdMap.get(p.standard_id) ?? data.standards.find((s) => s.order_style_id === p.order_style_id);
+      const smv = std?.smv ?? 18;
+      const manpower = line ? directManpower(line.std_operators, line.std_helpers) : 0;
+      const workingHours = shift?.net_hours ?? 10;
+      const targetEffPct = peakPlanEffByTier(ord?.complexity, smv);
+      const learningCurve = standardPlanningLadder(smv, Boolean(p.is_repeat_style));
+
+      const entries = data.production.filter(
+        (prod) => prod.line_id === p.line_id && prod.order_style_id === p.order_style_id,
+      );
+      let producedQty = 0;
+      let lastLogDateIso: string | null = null;
+      let hasLogOnAsOfDate = false;
+      const byDate = new Map<string, { qty: number; hasFullDay: boolean }>();
+      entries.forEach((e) => {
+        producedQty += e.good_qty;
+        if (!lastLogDateIso || e.date > lastLogDateIso) lastLogDateIso = e.date;
+        if (e.date === TODAY_ISO && e.good_qty > 0) hasLogOnAsOfDate = true;
+        const cur = byDate.get(e.date) ?? { qty: 0, hasFullDay: false };
+        cur.qty += e.good_qty;
+        if (e.hour_slot === FULL_DAY_SLOT) cur.hasFullDay = true;
+        byDate.set(e.date, cur);
+      });
+
+      let completedDaysQty = 0;
+      let completedDaysCount = 0;
+      byDate.forEach((agg, dateIso) => {
+        if (agg.qty > 0 && (dateIso < TODAY_ISO || agg.hasFullDay)) {
+          completedDaysQty += agg.qty;
+          completedDaysCount++;
+        }
+      });
+
+      map.set(
+        p.id,
+        computePlanLiveForecast({
+          planQty: p.qty,
+          producedQty,
+          baselineProjectedEndIso: p.projected_end,
+          startDateIso: p.start_date,
+          asOfIso: TODAY_ISO,
+          exFactoryIso: ord?.ex_factory,
+          manpower,
+          workingHours,
+          targetEffPct,
+          smvMin: smv,
+          learningCurve,
+          feedingTimeMin: p.feeding_time_min ?? 0,
+          holidays: holidaySet,
+          completedDaysQty,
+          completedDaysCount,
+          hasLogOnAsOfDate,
+          lastLogDateIso,
+        }),
+      );
+    });
+
+    return map;
+  }, [data.plans, data.lines, data.orders, data.shifts, data.standards, data.production, holidaySet]);
 
   const [showModal, setShowModal] = useState(false);
   const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
@@ -357,11 +431,12 @@ export const LineLoadingPage: React.FC<Props> = ({
 
   const handleExportSchedule = () => {
     downloadCsv(`garments_mes_line_loading_${TODAY_ISO}.csv`, [
-      ['Line', 'Style', 'PO', 'Shift', 'Ladder Mode', 'Feeding Min', 'Start Date', 'Projected End', 'Ex-Factory', 'Utilization %'],
+      ['Line', 'Style', 'PO', 'Shift', 'Ladder Mode', 'Feeding Min', 'Start Date', 'Projected End', 'Forecast End', 'Slippage Days', 'Ex-Factory', 'Utilization %'],
       ...data.plans.map((p) => {
         const line = data.lines.find((l) => l.id === p.line_id);
         const ord = data.orders.find((o) => o.id === p.order_style_id);
         const shift = data.shifts.find((s) => s.id === p.shift_id);
+        const fc = forecastByPlanId.get(p.id);
         return [
           `Line ${line?.code ?? ''}`,
           ord?.style_id ?? '',
@@ -371,6 +446,8 @@ export const LineLoadingPage: React.FC<Props> = ({
           p.feeding_time_min ?? 0,
           p.start_date,
           p.projected_end,
+          fc?.forecastEndIso ?? p.projected_end,
+          fc?.slippageDays ?? 0,
           ord?.ex_factory ?? '',
           p.utilization_pct.toFixed(2),
         ];
@@ -422,6 +499,7 @@ export const LineLoadingPage: React.FC<Props> = ({
         <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-emerald-500" /> Open Capacity (&lt;85%)</span>
         <span className="flex items-center gap-1.5"><span className="cot-hatch inline-block h-2.5 w-4 rounded border border-amber-500" /> Line Feeding / COT</span>
         <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-red-600" /> Overbooked (&gt;100%) / Late</span>
+        <span className="flex items-center gap-1.5"><span className="h-2.5 w-4 rounded border border-dashed border-amber-600 bg-amber-400/35" /> Forecast Slip (&gt; Plan End)</span>
         <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-slate-200" /> Friday / Holiday Off</span>
       </div>
 
@@ -455,12 +533,15 @@ export const LineLoadingPage: React.FC<Props> = ({
             // Assign non-overlapping vertical tracks so parallel plans stack cleanly
             const trackEndDates: string[] = [];
             const placedPlans = linePlans.map((plan) => {
+              const fc = forecastByPlanId.get(plan.id);
+              const visualEnd =
+                fc && fc.forecastEndIso > plan.projected_end ? fc.forecastEndIso : plan.projected_end;
               let track = trackEndDates.findIndex((end) => end < plan.start_date);
               if (track === -1) {
                 track = trackEndDates.length;
-                trackEndDates.push(plan.projected_end);
+                trackEndDates.push(visualEnd);
               } else {
-                trackEndDates[track] = plan.projected_end;
+                trackEndDates[track] = visualEnd;
               }
               return { plan, track };
             });
@@ -504,27 +585,55 @@ export const LineLoadingPage: React.FC<Props> = ({
                   const endIdx = Math.min(totalDays - 1, daysDiffIso(startHorizon, plan.projected_end));
                   const span = Math.max(1, endIdx - startIdx + 1);
                   const order = data.orders.find((o) => o.id === plan.order_style_id);
+                  const fc = forecastByPlanId.get(plan.id);
+                  const hasSlip = Boolean(fc && fc.forecastEndIso > plan.projected_end && fc.paceSource !== 'COMPLETED');
+                  const fcEndIdx = fc ? Math.min(totalDays - 1, daysDiffIso(startHorizon, fc.forecastEndIso)) : endIdx;
+                  const slipStartIdx = endIdx + 1;
+                  const slipSpan = hasSlip && fcEndIdx >= slipStartIdx ? fcEndIdx - slipStartIdx + 1 : 0;
                   const isLate = Boolean(order && plan.projected_end > order.ex_factory);
+                  const isForecastLate = Boolean(fc?.isLateForecast);
                   const isOver = plan.utilization_pct > 100;
-                  const barBg = isLate || isOver ? 'bg-red-600' : plan.utilization_pct < 85 ? 'bg-emerald-500' : 'bg-[#087F8C]';
+                  const barBg = isLate || isForecastLate || isOver ? 'bg-red-600' : plan.utilization_pct < 85 ? 'bg-emerald-500' : 'bg-[#087F8C]';
+                  const fcHint = fc
+                    ? ` · Forecast ${fc.forecastEndIso}${fc.slippageDays > 0 ? ` (+${fc.slippageDays}d)` : fc.slippageDays < 0 ? ` (${fc.slippageDays}d)` : ''} · Rem ${fmtInt(fc.remainingQty)} pcs`
+                    : '';
                   return (
-                    <div
-                      key={plan.id}
-                      title={`${order?.style_id} · ${plan.start_date} → ${plan.projected_end} · Feed ${plan.feeding_time_min ?? 0}m · Util ${fmtPct(plan.utilization_pct)}`}
-                      className={`absolute flex h-8 items-center overflow-hidden rounded-lg text-[11px] font-bold text-white shadow ${
-                        isLate || isOver ? 'ring-2 ring-red-600 ring-offset-1' : ''
-                      }`}
-                      style={{
-                        top: `${12 + track * 40}px`,
-                        left: `calc(110px + (100% - 110px) * ${startIdx / totalDays})`,
-                        width: `calc((100% - 110px) * ${span / totalDays})`,
-                      }}
-                    >
-                      <div className="cot-hatch h-full w-3.5 shrink-0 border-r border-amber-500" />
-                      <div className={`flex h-full flex-1 items-center truncate px-2 ${barBg}`}>
-                        {order?.style_id} {plan.is_repeat_style ? '(R)' : ''} · {fmtPct(plan.utilization_pct, 0)}
+                    <React.Fragment key={plan.id}>
+                      <div
+                        title={`${order?.style_id} · Plan ${plan.start_date} → ${plan.projected_end}${fcHint} · Feed ${plan.feeding_time_min ?? 0}m · Util ${fmtPct(plan.utilization_pct)}`}
+                        className={`absolute flex h-8 items-center overflow-hidden rounded-lg text-[11px] font-bold text-white shadow ${
+                          isLate || isForecastLate || isOver ? 'ring-2 ring-red-600 ring-offset-1' : ''
+                        }`}
+                        style={{
+                          top: `${12 + track * 40}px`,
+                          left: `calc(110px + (100% - 110px) * ${startIdx / totalDays})`,
+                          width: `calc((100% - 110px) * ${span / totalDays})`,
+                        }}
+                      >
+                        <div className="cot-hatch h-full w-3.5 shrink-0 border-r border-amber-500" />
+                        <div className={`flex h-full flex-1 items-center truncate px-2 ${barBg}`}>
+                          {order?.style_id} {plan.is_repeat_style ? '(R)' : ''} · {fmtPct(plan.utilization_pct, 0)}
+                          {fc && fc.slippageDays > 0 ? ` · +${fc.slippageDays}d` : ''}
+                        </div>
                       </div>
-                    </div>
+                      {slipSpan > 0 && fc && (
+                        <div
+                          title={`Live Forecast Slippage: Plan ${plan.projected_end} → Forecast ${fc.forecastEndIso} (+${fc.slippageDays}d)`}
+                          className={`absolute flex h-8 items-center justify-center overflow-hidden rounded-r-lg border border-dashed text-[10px] font-extrabold ${
+                            isForecastLate
+                              ? 'border-red-600 bg-red-500/25 text-red-800'
+                              : 'border-amber-600 bg-amber-400/30 text-amber-900'
+                          }`}
+                          style={{
+                            top: `${12 + track * 40}px`,
+                            left: `calc(110px + (100% - 110px) * ${slipStartIdx / totalDays})`,
+                            width: `calc((100% - 110px) * ${slipSpan / totalDays})`,
+                          }}
+                        >
+                          +{fc.slippageDays}d
+                        </div>
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -554,7 +663,9 @@ export const LineLoadingPage: React.FC<Props> = ({
               const line = data.lines.find((l) => l.id === p.line_id);
               const ord = data.orders.find((o) => o.id === p.order_style_id);
               const shift = data.shifts.find((s) => s.id === p.shift_id);
+              const fc = forecastByPlanId.get(p.id);
               const isLate = Boolean(ord && p.projected_end > ord.ex_factory);
+              const isForecastLate = Boolean(fc?.isLateForecast);
               const isOver = p.utilization_pct > 100;
               return (
                 <tr key={p.id} className="hover:bg-slate-50">
@@ -564,6 +675,12 @@ export const LineLoadingPage: React.FC<Props> = ({
                     <span className="font-mono text-[11px] text-teal-700">{ord?.po_no}</span>
                     {p.prev_balance_shifted && (
                       <div className="text-[10px] font-semibold text-amber-700">75% WIP Rule: Day 1 Shifted</div>
+                    )}
+                    {fc && fc.producedQty > 0 && (
+                      <div className="tnum text-[10px] text-slate-500">
+                        Rem: {fmtInt(fc.remainingQty)} pcs
+                        {fc.actualDailyAvg !== null ? ` · Pace: ${fmtInt(Math.round(fc.actualDailyAvg))}/d` : ''}
+                      </div>
                     )}
                   </td>
                   <td className="px-4 py-3 text-[11px]">
@@ -578,14 +695,39 @@ export const LineLoadingPage: React.FC<Props> = ({
                   <td className="px-4 py-3">{shift?.name}</td>
                   <td className="tnum px-4 py-3">
                     <div>{p.start_date}</div>
-                    <div className="font-semibold text-slate-900">→ {p.projected_end}</div>
+                    <div className="font-semibold text-slate-900">Plan → {p.projected_end}</div>
+                    {fc && fc.forecastEndIso !== p.projected_end && (
+                      <div className={`text-[10px] font-bold ${isForecastLate ? 'text-red-600' : fc.slippageDays > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                        Live → {fc.forecastEndIso} ({fc.slippageDays > 0 ? `+${fc.slippageDays}d` : `${fc.slippageDays}d`})
+                      </div>
+                    )}
                   </td>
-                  <td className={`tnum px-4 py-3 ${isLate ? 'font-bold text-red-600' : ''}`}>{ord?.ex_factory}</td>
+                  <td className={`tnum px-4 py-3 ${isLate || isForecastLate ? 'font-bold text-red-600' : ''}`}>{ord?.ex_factory}</td>
                   <td className="tnum px-4 py-3 font-bold">{fmtPct(p.utilization_pct)}</td>
                   <td className="px-4 py-3">
                     <StatusBadge
-                      label={isOver ? 'Overbooked' : isLate ? 'Late vs Ex-F' : 'On Track'}
-                      tone={isOver || isLate ? 'danger' : 'success'}
+                      label={
+                        fc?.paceSource === 'COMPLETED'
+                          ? 'Done'
+                          : isOver
+                            ? 'Overbooked'
+                            : isLate
+                              ? 'Late vs Ex-F'
+                              : isForecastLate
+                                ? 'Forecast Late'
+                                : fc?.isBehindPlan
+                                  ? `Slip +${fc.slippageDays}d`
+                                  : 'On Track'
+                      }
+                      tone={
+                        fc?.paceSource === 'COMPLETED'
+                          ? 'success'
+                          : isOver || isLate || isForecastLate
+                            ? 'danger'
+                            : fc?.isBehindPlan
+                              ? 'warning'
+                              : 'success'
+                      }
                     />
                   </td>
                   {canWrite && (

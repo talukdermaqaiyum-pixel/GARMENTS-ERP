@@ -1267,3 +1267,194 @@ export function computeMonthlyFactoryCapacity(params: {
   });
 }
 
+export type ForecastPaceSource =
+  | 'COMPLETED'
+  | 'BASELINE'
+  | 'SLIPPED_START'
+  | 'ACTUAL_PACE'
+  | 'PLANNED_REMAINING';
+
+export interface PlanLiveForecastResult {
+  forecastEndIso: string;
+  remainingQty: number;
+  producedQty: number;
+  slippageDays: number; // calendar days: positive = slipped later than baseline, negative = ahead
+  isBehindPlan: boolean;
+  isLateForecast: boolean;
+  actualDailyAvg: number | null;
+  completedDaysCount: number;
+  paceSource: ForecastPaceSource;
+}
+
+function advanceWorkingDaysInclusive(startIso: string, workDaysNeeded: number, holidays: Set<string>): string {
+  if (workDaysNeeded <= 0) return startIso;
+  let cur = startIso;
+  let counted = 0;
+  let guard = 0;
+  while (guard < 1500) {
+    if (isWorkingDayIso(cur, holidays)) {
+      counted++;
+      if (counted >= workDaysNeeded) return cur;
+    }
+    cur = addDaysIso(cur, 1);
+    guard++;
+  }
+  return cur;
+}
+
+/**
+ * Dynamic Gantt Re-Forecasting (Gap #3):
+ * Compares the frozen baseline `projected_end` against a live `forecast_end`
+ * computed from remaining quantity, actual completed-day run rate (avoiding
+ * partial-day hourly distortion), and working calendar (Fridays/holidays skipped).
+ */
+export function computePlanLiveForecast(params: {
+  planQty: number;
+  producedQty: number;
+  baselineProjectedEndIso: string;
+  startDateIso: string;
+  asOfIso: string;
+  exFactoryIso?: string;
+  manpower: number;
+  workingHours: number;
+  targetEffPct: number;
+  smvMin: number;
+  learningCurve?: number[];
+  feedingTimeMin?: number;
+  holidays: Set<string>;
+  completedDaysQty?: number;
+  completedDaysCount?: number;
+  hasLogOnAsOfDate?: boolean;
+  lastLogDateIso?: string | null;
+}): PlanLiveForecastResult {
+  const {
+    planQty,
+    producedQty,
+    baselineProjectedEndIso,
+    startDateIso,
+    asOfIso,
+    exFactoryIso,
+    manpower,
+    workingHours,
+    targetEffPct,
+    smvMin,
+    holidays,
+    completedDaysQty = 0,
+    completedDaysCount = 0,
+    hasLogOnAsOfDate = false,
+    lastLogDateIso = null,
+  } = params;
+  const curve = params.learningCurve?.length ? params.learningCurve : DEFAULT_LEARNING_CURVE;
+  const remainingQty = Math.max(0, planQty - producedQty);
+
+  if (planQty > 0 && remainingQty <= 0) {
+    const doneDate = lastLogDateIso ?? baselineProjectedEndIso;
+    const slippageDays = daysDiffIso(baselineProjectedEndIso, doneDate);
+    return {
+      forecastEndIso: doneDate,
+      remainingQty: 0,
+      producedQty,
+      slippageDays,
+      isBehindPlan: false,
+      isLateForecast: false,
+      actualDailyAvg:
+        completedDaysCount > 0 && completedDaysQty > 0 ? completedDaysQty / completedDaysCount : null,
+      completedDaysCount,
+      paceSource: 'COMPLETED',
+    };
+  }
+
+  // Case 1: No output logged yet
+  if (producedQty <= 0) {
+    if (asOfIso <= startDateIso) {
+      return {
+        forecastEndIso: baselineProjectedEndIso,
+        remainingQty,
+        producedQty: 0,
+        slippageDays: 0,
+        isBehindPlan: false,
+        isLateForecast: Boolean(exFactoryIso && baselineProjectedEndIso > exFactoryIso),
+        actualDailyAvg: null,
+        completedDaysCount: 0,
+        paceSource: 'BASELINE',
+      };
+    }
+    const slippedRamp = calculateRampUp({
+      orderQty: planQty,
+      manpower,
+      workingHours,
+      targetEffPct,
+      smvMin,
+      learningCurve: curve,
+      startDate: asOfIso,
+      holidays,
+      feedingTimeMin: params.feedingTimeMin ?? 0,
+    });
+    const forecastEndIso =
+      slippedRamp.schedule.length > 0 ? slippedRamp.projectedEndDate : baselineProjectedEndIso;
+    const slippageDays = daysDiffIso(baselineProjectedEndIso, forecastEndIso);
+    return {
+      forecastEndIso,
+      remainingQty,
+      producedQty: 0,
+      slippageDays,
+      isBehindPlan: forecastEndIso > baselineProjectedEndIso,
+      isLateForecast: Boolean(exFactoryIso && forecastEndIso > exFactoryIso),
+      actualDailyAvg: null,
+      completedDaysCount: 0,
+      paceSource: 'SLIPPED_START',
+    };
+  }
+
+  // Case 2: Running — project remaining qty starting tomorrow if today already has logs, else today
+  const forecastStart = hasLogOnAsOfDate ? addDaysIso(asOfIso, 1) : asOfIso;
+  const actualDailyAvg =
+    completedDaysCount > 0 && completedDaysQty > 0 ? completedDaysQty / completedDaysCount : null;
+
+  if (actualDailyAvg !== null && actualDailyAvg > 0) {
+    const workDaysNeeded = Math.max(1, Math.ceil(remainingQty / actualDailyAvg - EPS));
+    const forecastEndIso = advanceWorkingDaysInclusive(forecastStart, workDaysNeeded, holidays);
+    const slippageDays = daysDiffIso(baselineProjectedEndIso, forecastEndIso);
+    return {
+      forecastEndIso,
+      remainingQty,
+      producedQty,
+      slippageDays,
+      isBehindPlan: forecastEndIso > baselineProjectedEndIso,
+      isLateForecast: Boolean(exFactoryIso && forecastEndIso > exFactoryIso),
+      actualDailyAvg,
+      completedDaysCount,
+      paceSource: 'ACTUAL_PACE',
+    };
+  }
+
+  // Only partial today output exists — use remaining planned ramp-up (do not extrapolate partial hour)
+  const elapsedDays = Math.max(0, workingDaysBetweenIso(startDateIso, asOfIso, holidays));
+  const remCurveStart = Math.min(elapsedDays, Math.max(0, curve.length - 1));
+  const remainingCurve = curve.slice(remCurveStart);
+  const remRamp = calculateRampUp({
+    orderQty: remainingQty,
+    manpower,
+    workingHours,
+    targetEffPct,
+    smvMin,
+    learningCurve: remainingCurve.length > 0 ? remainingCurve : curve,
+    startDate: forecastStart,
+    holidays,
+    feedingTimeMin: 0,
+  });
+  const forecastEndIso =
+    remRamp.schedule.length > 0 ? remRamp.projectedEndDate : baselineProjectedEndIso;
+  const slippageDays = daysDiffIso(baselineProjectedEndIso, forecastEndIso);
+  return {
+    forecastEndIso,
+    remainingQty,
+    producedQty,
+    slippageDays,
+    isBehindPlan: forecastEndIso > baselineProjectedEndIso,
+    isLateForecast: Boolean(exFactoryIso && forecastEndIso > exFactoryIso),
+    actualDailyAvg: null,
+    completedDaysCount,
+    paceSource: 'PLANNED_REMAINING',
+  };
+}

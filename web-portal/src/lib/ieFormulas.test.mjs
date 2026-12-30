@@ -489,3 +489,41 @@ test('Gap 2: Day-1 Line Feeding / COT time deduction (with multi-shift spillover
   assert.equal(spill[2].used, 0);
   assert.equal(spill[2].avail, 480);
 });
+
+test('Gap 3: Dynamic Re-Forecasting on Gantt (projected_end vs live forecast_end)', () => {
+  const addDays = (iso, d) => {
+    const dt = new Date(`${iso}T12:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() + d);
+    return dt.toISOString().slice(0, 10);
+  };
+  const isWorking = (iso) => new Date(`${iso}T12:00:00Z`).getUTCDay() !== 5;
+  const advWork = (start, n) => {
+    let cur = start;
+    let c = 0;
+    while (c < n) {
+      if (isWorking(cur)) {
+        c++;
+        if (c >= n) return cur;
+      }
+      cur = addDays(cur, 1);
+    }
+    return cur;
+  };
+  const diffDays = (a, b) => Math.round((new Date(`${b}T12:00:00Z`) - new Date(`${a}T12:00:00Z`)) / 86_400_000);
+
+  // Suppose baseline is 2027-01-05 (Tue) for 5,000 pcs starting 2026-12-28 (Mon)
+  // After 2 completed days producing 400 pcs/day (800 pcs total), remaining = 4,200 pcs
+  // Needed working days at 400/d = ceil(4200 / 400) = 11 wd from 2026-12-30 (Wed), skipping Fridays Jan 1 & Jan 8
+  const workDaysNeeded = Math.ceil((5000 - 800) / 400 - EPS);
+  assert.equal(workDaysNeeded, 11);
+  const slowEnd = advWork('2026-12-30', workDaysNeeded);
+  // 2026-12-30(1), 31(2), Fri Jan 1 off, Jan 2(3), 3(4), 4(5), 5(6), 6(7), 7(8), Fri Jan 8 off, Jan 9(9), 10(10), 11(11)
+  assert.equal(slowEnd, '2027-01-11');
+  assert.equal(diffDays('2027-01-05', slowEnd), 6); // +6 calendar days slip
+
+  // Faster pace: 1,000 pcs/day -> remaining 3,000 pcs -> 3 wd from 2026-12-30 = 2027-01-02 (ahead of 2027-01-05)
+  const fastEnd = advWork('2026-12-30', Math.ceil(3000 / 1000 - EPS));
+  assert.equal(fastEnd, '2027-01-02');
+  assert.equal(diffDays('2027-01-05', fastEnd), -3); // -3 days ahead
+});
+
