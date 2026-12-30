@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   BarChart3,
   CheckCircle2,
@@ -24,6 +25,7 @@ import {
 import type { ErpDataset, OrderStyle, StyleComplexity, UserRole, WebRoute } from '../types/erp';
 import {
   addDaysIso,
+  evaluateOrderExFactoryRisk,
   fmtInt,
   fmtNum,
   fmtPct,
@@ -144,7 +146,7 @@ const OrdersWaveKpiCard: React.FC<{
   }[tone];
 
   return (
-    <div className={`mes-card relative overflow-hidden rounded-2xl border p-4 pb-8 ${styles.card}`}>
+    <div className={`mes-card relative overflow-hidden rounded-2xl border p-4 ${styles.card}`}>
       <div className="relative z-10 flex items-start gap-3">
         <div
           className={`grid h-10 w-10 shrink-0 place-items-center rounded-full shadow-md ${styles.iconBg}`}
@@ -159,32 +161,6 @@ const OrdersWaveKpiCard: React.FC<{
           <div className={`tnum mt-1 text-[11px] font-bold ${styles.sub}`}>{sublabel}</div>
         </div>
       </div>
-
-      {/* Bottom full-width gentle wave sparkline */}
-      <svg
-        viewBox="0 0 240 42"
-        preserveAspectRatio="none"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-10 w-full opacity-75"
-        aria-hidden="true"
-      >
-        <defs>
-          <linearGradient id={styles.gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={styles.stroke} stopOpacity="0.28" />
-            <stop offset="100%" stopColor={styles.stroke} stopOpacity="0.01" />
-          </linearGradient>
-        </defs>
-        <path
-          d="M0 32 C30 22, 55 34, 88 26 C122 18, 148 28, 182 14 C205 6, 224 12, 240 16 L240 42 L0 42 Z"
-          fill={`url(#${styles.gradId})`}
-        />
-        <path
-          d="M0 32 C30 22, 55 34, 88 26 C122 18, 148 28, 182 14 C205 6, 224 12, 240 16"
-          fill="none"
-          stroke={styles.stroke}
-          strokeWidth="2"
-          strokeLinecap="round"
-        />
-      </svg>
     </div>
   );
 };
@@ -266,6 +242,43 @@ export const OrdersPage: React.FC<Props> = ({
     });
   }, [data.orders, quickTab, query, buyerFilter, statusFilter, complexityFilter]);
 
+  const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
+
+  const orderRiskMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateOrderExFactoryRisk>>();
+    data.orders.forEach((o) => {
+      const alloc = getOrderAllocationSummary(o.id, o.qty, data.plans, data.lines, data.production);
+      const orderPlans = data.plans.filter((p) => p.order_style_id === o.id);
+      const maxProjectedEndIso = orderPlans.reduce<string | null>(
+        (max, p) => (!max || p.projected_end > max ? p.projected_end : max),
+        null,
+      );
+      map.set(
+        o.id,
+        evaluateOrderExFactoryRisk({
+          orderQty: o.qty,
+          allocatedQty: alloc.allocatedQty,
+          producedQty: alloc.producedQty,
+          status: o.status,
+          exFactoryIso: o.ex_factory,
+          asOfIso: TODAY_ISO,
+          maxProjectedEndIso,
+          holidays: holidaySet,
+        }),
+      );
+    });
+    return map;
+  }, [data.orders, data.plans, data.lines, data.production, holidaySet]);
+
+  const redAlertOrders = useMemo(
+    () =>
+      filtered
+        .map((o) => ({ order: o, risk: orderRiskMap.get(o.id)! }))
+        .filter(({ risk }) => risk && risk.isRedAlert)
+        .sort((a, b) => a.risk.workingDaysLeft - b.risk.workingDaysLeft),
+    [filtered, orderRiskMap],
+  );
+
   const metrics = useMemo(() => {
     let totalPcs = 0;
     let totalProduced = 0;
@@ -274,7 +287,8 @@ export const OrdersPage: React.FC<Props> = ({
     let smvSum = 0;
     let smvCount = 0;
     let approvedSmvCount = 0;
-    let onTimeCount = 0;
+    let scheduledOrAtRiskCount = 0;
+    let onScheduleCount = 0;
 
     filtered.forEach((o) => {
       totalPcs += o.qty;
@@ -290,12 +304,15 @@ export const OrdersPage: React.FC<Props> = ({
       totalProduced += alloc.producedQty;
       totalAllocated += Math.min(o.qty, alloc.allocatedQty);
 
-      const orderPlans = data.plans.filter((p) => p.order_style_id === o.id);
-      const hasLatePlan = orderPlans.some((p) => p.projected_end > o.ex_factory);
-      if (!hasLatePlan) onTimeCount += 1;
+      const risk = orderRiskMap.get(o.id);
+      if (risk && (alloc.allocatedQty > 0 || o.status === 'Completed' || risk.isRedAlert)) {
+        scheduledOrAtRiskCount += 1;
+        if (!risk.isRedAlert) onScheduleCount += 1;
+      }
     });
 
-    const onTimePct = filtered.length > 0 ? (onTimeCount / filtered.length) * 100 : 100;
+    const hasScheduleHealthData = scheduledOrAtRiskCount > 0;
+    const onTimePct = hasScheduleHealthData ? (onScheduleCount / scheduledOrAtRiskCount) * 100 : 0;
     const prodProgressPct = totalPcs > 0 ? (totalProduced / totalPcs) * 100 : 0;
     const allocPct = totalPcs > 0 ? (totalAllocated / totalPcs) * 100 : 0;
     const avgSmv = smvCount > 0 ? smvSum / smvCount : 0;
@@ -307,16 +324,19 @@ export const OrdersPage: React.FC<Props> = ({
       totalProduced,
       totalAllocated,
       totalReqMin,
+      hasScheduleHealthData,
       onTimePct,
-      onTimeCount,
+      onTimeCount: onScheduleCount,
+      scheduledOrAtRiskCount,
       prodProgressPct,
       allocPct,
       avgSmv,
+      smvCount,
       approvedSmvCount,
       knitCount,
       wovenCount,
     };
-  }, [filtered, data.standards, data.plans, data.lines, data.production]);
+  }, [filtered, data.standards, data.plans, data.lines, data.production, orderRiskMap]);
 
   const openCreateModal = () => {
     setEditingOrder(null);
@@ -532,12 +552,61 @@ export const OrdersPage: React.FC<Props> = ({
 
         <OrdersWaveKpiCard
           title="On-Time Delivery"
-          value={fmtPct(metrics.onTimePct, 1)}
-          sublabel={`${metrics.onTimeCount}/${filtered.length || 0} orders on schedule`}
+          value={metrics.hasScheduleHealthData ? fmtPct(metrics.onTimePct, 1) : 'No data'}
+          sublabel={
+            metrics.hasScheduleHealthData
+              ? `${metrics.onTimeCount}/${metrics.scheduledOrAtRiskCount} scheduled/at-risk on time`
+              : 'No line allocations or near-term risks'
+          }
           tone="amber"
           icon={<CheckCircle2 className="h-5 w-5" />}
         />
       </div>
+
+      {/* Red Alert Banner for Unallocated or Late-Risk Orders Near Ex-Factory Date */}
+      {redAlertOrders.length > 0 && (
+        <div className="rounded-2xl border border-red-300 bg-[#FFF0F0] p-4 shadow-xs">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-red-600 text-white">
+                <AlertTriangle className="h-4 w-4" />
+              </span>
+              <div>
+                <div className="text-sm font-extrabold text-red-950">
+                  {redAlertOrders.length} Order{redAlertOrders.length > 1 ? 's' : ''} at Ex-Factory Risk (Unallocated or Late)
+                </div>
+                <div className="mt-1 flex flex-wrap gap-2 text-xs text-red-900">
+                  {redAlertOrders.slice(0, 4).map(({ order, risk }) => (
+                    <span
+                      key={order.id}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white/90 px-2.5 py-1 text-[11px] font-bold text-red-800"
+                    >
+                      <span>{order.style_id}</span>
+                      <span className="text-red-400">·</span>
+                      <span>{risk.label}</span>
+                      <span className="tnum text-red-600">(Ex {order.ex_factory})</span>
+                    </span>
+                  ))}
+                  {redAlertOrders.length > 4 && (
+                    <span className="self-center text-[11px] font-bold text-red-700">
+                      +{redAlertOrders.length - 4} more
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('loading')}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-red-600 px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-red-700"
+              >
+                Allocate on Line Gantt <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Filter Tabs + Search + Dropdowns + New Order Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -671,11 +740,12 @@ export const OrdersPage: React.FC<Props> = ({
                       ? 'Semi-Crit'
                       : 'Basic';
                 const stStyle = STATUS_PILL_STYLE[o.status];
+                const risk = orderRiskMap.get(o.id);
 
                 return (
                   <tr
                     key={o.id}
-                    className="transition hover:bg-sky-50/45"
+                    className={`transition hover:bg-sky-50/45 ${risk?.isRedAlert ? 'bg-red-50/45' : ''}`}
                   >
                     <td className="tnum px-3.5 py-3.5 text-center font-bold text-slate-500">
                       {idx + 1}
@@ -772,7 +842,20 @@ export const OrdersPage: React.FC<Props> = ({
                       )}
                     </td>
 
-                    <td className="tnum px-3.5 py-3.5 font-bold text-slate-800">{o.ex_factory}</td>
+                    <td className="tnum px-3.5 py-3.5">
+                      <div className={`font-bold ${risk?.isRedAlert ? 'text-red-700' : 'text-slate-800'}`}>
+                        {o.ex_factory}
+                      </div>
+                      {risk?.isRedAlert && (
+                        <div
+                          title={risk.reason}
+                          className="mt-1 inline-flex items-center gap-1 rounded-full border border-red-300 bg-red-100 px-2 py-0.5 text-[10px] font-extrabold text-red-800"
+                        >
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                          {risk.label}
+                        </div>
+                      )}
+                    </td>
 
                     <td className="px-3.5 py-3.5">
                       <div className="font-bold text-slate-800">
@@ -936,16 +1019,18 @@ export const OrdersPage: React.FC<Props> = ({
               Production Progress
             </div>
             <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
-              {fmtPct(metrics.prodProgressPct, 1)}
+              {metrics.totalProduced > 0 ? fmtPct(metrics.prodProgressPct, 1) : 'No data'}
             </div>
             <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200/80">
               <div
                 className="h-full rounded-full bg-[#0D9488] transition-all duration-300"
-                style={{ width: `${Math.min(100, Math.max(metrics.prodProgressPct > 0 ? 5 : 0, metrics.prodProgressPct))}%` }}
+                style={{ width: `${metrics.totalProduced > 0 ? Math.min(100, Math.max(5, metrics.prodProgressPct)) : 0}%` }}
               />
             </div>
             <div className="tnum mt-1.5 text-[11px] font-bold text-emerald-700">
-              {fmtInt(metrics.totalProduced)} / {fmtInt(metrics.totalPcs)} pcs sewn
+              {metrics.totalProduced > 0
+                ? `${fmtInt(metrics.totalProduced)} / ${fmtInt(metrics.totalPcs)} pcs sewn`
+                : 'No sewing output logged yet'}
             </div>
           </div>
         </div>
@@ -964,16 +1049,18 @@ export const OrdersPage: React.FC<Props> = ({
               Plan Allocation Coverage
             </div>
             <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
-              {fmtPct(metrics.allocPct, 1)}
+              {metrics.totalAllocated > 0 ? fmtPct(metrics.allocPct, 1) : 'No data'}
             </div>
             <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200/80">
               <div
                 className="h-full rounded-full bg-blue-600 transition-all duration-300"
-                style={{ width: `${Math.min(100, Math.max(metrics.allocPct > 0 ? 5 : 0, metrics.allocPct))}%` }}
+                style={{ width: `${metrics.totalAllocated > 0 ? Math.min(100, Math.max(5, metrics.allocPct)) : 0}%` }}
               />
             </div>
             <div className="tnum mt-1.5 text-[11px] font-bold text-blue-700">
-              {fmtInt(metrics.totalAllocated)} pcs scheduled on lines
+              {metrics.totalAllocated > 0
+                ? `${fmtInt(metrics.totalAllocated)} pcs scheduled on lines`
+                : 'No lines allocated yet'}
             </div>
           </div>
         </div>
@@ -992,7 +1079,7 @@ export const OrdersPage: React.FC<Props> = ({
               Avg. SMV
             </div>
             <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
-              {fmtNum(metrics.avgSmv, 1)} min
+              {metrics.smvCount > 0 ? `${fmtNum(metrics.avgSmv, 1)} min` : 'No data'}
             </div>
             <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200/80">
               <div

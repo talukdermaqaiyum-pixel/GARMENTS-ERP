@@ -46,6 +46,7 @@ import com.example.domain.IeFormulaEngine
 import com.example.domain.RbacPolicy
 import com.example.ui.ErpUiState
 import com.example.ui.components.CsvExporter
+import com.example.ui.components.ErpAlertBanner
 import com.example.ui.components.ErpEmptyState
 import com.example.ui.components.ErpPanel
 import com.example.ui.components.FormatUtils
@@ -83,6 +84,32 @@ fun OrdersScreen(
             val matchText = q.isEmpty() || o.buyer.lowercase().contains(q) || o.styleId.lowercase().contains(q) || o.poNo.lowercase().contains(q)
             val matchStatus = statusFilter == "ALL" || o.status.equals(statusFilter, ignoreCase = true)
             matchText && matchStatus
+        }
+    }
+    val orderRisks = remember(state.orders, state.plans, state.production, state.selectedDateIso, state.holidayDates) {
+        state.orders.associate { o ->
+            val ordPlans = state.plans.filter { it.orderStyleId == o.id }
+            val allocatedQty = ordPlans.sumOf { it.qty }
+            val maxProjectedEnd = ordPlans.maxOfOrNull { it.projectedEndIso }
+            val producedQty = state.production
+                .filter { it.orderStyleId == o.id && it.hourSlot != "DAY-TOTAL" }
+                .sumOf { it.goodQty }
+            o.id to IeFormulaEngine.evaluateOrderExFactoryRisk(
+                orderQty = o.qty,
+                allocatedQty = allocatedQty,
+                producedQty = producedQty,
+                status = o.status,
+                exFactoryIso = o.exFactoryIso,
+                asOfIso = state.selectedDateIso,
+                maxProjectedEndIso = maxProjectedEnd,
+                holidays = state.holidayDates,
+            )
+        }
+    }
+    val redRiskOrders = remember(state.orders, orderRisks) {
+        state.orders.mapNotNull { o ->
+            val r = orderRisks[o.id]
+            if (r != null && r.isRedAlert) o to r else null
         }
     }
 
@@ -148,6 +175,17 @@ fun OrdersScreen(
             }
         }
 
+        if (redRiskOrders.isNotEmpty()) {
+            val summaryText = redRiskOrders.take(4).joinToString(" · ") { (ord, r) ->
+                "${ord.styleId} (${r.label})"
+            }
+            ErpAlertBanner(
+                title = "${redRiskOrders.size} Ex-Factory Red Alert(s)",
+                message = "$summaryText. Allocate sewing lines or add capacity before ex-factory.",
+                tone = PillTone.DANGER,
+            )
+        }
+
         ErpPanel(
             title = "Order Register",
             subtitle = "${filtered.size} matching order records · PO + Style unique",
@@ -162,11 +200,12 @@ fun OrdersScreen(
                 Column {
                     filtered.forEachIndexed { idx, o ->
                         val std = state.latestStandardForOrder(o.id)
+                        val risk = orderRisks[o.id]
                         val requiredMin = IeFormulaEngine.requiredMinutes(o.qty, std?.smv ?: 0.0)
                         val knitKg = if (o.commodity == "KNIT") {
                             IeFormulaEngine.knitFabricKg(o.bodyAreaM2, o.gsm, o.qty, o.lossPct)
                         } else 0.0
-                        val daysLeft = ErpDate.workingDaysBetween(state.selectedDateIso, o.exFactoryIso, state.holidayDates)
+                        val daysLeft = risk?.workingDaysLeft ?: ErpDate.workingDaysBetween(state.selectedDateIso, o.exFactoryIso, state.holidayDates)
 
                         Column(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                             Row(
@@ -198,12 +237,19 @@ fun OrdersScreen(
                                 Text(
                                     "Ex: ${o.exFactoryIso} (${daysLeft}wd)",
                                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                    color = if (daysLeft <= 5) StatusDanger else InkSecondary,
+                                    color = if (risk?.isRedAlert == true) StatusDanger else InkSecondary,
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
                             val tierEff = IeFormulaEngine.peakPlanEffByTier(o.complexity, std?.smv)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (risk != null && risk.isRedAlert) {
+                                    StatusPill(label = risk.label, tone = PillTone.DANGER)
+                                }
                                 StatusPill(
                                     label = "SMV ${FormatUtils.num(std?.smv ?: 0.0)}m · ${tierEff.toInt()}% · ${std?.status ?: "DRAFT"}",
                                     tone = orderStatusTone(std?.status ?: "DRAFT"),

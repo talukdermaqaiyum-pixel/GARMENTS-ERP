@@ -63,7 +63,7 @@ fun ReportsScreen(
 ) {
     val context = LocalContext.current
     val lines = state.accessibleLines()
-    val slots = listOf("08:00-09:00", "09:00-10:00", "10:00-11:00", "11:00-12:00", "13:00-14:00", "14:00-15:00")
+    val slots = IeFormulaEngine.STANDARD_HOUR_SLOTS
     val todayProd = remember(state.production, state.selectedDateIso) {
         state.production.filter { it.dateIso == state.selectedDateIso && it.hourSlot != "DAY-TOTAL" }
     }
@@ -115,10 +115,10 @@ fun ReportsScreen(
             },
         )
 
-        // Hourly Traffic-Light Matrix
+        // Hourly Traffic-Light Matrix (Cumulative Variance)
         ErpPanel(
-            title = "Hourly Output Traffic-Light Matrix",
-            subtitle = "Achievement % = Good Output ÷ Hourly Target · Scroll horizontally on phones",
+            title = "Hourly Output Matrix (Cumulative Variance)",
+            subtitle = "Each cell shows slot qty & cumulative variance vs cumulative target up to that hour",
         ) {
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                 Column {
@@ -131,6 +131,9 @@ fun ReportsScreen(
                     }
                     lines.forEach { line ->
                         HorizontalDivider(color = BorderLine)
+                        var runningCumActual = 0
+                        val shiftHrs = state.activeShift?.netHours ?: 10.0
+                        val shiftMin = IeFormulaEngine.shiftMinutesFromHours(shiftHrs)
                         Row(
                             modifier = Modifier.padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -143,35 +146,69 @@ fun ReportsScreen(
                                         Text("—", color = InkMuted, fontSize = 11.sp)
                                     }
                                 } else {
+                                    runningCumActual += entry.goodQty
                                     val std = state.latestStandardForOrder(entry.orderStyleId)
                                     val ord = state.orders.firstOrNull { it.id == entry.orderStyleId }
-                                    val smvMin = std?.smv ?: 18.0
+                                    val plan = state.plans.firstOrNull { it.lineId == line.id && it.orderStyleId == entry.orderStyleId }
+                                    val smvMin = std?.smv ?: 0.0
                                     val peakEff = IeFormulaEngine.peakPlanEffByTier(ord?.complexity, smvMin)
-                                    val tgt = IeFormulaEngine.hourlyTarget(
-                                        manpower = IeFormulaEngine.directManpower(entry.operators, entry.helpers),
-                                        workingHours = state.activeShift?.netHours ?: 10.0,
+                                    val directM = IeFormulaEngine.directManpower(entry.operators, entry.helpers)
+                                    val fullDayTgt = IeFormulaEngine.activeLineDailyTarget(
+                                        hasAllocation = plan != null && smvMin > 0.0,
+                                        manpower = directM,
+                                        shiftMinutes = shiftMin,
                                         targetEffPct = peakEff,
-                                        learningCurvePct = 100.0,
                                         smvMin = smvMin,
-                                    ).coerceAtLeast(1)
-                                    val pct = entry.goodQty.toDouble() / tgt * 100.0
-                                    val (bg, fg) = when (IeFormulaEngine.achievementLevel(pct)) {
-                                        IeFormulaEngine.AchievementLevel.GREEN -> StatusSuccessBg to StatusSuccessText
-                                        IeFormulaEngine.AchievementLevel.AMBER -> StatusWarningBg to StatusWarningText
-                                        IeFormulaEngine.AchievementLevel.RED -> StatusDangerBg to StatusDangerText
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .width(68.dp)
-                                            .padding(end = 4.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(bg)
-                                            .padding(vertical = 6.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text("${entry.goodQty}", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = fg)
-                                            Text(FormatUtils.pct(pct, 0), fontSize = 9.sp, color = fg)
+                                    )
+                                    if (fullDayTgt <= 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(68.dp)
+                                                .padding(end = 4.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(SurfaceSubtle)
+                                                .padding(vertical = 6.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text("${entry.goodQty}", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = InkSecondary)
+                                                Text("No tgt", fontSize = 9.sp, color = InkMuted)
+                                            }
+                                        }
+                                    } else {
+                                        val perHrTgt = IeFormulaEngine.hourlyTarget(
+                                            manpower = directM,
+                                            workingHours = shiftHrs,
+                                            targetEffPct = peakEff,
+                                            learningCurvePct = 100.0,
+                                            smvMin = smvMin,
+                                        )
+                                        val cumRes = IeFormulaEngine.hourlyCumulativeVariance(
+                                            cumActualUpToHour = runningCumActual,
+                                            perHourTarget = perHrTgt,
+                                            hourSlot = slot,
+                                            dailyCap = fullDayTgt,
+                                        )
+                                        val pct = cumRes.achievementPct ?: 0.0
+                                        val (bg, fg) = when (IeFormulaEngine.achievementLevel(pct)) {
+                                            IeFormulaEngine.AchievementLevel.GREEN -> StatusSuccessBg to StatusSuccessText
+                                            IeFormulaEngine.AchievementLevel.AMBER -> StatusWarningBg to StatusWarningText
+                                            IeFormulaEngine.AchievementLevel.RED -> StatusDangerBg to StatusDangerText
+                                        }
+                                        val varLabel = if (cumRes.variance >= 0) "+${cumRes.variance}" else "${cumRes.variance}"
+                                        Box(
+                                            modifier = Modifier
+                                                .width(68.dp)
+                                                .padding(end = 4.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(bg)
+                                                .padding(vertical = 6.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text("${entry.goodQty}", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = fg)
+                                                Text(varLabel, fontSize = 9.sp, color = fg)
+                                            }
                                         }
                                     }
                                 }
@@ -217,10 +254,28 @@ fun ReportsScreen(
                     state.orders.forEachIndexed { idx, o ->
                         val logged = state.production.filter { it.orderStyleId == o.id && it.hourSlot != "DAY-TOTAL" }.sumOf { it.goodQty }
                         val remaining = (o.qty - logged).coerceAtLeast(0)
-                        val remDays = ErpDate.workingDaysBetween(state.selectedDateIso, o.exFactoryIso, state.holidayDates)
-                        val catchUp = IeFormulaEngine.catchUpTarget(remaining, remDays)
-                        val plan = state.plans.firstOrNull { it.orderStyleId == o.id }
-                        val isLate = plan != null && plan.projectedEndIso > o.exFactoryIso
+                        val ordPlans = state.plans.filter { it.orderStyleId == o.id }
+                        val allocatedQty = ordPlans.sumOf { it.qty }
+                        val maxProjectedEnd = ordPlans.maxOfOrNull { it.projectedEndIso }
+                        val risk = IeFormulaEngine.evaluateOrderExFactoryRisk(
+                            orderQty = o.qty,
+                            allocatedQty = allocatedQty,
+                            producedQty = logged,
+                            status = o.status,
+                            exFactoryIso = o.exFactoryIso,
+                            asOfIso = state.selectedDateIso,
+                            maxProjectedEndIso = maxProjectedEnd,
+                            holidays = state.holidayDates,
+                        )
+                        val remDays = risk.workingDaysLeft
+                        val catchUp = IeFormulaEngine.catchUpTarget(remaining, remDays.coerceAtLeast(0))
+                        val (pillLabel, pillTone) = when {
+                            risk.isRedAlert -> risk.label to PillTone.DANGER
+                            risk.code == IeFormulaEngine.OrderDeliveryRiskCode.UNALLOCATED -> "No data" to PillTone.NEUTRAL
+                            risk.code == IeFormulaEngine.OrderDeliveryRiskCode.COMPLETED -> "Completed" to PillTone.SUCCESS
+                            risk.label == "On Track" -> "On Track" to PillTone.SUCCESS
+                            else -> risk.label to PillTone.INFO
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -228,11 +283,19 @@ fun ReportsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("${o.styleId} · ${o.buyer}", style = MaterialTheme.typography.titleSmall, color = InkPrimary)
-                                Text("Rem: ${FormatUtils.intComma(remaining)} pcs · $remDays wd left", style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = InkMuted)
+                                Text(
+                                    "Rem: ${FormatUtils.intComma(remaining)} pcs · ${remDays}wd · ${if (allocatedQty > 0) "Alloc ${FormatUtils.intComma(allocatedQty)}" else "Unallocated"}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    color = InkMuted,
+                                )
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("${FormatUtils.intComma(catchUp)} pcs/day", style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"), color = InkPrimary)
-                                StatusPill(if (isLate) "At Risk" else "On Track", if (isLate) PillTone.DANGER else PillTone.SUCCESS)
+                                Text(
+                                    if (catchUp > 0) "${FormatUtils.intComma(catchUp)} pcs/day" else "No data",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    color = InkPrimary,
+                                )
+                                StatusPill(pillLabel, pillTone)
                             }
                         }
                         if (idx < state.orders.lastIndex) HorizontalDivider(color = BorderLine)

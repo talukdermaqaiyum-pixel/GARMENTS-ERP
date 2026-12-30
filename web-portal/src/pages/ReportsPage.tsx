@@ -4,9 +4,9 @@ import { Calendar, ChevronLeft, ChevronRight, Download, Factory, Printer, Shield
 import type { ErpDataset } from '../types/erp';
 import {
   achievementTone,
+  activeLineDailyTarget,
   addDaysIso,
   alterPct,
-  dailyTarget,
   dhuPct,
   directManpower,
   earnedMinutes,
@@ -16,6 +16,7 @@ import {
   fmtPct,
   grossAvailableMinutes,
   grossEfficiencyPct,
+  hourlyCumulativeVariance,
   hourlyTarget,
   isFullDaySlot,
   netAvailableMinutes,
@@ -121,7 +122,8 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
   const reportKpis = useMemo(() => {
     const totalGood = lineSummary.reduce((s, r) => s + r.good, 0);
     const totalM = lineSummary.reduce((s, r) => s + r.m, 0);
-    const activeEffRows = lineSummary.filter((r) => r.netEff > 0);
+    const activeProdRows = lineSummary.filter((r) => r.totalHours > 0);
+    const activeEffRows = lineSummary.filter((r) => r.totalHours > 0 && r.netEff > 0);
     const avgNetEff =
       activeEffRows.length > 0
         ? activeEffRows.reduce((s, r) => s + r.netEff, 0) / activeEffRows.length
@@ -135,7 +137,17 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
       totalChecked > 0
         ? lineSummary.reduce((s, r) => s + r.rft * r.checked, 0) / totalChecked
         : 0;
-    return { totalGood, totalM, avgNetEff, totalChecked, weightedDhu, weightedRft };
+    return {
+      totalGood,
+      totalM,
+      hasProdOnDate: activeProdRows.length > 0,
+      activeLinesCount: activeProdRows.length,
+      activeEffCount: activeEffRows.length,
+      avgNetEff,
+      totalChecked,
+      weightedDhu,
+      weightedRft,
+    };
   }, [lineSummary]);
 
   const paretoData = useMemo(() => {
@@ -241,34 +253,47 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <PastelKpiCard
           title="Total Output"
-          value={`${fmtInt(reportKpis.totalGood)} pcs`}
-          subtitle={`${lineSummary.length} active sewing lines`}
+          value={reportKpis.hasProdOnDate ? `${fmtInt(reportKpis.totalGood)} pcs` : 'No data'}
+          subtitle={
+            reportKpis.hasProdOnDate
+              ? `${reportKpis.activeLinesCount} active sewing line(s)`
+              : 'No floor logs on selected date'
+          }
           icon={<Factory className="h-5 w-5" />}
           tone="teal"
-          graphic="bars"
         />
         <PastelKpiCard
           title="Avg Net Efficiency"
-          value={fmtPct(reportKpis.avgNetEff)}
-          badge={{
-            label: reportKpis.avgNetEff >= 65 ? '● On Target' : '▲ Watch',
-            tone: reportKpis.avgNetEff >= 65 ? 'success' : 'warning',
-          }}
+          value={reportKpis.activeEffCount > 0 ? fmtPct(reportKpis.avgNetEff) : 'No data'}
+          badge={
+            reportKpis.activeEffCount === 0
+              ? { label: 'No data', tone: 'neutral' }
+              : {
+                  label: reportKpis.avgNetEff >= 65 ? '● On Target' : '▲ Watch',
+                  tone: reportKpis.avgNetEff >= 65 ? 'success' : 'warning',
+                }
+          }
           icon={<Target className="h-5 w-5" />}
           tone="amber"
-          graphic="wave"
         />
         <PastelKpiCard
           title="Quality (DHU %)"
-          value={fmtPct(reportKpis.weightedDhu, 2)}
-          badge={{
-            label: reportKpis.weightedDhu <= 5 ? '● Good' : '▲ Alert',
-            tone: reportKpis.weightedDhu <= 5 ? 'success' : 'danger',
-          }}
-          subtitle={`RFT ${fmtPct(reportKpis.weightedRft)} · ${fmtInt(reportKpis.totalChecked)} chk`}
+          value={reportKpis.totalChecked > 0 ? fmtPct(reportKpis.weightedDhu, 2) : 'No data'}
+          badge={
+            reportKpis.totalChecked === 0
+              ? { label: 'No data', tone: 'neutral' }
+              : {
+                  label: reportKpis.weightedDhu <= 5 ? '● Good' : '▲ Alert',
+                  tone: reportKpis.weightedDhu <= 5 ? 'success' : 'danger',
+                }
+          }
+          subtitle={
+            reportKpis.totalChecked > 0
+              ? `RFT ${fmtPct(reportKpis.weightedRft)} · ${fmtInt(reportKpis.totalChecked)} chk`
+              : 'No inspections logged'
+          }
           icon={<ShieldCheck className="h-5 w-5" />}
           tone="emerald"
-          graphic="wave"
         />
         <PastelKpiCard
           title="Total Direct Manpower"
@@ -276,7 +301,6 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           subtitle="Operators + Helpers combined"
           icon={<Users className="h-5 w-5" />}
           tone="indigo"
-          graphic="bars"
         />
       </div>
 
@@ -301,15 +325,31 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
               <tr key={r.line.id} className="hover:bg-slate-50">
                 <td className="px-4 py-3 font-bold text-slate-900">Line {r.line.code}</td>
                 <td className="tnum px-4 py-3">{r.ops} + {r.hlp} = <strong>{r.m}</strong></td>
-                <td className="tnum px-4 py-3 font-semibold">{fmtInt(r.good)} pcs</td>
-                <td className="tnum px-4 py-3">{fmtPct(r.grossEff)}</td>
-                <td className="tnum px-4 py-3 font-bold text-emerald-700">{fmtPct(r.netEff)}</td>
-                <td className="tnum px-4 py-3">{r.npt}m ({fmtPct(r.nptP)})</td>
-                <td className="tnum px-4 py-3">
-                  <StatusBadge label={fmtPct(r.dhu, 2)} tone={r.dhu > 8 ? 'danger' : 'success'} />
+                <td className="tnum px-4 py-3 font-semibold">
+                  {r.totalHours > 0 ? `${fmtInt(r.good)} pcs` : <span className="font-normal text-slate-400">No data</span>}
                 </td>
-                <td className="tnum px-4 py-3 font-semibold">{r.checked ? fmtPct(r.rft) : '—'}</td>
-                <td className="tnum px-4 py-3 text-slate-600">{r.checked ? `${fmtPct(r.alter)} / ${fmtPct(r.reject)}` : '—'}</td>
+                <td className="tnum px-4 py-3">
+                  {r.totalHours > 0 ? fmtPct(r.grossEff) : <span className="text-slate-400">No data</span>}
+                </td>
+                <td className="tnum px-4 py-3 font-bold text-emerald-700">
+                  {r.totalHours > 0 ? fmtPct(r.netEff) : <span className="font-normal text-slate-400">No data</span>}
+                </td>
+                <td className="tnum px-4 py-3">
+                  {r.totalHours > 0 ? `${r.npt}m (${fmtPct(r.nptP)})` : <span className="text-slate-400">No data</span>}
+                </td>
+                <td className="tnum px-4 py-3">
+                  {r.checked > 0 ? (
+                    <StatusBadge label={fmtPct(r.dhu, 2)} tone={r.dhu > 8 ? 'danger' : 'success'} />
+                  ) : (
+                    <StatusBadge label="No data" tone="neutral" />
+                  )}
+                </td>
+                <td className="tnum px-4 py-3 font-semibold">
+                  {r.checked > 0 ? fmtPct(r.rft) : <span className="font-normal text-slate-400">No data</span>}
+                </td>
+                <td className="tnum px-4 py-3 text-slate-600">
+                  {r.checked > 0 ? `${fmtPct(r.alter)} / ${fmtPct(r.reject)}` : <span className="text-slate-400">No data</span>}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -318,8 +358,10 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
 
       {/* Hourly Traffic Light Matrix */}
       <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="text-sm font-bold text-slate-900">Hourly Traffic-Light Achievement Matrix</h3>
-        <p className="mb-4 text-xs text-slate-500">≥95% Green · 85–94.9% Amber · &lt;85% Red Deficit</p>
+        <h3 className="text-sm font-bold text-slate-900">Hourly Traffic-Light Matrix (Cumulative Variance)</h3>
+        <p className="mb-4 text-xs text-slate-500">
+          Each cell shows slot output &amp; cumulative variance vs cumulative target up to that hour · ≥95% Green · 85–94.9% Amber · &lt;85% Red Deficit
+        </p>
         <table className="w-full text-center text-xs">
           <thead>
             <tr className="text-[10px] font-bold uppercase text-slate-500">
@@ -350,34 +392,43 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
                     curvePct = ladder[Math.min(wd - 1, ladder.length - 1)];
                   }
                 }
-                const tgt = Math.max(
-                  1,
-                  dailyTarget(
-                    directManpower(primaryDaily.operators, primaryDaily.helpers),
-                    shiftHours,
-                    getEff(primaryDaily.order_style_id),
-                    curvePct,
-                    smv,
-                  ),
-                );
-                const pct = (dailyQty / tgt) * 100;
-                const tone = achievementTone(pct);
-                const cls =
-                  tone === 'green'
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : tone === 'amber'
-                      ? 'bg-amber-50 text-amber-800 border-amber-200'
-                      : 'bg-red-50 text-red-700 border-red-200';
-                dailyBadge = (
-                  <div
-                    className={`tnum rounded-lg border px-2 py-1.5 ${cls}`}
-                    title={`Daily Total Target: ${tgt} pcs (${curvePct}% curve, ${shiftHours}h shift)`}
-                  >
-                    <div className="font-bold">{dailyQty}</div>
-                    <div className="text-[10px]">{fmtPct(pct, 0)}</div>
-                  </div>
-                );
+                const tgt = activeLineDailyTarget({
+                  hasAllocation: Boolean(plan),
+                  manpower: directManpower(primaryDaily.operators, primaryDaily.helpers),
+                  workingHours: shiftHours,
+                  targetEffPct: getEff(primaryDaily.order_style_id),
+                  curvePct,
+                  smvMin: smv,
+                });
+                if (tgt <= 0) {
+                  dailyBadge = (
+                    <div className="tnum rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-slate-600">
+                      <div className="font-bold">{dailyQty}</div>
+                      <div className="text-[10px]">No target</div>
+                    </div>
+                  );
+                } else {
+                  const pct = (dailyQty / tgt) * 100;
+                  const variance = dailyQty - tgt;
+                  const tone = achievementTone(pct);
+                  const cls =
+                    tone === 'green'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : tone === 'amber'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-red-50 text-red-700 border-red-200';
+                  dailyBadge = (
+                    <div
+                      className={`tnum rounded-lg border px-2 py-1.5 ${cls}`}
+                      title={`Daily Total Target: ${tgt} pcs · Variance: ${variance >= 0 ? '+' : ''}${variance} pcs (${curvePct}% curve, ${shiftHours}h shift)`}
+                    >
+                      <div className="font-bold">{dailyQty}</div>
+                      <div className="text-[10px]">{variance >= 0 ? `+${variance}` : variance}</div>
+                    </div>
+                  );
+                }
               }
+              let runningCumActual = 0;
               return (
                 <tr key={line.id}>
                   <td className="py-2.5 text-left font-bold text-slate-900">Line {line.code}</td>
@@ -390,6 +441,7 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
                         p.date === selectedDate,
                     );
                     if (!e) return <td key={slot} className="px-2 py-2 text-slate-300">—</td>;
+                    runningCumActual += e.good_qty;
                     const smv = getSmv(e.order_style_id);
                     const plan = data.plans.find((pl) => pl.line_id === line.id && pl.order_style_id === e.order_style_id);
                     const shiftHours = plan
@@ -403,18 +455,45 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
                         curvePct = ladder[Math.min(wd - 1, ladder.length - 1)];
                       }
                     }
-                    const tgt = Math.max(
-                      1,
-                      hourlyTarget(directManpower(e.operators, e.helpers), shiftHours, getEff(e.order_style_id), curvePct, smv),
-                    );
-                    const pct = (e.good_qty / tgt) * 100;
+                    const manpower = directManpower(e.operators, e.helpers);
+                    const fullDayTgt = activeLineDailyTarget({
+                      hasAllocation: Boolean(plan),
+                      manpower,
+                      workingHours: shiftHours,
+                      targetEffPct: getEff(e.order_style_id),
+                      curvePct,
+                      smvMin: smv,
+                    });
+                    if (fullDayTgt <= 0) {
+                      return (
+                        <td key={slot} className="px-1.5 py-2" title={`Idle / unallocated · Slot output ${e.good_qty} pcs`}>
+                          <div className="tnum rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-slate-600">
+                            <div className="font-bold">{e.good_qty}</div>
+                            <div className="text-[10px]">No target</div>
+                          </div>
+                        </td>
+                      );
+                    }
+                    const perHrTgt = hourlyTarget(manpower, shiftHours, getEff(e.order_style_id), curvePct, smv);
+                    const cumRes = hourlyCumulativeVariance({
+                      cumActualUpToHour: runningCumActual,
+                      perHourTarget: perHrTgt,
+                      hourSlot: slot,
+                      dailyCap: fullDayTgt,
+                    });
+                    const pct = cumRes.achievementPct ?? 0;
                     const tone = achievementTone(pct);
                     const cls = tone === 'green' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : tone === 'amber' ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-red-50 text-red-700 border-red-200';
+                    const varLabel = cumRes.variance >= 0 ? `+${cumRes.variance}` : `${cumRes.variance}`;
                     return (
-                      <td key={slot} className="px-1.5 py-2" title={`Target: ${tgt} pcs (${curvePct}% curve, ${shiftHours}h shift)`}>
+                      <td
+                        key={slot}
+                        className="px-1.5 py-2"
+                        title={`Hr ${cumRes.hourNumber ?? '-'}: Slot ${e.good_qty} pcs · Cum ${cumRes.cumActual} / Cum Target ${cumRes.cumTarget} (${varLabel} pcs, ${fmtPct(pct, 0)}) · ${curvePct}% curve`}
+                      >
                         <div className={`tnum rounded-lg border px-2 py-1.5 ${cls}`}>
                           <div className="font-bold">{e.good_qty}</div>
-                          <div className="text-[10px]">{fmtPct(pct, 0)}</div>
+                          <div className="text-[10px]">{varLabel}</div>
                         </div>
                       </td>
                     );

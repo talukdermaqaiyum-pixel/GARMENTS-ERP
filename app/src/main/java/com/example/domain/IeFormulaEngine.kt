@@ -485,4 +485,188 @@ object IeFormulaEngine {
         hasOperations || hasApprovedStandard -> "In Planning"
         else -> "Open"
     }
+
+    // -------------------------------------------------------------------------
+    // Phase 4: Alerts, Idle Line Target & Cumulative Hourly Variance (Synced)
+    // -------------------------------------------------------------------------
+
+    const val EX_FACTORY_ALERT_WORKING_DAYS = 14
+
+    val STANDARD_HOUR_SLOTS = listOf(
+        "08:00-09:00",
+        "09:00-10:00",
+        "10:00-11:00",
+        "11:00-12:00",
+        "13:00-14:00",
+        "14:00-15:00",
+        "15:00-16:00",
+        "16:00-17:00",
+        "17:00-18:00",
+        "18:00-19:00",
+    )
+
+    fun shiftHourIndex(hourSlot: String): Int? {
+        if (hourSlot == FULL_DAY_SLOT || hourSlot == "DAY-TOTAL") return null
+        val normalized = hourSlot.trim()
+        val idx = STANDARD_HOUR_SLOTS.indexOf(normalized)
+        if (idx >= 0) return idx + 1
+        val startHr = normalized.substringBefore(":").toIntOrNull() ?: return 1
+        return when {
+            startHr < 8 -> 1
+            startHr <= 11 -> startHr - 7
+            startHr == 12 -> 4
+            else -> (startHr - 8).coerceAtLeast(1)
+        }
+    }
+
+    fun cumulativeHourlyTarget(
+        perHourTarget: Int,
+        hourSlot: String,
+        dailyCap: Int? = null,
+    ): Int {
+        if (perHourTarget <= 0) return 0
+        if (hourSlot == FULL_DAY_SLOT || hourSlot == "DAY-TOTAL") {
+            return if (dailyCap != null && dailyCap > 0) dailyCap else perHourTarget * 10
+        }
+        val hrIdx = shiftHourIndex(hourSlot) ?: 1
+        val cum = perHourTarget * hrIdx
+        return if (dailyCap != null && dailyCap > 0) minOf(dailyCap, cum) else cum
+    }
+
+    data class HourlyCumulativeVarianceResult(
+        val hourNumber: Int?,
+        val cumActual: Int,
+        val cumTarget: Int,
+        val variance: Int,
+        val achievementPct: Double?,
+    )
+
+    fun hourlyCumulativeVariance(
+        cumActualUpToHour: Int,
+        perHourTarget: Int,
+        hourSlot: String,
+        dailyCap: Int? = null,
+    ): HourlyCumulativeVarianceResult {
+        val hourNum = shiftHourIndex(hourSlot)
+        val cumTarget = cumulativeHourlyTarget(perHourTarget, hourSlot, dailyCap)
+        val cumActual = cumActualUpToHour.coerceAtLeast(0)
+        val variance = cumActual - cumTarget
+        val achPct = if (cumTarget > 0) (cumActual.toDouble() / cumTarget.toDouble()) * 100.0 else null
+        return HourlyCumulativeVarianceResult(hourNum, cumActual, cumTarget, variance, achPct)
+    }
+
+    fun activeLineDailyTarget(
+        hasAllocation: Boolean,
+        manpower: Int,
+        shiftMinutes: Double,
+        targetEffPct: Double,
+        smvMin: Double,
+        learningCurvePct: Double = 100.0,
+    ): Int {
+        if (!hasAllocation) return 0
+        return dailyTargetFromMinutes(manpower, shiftMinutes, targetEffPct, smvMin, learningCurvePct)
+    }
+
+    enum class OrderDeliveryRiskCode {
+        COMPLETED,
+        OVERDUE,
+        LATE_PLAN,
+        UNALLOCATED_NEAR_EX_FACTORY,
+        PARTIAL_UNALLOCATED_NEAR_EX_FACTORY,
+        UNALLOCATED,
+        ON_SCHEDULE,
+    }
+
+    data class OrderExFactoryRisk(
+        val code: OrderDeliveryRiskCode,
+        val isRedAlert: Boolean,
+        val label: String,
+        val reason: String,
+        val workingDaysLeft: Int,
+        val unallocatedQty: Int,
+    )
+
+    fun evaluateOrderExFactoryRisk(
+        orderQty: Int,
+        allocatedQty: Int,
+        producedQty: Int,
+        status: String,
+        exFactoryIso: String,
+        asOfIso: String,
+        maxProjectedEndIso: String? = null,
+        holidays: Set<String> = emptySet(),
+        nearThresholdWorkingDays: Int = EX_FACTORY_ALERT_WORKING_DAYS,
+    ): OrderExFactoryRisk {
+        val unalloc = (orderQty - allocatedQty.coerceAtLeast(0)).coerceAtLeast(0)
+        val completed = status == "Completed" || (orderQty > 0 && producedQty >= orderQty)
+        val isOverdue = exFactoryIso < asOfIso
+        val wdLeft = if (isOverdue) {
+            -ErpDate.workingDaysBetween(exFactoryIso, asOfIso, holidays)
+        } else {
+            ErpDate.workingDaysBetween(asOfIso, exFactoryIso, holidays)
+        }
+
+        if (completed) {
+            return OrderExFactoryRisk(OrderDeliveryRiskCode.COMPLETED, false, "Completed", "Order completed", wdLeft, 0)
+        }
+        if (isOverdue) {
+            val unallocTag = if (allocatedQty <= 0) " · Unallocated" else ""
+            return OrderExFactoryRisk(
+                OrderDeliveryRiskCode.OVERDUE,
+                true,
+                "Overdue",
+                "Ex-factory $exFactoryIso passed (${kotlin.math.abs(wdLeft)} wd overdue)$unallocTag.",
+                wdLeft,
+                unalloc,
+            )
+        }
+        if (!maxProjectedEndIso.isNullOrBlank() && maxProjectedEndIso > exFactoryIso) {
+            return OrderExFactoryRisk(
+                OrderDeliveryRiskCode.LATE_PLAN,
+                true,
+                "Late Risk",
+                "Projected finish $maxProjectedEndIso exceeds ex-factory $exFactoryIso.",
+                wdLeft,
+                unalloc,
+            )
+        }
+        if (allocatedQty <= 0 && wdLeft <= nearThresholdWorkingDays) {
+            return OrderExFactoryRisk(
+                OrderDeliveryRiskCode.UNALLOCATED_NEAR_EX_FACTORY,
+                true,
+                "Unallocated Risk",
+                "Unallocated with only $wdLeft working day(s) left before ex-factory $exFactoryIso.",
+                wdLeft,
+                unalloc,
+            )
+        }
+        if (allocatedQty > 0 && unalloc > 0 && wdLeft <= nearThresholdWorkingDays) {
+            return OrderExFactoryRisk(
+                OrderDeliveryRiskCode.PARTIAL_UNALLOCATED_NEAR_EX_FACTORY,
+                true,
+                "Partial Unalloc Risk",
+                "$unalloc pcs still unallocated with $wdLeft working day(s) to ex-factory $exFactoryIso.",
+                wdLeft,
+                unalloc,
+            )
+        }
+        if (allocatedQty <= 0) {
+            return OrderExFactoryRisk(
+                OrderDeliveryRiskCode.UNALLOCATED,
+                false,
+                "Unallocated",
+                "Not yet allocated to a sewing line ($wdLeft wd left).",
+                wdLeft,
+                unalloc,
+            )
+        }
+        return OrderExFactoryRisk(
+            OrderDeliveryRiskCode.ON_SCHEDULE,
+            false,
+            if (producedQty > 0) "On Track" else "Scheduled",
+            "Allocated within ex-factory $exFactoryIso ($wdLeft wd left).",
+            wdLeft,
+            unalloc,
+        )
+    }
 }

@@ -244,33 +244,38 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <PastelKpiCard
           title="Garments Checked"
-          value={`${fmtInt(tableStats.tChecked)} pcs`}
+          value={tableStats.tChecked > 0 ? `${fmtInt(tableStats.tChecked)} pcs` : 'No data'}
           subtitle={`${filteredQc.length} inspection log(s)`}
           icon={<CheckCircle2 className="h-5 w-5" />}
           tone="teal"
-          graphic="bars"
         />
         <PastelKpiCard
           title="Average RFT %"
-          value={fmtPct(tableStats.avgRft)}
-          badge={{
-            label: tableStats.avgRft >= 92 || tableStats.tChecked === 0 ? '● On Target' : '▲ Review',
-            tone: tableStats.avgRft >= 92 || tableStats.tChecked === 0 ? 'success' : 'warning',
-          }}
+          value={tableStats.tChecked > 0 ? fmtPct(tableStats.avgRft) : 'No data'}
+          badge={
+            tableStats.tChecked === 0
+              ? { label: 'No data', tone: 'neutral' }
+              : {
+                  label: tableStats.avgRft >= 92 ? '● On Target' : '▲ Review',
+                  tone: tableStats.avgRft >= 92 ? 'success' : 'warning',
+                }
+          }
           icon={<ShieldCheck className="h-5 w-5" />}
           tone="emerald"
-          graphic="wave"
         />
         <PastelKpiCard
           title="Average DHU %"
-          value={fmtPct(tableStats.avgDhu, 2)}
-          badge={{
-            label: tableStats.avgDhu <= 5 ? '● Good' : '▲ High DHU',
-            tone: tableStats.avgDhu <= 5 ? 'success' : 'danger',
-          }}
+          value={tableStats.tChecked > 0 ? fmtPct(tableStats.avgDhu, 2) : 'No data'}
+          badge={
+            tableStats.tChecked === 0
+              ? { label: 'No data', tone: 'neutral' }
+              : {
+                  label: tableStats.avgDhu <= 5 ? '● Good' : '▲ High DHU',
+                  tone: tableStats.avgDhu <= 5 ? 'success' : 'danger',
+                }
+          }
           icon={<AlertCircle className="h-5 w-5" />}
           tone="amber"
-          graphic="wave"
         />
       </div>
 
@@ -487,17 +492,25 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
           <div className="grid grid-cols-3 gap-2.5 pt-2">
             <div className="rounded-xl border border-slate-200 p-3 text-center">
               <div className="text-[10px] font-bold uppercase text-slate-400">Live DHU</div>
-              <div className={`tnum mt-1 text-lg font-extrabold ${liveDhu > 8 ? 'text-red-600' : 'text-emerald-700'}`}>
-                {fmtPct(liveDhu, 2)}
+              <div
+                className={`tnum mt-1 text-lg font-extrabold ${
+                  checked <= 0 ? 'text-slate-400' : liveDhu > 8 ? 'text-red-600' : 'text-emerald-700'
+                }`}
+              >
+                {checked > 0 ? fmtPct(liveDhu, 2) : 'No data'}
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 p-3 text-center">
               <div className="text-[10px] font-bold uppercase text-slate-400">Alt + Rej</div>
-              <div className="tnum mt-1 text-lg font-extrabold text-amber-700">{fmtPct(liveAltRej, 2)}</div>
+              <div className={`tnum mt-1 text-lg font-extrabold ${checked <= 0 ? 'text-slate-400' : 'text-amber-700'}`}>
+                {checked > 0 ? fmtPct(liveAltRej, 2) : 'No data'}
+              </div>
             </div>
             <div className="rounded-xl border border-slate-200 p-3 text-center">
               <div className="text-[10px] font-bold uppercase text-slate-400">Live RFT</div>
-              <div className="tnum mt-1 text-lg font-extrabold text-teal-700">{fmtPct(liveRft, 2)}</div>
+              <div className={`tnum mt-1 text-lg font-extrabold ${checked <= 0 ? 'text-slate-400' : 'text-teal-700'}`}>
+                {checked > 0 ? fmtPct(liveRft, 2) : 'No data'}
+              </div>
             </div>
           </div>
         </div>
@@ -509,9 +522,9 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
           <div>
             <h3 className="text-sm font-bold text-slate-900">QC Inspections ({filteredQc.length})</h3>
             <p className="text-[11px] text-slate-500">
-              Checked: <strong className="tnum text-slate-800">{fmtInt(tableStats.tChecked)} pcs</strong>
-              {' · '}Avg DHU: <strong className="tnum text-amber-700">{fmtPct(tableStats.avgDhu, 2)}</strong>
-              {' · '}Avg RFT: <strong className="tnum text-emerald-700">{fmtPct(tableStats.avgRft, 1)}</strong>
+              Checked: <strong className="tnum text-slate-800">{tableStats.tChecked > 0 ? `${fmtInt(tableStats.tChecked)} pcs` : 'No data'}</strong>
+              {' · '}Avg DHU: <strong className="tnum text-amber-700">{tableStats.tChecked > 0 ? fmtPct(tableStats.avgDhu, 2) : 'No data'}</strong>
+              {' · '}Avg RFT: <strong className="tnum text-emerald-700">{tableStats.tChecked > 0 ? fmtPct(tableStats.avgRft, 1) : 'No data'}</strong>
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">

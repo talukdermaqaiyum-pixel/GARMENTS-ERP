@@ -36,6 +36,7 @@ import {
   directManpower,
   earnedMinutes,
   entryWorkingHours,
+  evaluateOrderExFactoryRisk,
   fmtInt,
   fmtPct,
   grossAvailableMinutes,
@@ -154,6 +155,8 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
       good,
       dailyCount,
       hourlyCount,
+      hasProdLogs: todayProd.length > 0,
+      hasCapacityData: activePlans.length > 0 && totalCapMin > 0,
       grossEff: grossEfficiencyPct(earned, gross),
       netEff: netEfficiencyPct(earned, net),
       nptPctVal: nptPct(npt, gross),
@@ -238,9 +241,54 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         r.emb_print_status === 'RISK'),
   ).length;
 
+  const orderRisks = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateOrderExFactoryRisk>>();
+    floorOrders.forEach((ord) => {
+      const ordPlans = data.plans.filter((p) => p.order_style_id === ord.id);
+      const allocatedQty = ordPlans.reduce((s, p) => s + p.qty, 0);
+      const producedQty = data.production
+        .filter((pr) => pr.order_style_id === ord.id)
+        .reduce((s, pr) => s + pr.good_qty, 0);
+      const maxProjectedEndIso = ordPlans.reduce<string | null>(
+        (max, p) => (!max || p.projected_end > max ? p.projected_end : max),
+        null,
+      );
+      map.set(
+        ord.id,
+        evaluateOrderExFactoryRisk({
+          orderQty: ord.qty,
+          allocatedQty,
+          producedQty,
+          status: ord.status,
+          exFactoryIso: ord.ex_factory,
+          asOfIso: TODAY_ISO,
+          maxProjectedEndIso,
+          holidays: holidaySet,
+        }),
+      );
+    });
+    return map;
+  }, [floorOrders, data.plans, data.production, holidaySet]);
+
+  const exFactoryRedAlerts = useMemo(
+    () =>
+      floorOrders
+        .map((ord) => ({ ord, risk: orderRisks.get(ord.id)! }))
+        .filter(({ risk }) => risk && risk.isRedAlert)
+        .sort((a, b) => a.risk.workingDaysLeft - b.risk.workingDaysLeft),
+    [floorOrders, orderRisks],
+  );
+
+  const hasTrendData = useMemo(
+    () => trendData.some((d) => d.actual > 0 || d.target > 0),
+    [trendData],
+  );
+
   const linePerfRows = useMemo(() => {
     return filteredLines.slice(0, 6).map((line) => {
       const lineLogs = todayProd.filter((p) => p.line_id === line.id);
+      const hasPlan = data.plans.some((p) => p.line_id === line.id);
+      const hasLogs = lineLogs.length > 0;
       const pcs = lineLogs.reduce((s, e) => s + e.good_qty, 0);
       const earned = lineLogs.reduce((s, e) => s + earnedMinutes(e.good_qty, getSmv(e.order_style_id)), 0);
       const gross = lineLogs.reduce(
@@ -256,7 +304,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
       const net = netAvailableMinutes(gross, npt);
       const eff = netEfficiencyPct(earned, net);
       const totalM = directManpower(line.std_operators, line.std_helpers);
-      return { line, pcs, eff, totalM };
+      return { line, pcs, eff, totalM, hasPlan, hasLogs };
     });
   }, [filteredLines, todayProd, data.standards, data.plans, data.shifts]);
 
@@ -272,7 +320,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
 
   const totalAlerts =
     totals.overbookedPlans.length +
-    totals.latePlans.length +
+    exFactoryRedAlerts.length +
     (riskAlerts > 0 ? 1 : 0) +
     (draftCount > 0 ? 1 : 0);
 
@@ -428,67 +476,85 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <PastelKpiCard
           title="Good Output Today"
-          value={`${fmtInt(totals.good)} pcs`}
+          value={totals.hasProdLogs ? `${fmtInt(totals.good)} pcs` : 'No data'}
           subtitle={
-            totals.dailyCount > 0
-              ? `${totals.dailyCount} daily · ${totals.hourlyCount} hourly slots`
-              : `${todayProd.length} logged hour slots`
+            totals.hasProdLogs
+              ? totals.dailyCount > 0
+                ? `${totals.dailyCount} daily · ${totals.hourlyCount} hourly slots`
+                : `${todayProd.length} logged hour slots`
+              : '0 entries logged today'
           }
           icon={<Factory className="h-5 w-5" />}
           tone="teal"
-          graphic="bars"
           onClick={() => onNavigate?.('floor')}
         />
 
         <PastelKpiCard
           title="Net / Gross Efficiency"
-          value={fmtPct(totals.netEff)}
-          badge={{
-            label: totals.netEff >= 65 ? '● On Target' : '▲ Watch',
-            tone: totals.netEff >= 65 ? 'success' : 'warning',
-          }}
-          subtitle={`Gross ${fmtPct(totals.grossEff)} · NPT ${fmtPct(totals.nptPctVal)}`}
+          value={totals.hasProdLogs ? fmtPct(totals.netEff) : 'No data'}
+          badge={
+            totals.hasProdLogs
+              ? {
+                  label: totals.netEff >= 65 ? '● On Target' : '▲ Watch',
+                  tone: totals.netEff >= 65 ? 'success' : 'warning',
+                }
+              : { label: 'No data', tone: 'neutral' }
+          }
+          subtitle={
+            totals.hasProdLogs
+              ? `Gross ${fmtPct(totals.grossEff)} · NPT ${fmtPct(totals.nptPctVal)}`
+              : 'No floor logs today'
+          }
           icon={<Target className="h-5 w-5" />}
           tone="amber"
-          graphic="wave"
           onClick={() => onNavigate?.('floor')}
         />
 
         <PastelKpiCard
           title="Quality (DHU %)"
-          value={fmtPct(totals.dhu, 2)}
-          badge={{
-            label: totals.dhu <= 5 ? '● Good' : '▲ Alert',
-            tone: totals.dhu <= 5 ? 'success' : 'danger',
-          }}
-          subtitle={`${totals.defects} defects / ${totals.checked} checked`}
+          value={totals.checked > 0 ? fmtPct(totals.dhu, 2) : 'No data'}
+          badge={
+            totals.checked > 0
+              ? {
+                  label: totals.dhu <= 5 ? '● Good' : '▲ Alert',
+                  tone: totals.dhu <= 5 ? 'success' : 'danger',
+                }
+              : { label: 'No data', tone: 'neutral' }
+          }
+          subtitle={
+            totals.checked > 0
+              ? `${totals.defects} defects / ${totals.checked} checked`
+              : '0 inspected today'
+          }
           icon={<ShieldCheck className="h-5 w-5" />}
           tone="emerald"
-          graphic="wave"
           onClick={() => onNavigate?.('quality')}
         />
 
         <PastelKpiCard
           title="Capacity Utilization"
-          value={fmtPct(totals.avgUtil)}
-          badge={{
-            label:
-              capLevel === 'OVERBOOKED'
-                ? '▲ Overbooked'
-                : capLevel === 'HIGH'
-                  ? '● High'
-                  : '● Open',
-            tone:
-              capLevel === 'OVERBOOKED'
-                ? 'danger'
-                : capLevel === 'HIGH'
-                  ? 'warning'
-                  : 'success',
-          }}
+          value={totals.hasCapacityData ? fmtPct(totals.avgUtil) : 'No data'}
+          badge={
+            totals.hasCapacityData
+              ? {
+                  label:
+                    capLevel === 'OVERBOOKED'
+                      ? '▲ Overbooked'
+                      : capLevel === 'HIGH'
+                        ? '● High'
+                        : '● Balanced',
+                  tone:
+                    capLevel === 'OVERBOOKED'
+                      ? 'danger'
+                      : capLevel === 'HIGH'
+                        ? 'warning'
+                        : 'success',
+                }
+              : { label: 'No data', tone: 'neutral' }
+          }
           subtitle={`${floorOrders.length} orders · ${activePlans.length} loaded`}
           icon={<Layers className="h-5 w-5" />}
           tone="indigo"
-          graphic="bars"
           onClick={() => onNavigate?.('capacity')}
         />
       </div>
@@ -520,59 +586,68 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
             </div>
           </div>
 
-          <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={trendData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="targetAmberShade" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.22" />
-                    <stop offset="100%" stopColor="#F59E0B" stopOpacity="0.02" />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                <XAxis
-                  dataKey="day"
-                  tick={{ fontSize: 11, fill: '#475569' }}
-                  axisLine={{ stroke: '#CBD5E1' }}
-                  tickLine={false}
-                />
-                <YAxis
-                  tick={{ fontSize: 11, fill: '#64748B' }}
-                  axisLine={false}
-                  tickLine={false}
-                  allowDecimals={false}
-                />
-                <Tooltip
-                  contentStyle={{
-                    borderRadius: '12px',
-                    border: '1px solid #E2E8F0',
-                    boxShadow: '0 10px 25px -5px rgba(15,23,42,0.1)',
-                    fontSize: '12px',
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="target"
-                  name="Target (pcs)"
-                  stroke="#F59E0B"
-                  strokeWidth={2.2}
-                  strokeDasharray="6 4"
-                  fill="url(#targetAmberShade)"
-                  dot={{ r: 4, fill: '#FFFFFF', stroke: '#F59E0B', strokeWidth: 2 }}
-                  activeDot={{ r: 5.5, fill: '#F59E0B', stroke: '#FFFFFF', strokeWidth: 2 }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="actual"
-                  name="Actual (pcs)"
-                  stroke="#0D8A8C"
-                  strokeWidth={2.6}
-                  dot={{ r: 4.5, fill: '#0D8A8C', stroke: '#FFFFFF', strokeWidth: 1.5 }}
-                  activeDot={{ r: 6, fill: '#0D8A8C', stroke: '#FFFFFF', strokeWidth: 2 }}
-                />
-              </ComposedChart>
-            </ResponsiveContainer>
-          </div>
+          {hasTrendData ? (
+            <div className="h-56 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={trendData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="targetAmberShade" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.22" />
+                      <stop offset="100%" stopColor="#F59E0B" stopOpacity="0.02" />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                  <XAxis
+                    dataKey="day"
+                    tick={{ fontSize: 11, fill: '#475569' }}
+                    axisLine={{ stroke: '#CBD5E1' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    axisLine={false}
+                    tickLine={false}
+                    allowDecimals={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: '12px',
+                      border: '1px solid #E2E8F0',
+                      boxShadow: '0 10px 25px -5px rgba(15,23,42,0.1)',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="target"
+                    name="Target (pcs)"
+                    stroke="#F59E0B"
+                    strokeWidth={2.2}
+                    strokeDasharray="6 4"
+                    fill="url(#targetAmberShade)"
+                    dot={{ r: 4, fill: '#FFFFFF', stroke: '#F59E0B', strokeWidth: 2 }}
+                    activeDot={{ r: 5.5, fill: '#F59E0B', stroke: '#FFFFFF', strokeWidth: 2 }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="actual"
+                    name="Actual (pcs)"
+                    stroke="#0D8A8C"
+                    strokeWidth={2.6}
+                    dot={{ r: 4.5, fill: '#0D8A8C', stroke: '#FFFFFF', strokeWidth: 1.5 }}
+                    activeDot={{ r: 6, fill: '#0D8A8C', stroke: '#FFFFFF', strokeWidth: 2 }}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div className="flex h-56 w-full flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 text-center">
+              <div className="text-sm font-bold text-slate-600">No data</div>
+              <div className="mt-1 text-xs text-slate-400">
+                No active line plans or floor output recorded in the last {daysWindow} working days.
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Operational Alerts Panel */}
@@ -633,28 +708,25 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
               );
             })}
 
-            {totals.latePlans.map((p) => {
-              const ord = data.orders.find((o) => o.id === p.order_style_id);
-              return (
-                <button
-                  type="button"
-                  key={`late-${p.id}`}
-                  onClick={() => onNavigate?.('catchup')}
-                  className="flex w-full items-center gap-3 rounded-xl border border-amber-200/90 bg-amber-50/90 p-3.5 text-left transition hover:bg-amber-100/70"
-                >
-                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-bold text-slate-900">
-                      Late Risk: {ord?.style_id}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-slate-600">
-                      End {p.projected_end} is past Ex-Factory {ord?.ex_factory}.
-                    </div>
+            {exFactoryRedAlerts.map(({ ord, risk }) => (
+              <button
+                type="button"
+                key={`exrisk-${ord.id}`}
+                onClick={() => onNavigate?.(risk.code === 'LATE_PLAN' ? 'catchup' : 'loading')}
+                className="flex w-full items-center gap-3 rounded-xl border border-red-300 bg-[#FFF0F0] p-3.5 text-left transition hover:bg-red-50"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-red-950">
+                    {risk.label}: {ord.style_id} ({ord.buyer})
                   </div>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-amber-700" />
-                </button>
-              );
-            })}
+                  <div className="mt-0.5 text-[11px] leading-snug text-red-800">
+                    {risk.reason}
+                  </div>
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-red-600" />
+              </button>
+            ))}
 
             {riskAlerts > 0 && (
               <button
@@ -707,10 +779,15 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
           </div>
 
           <div className="space-y-4">
-            {linePerfRows.map(({ line, pcs, eff, totalM }) => {
-              const barColor =
-                eff >= 65 ? 'bg-[#0D8A8C]' : eff >= 50 ? 'bg-amber-500' : 'bg-red-500';
-              const clampedWidth = eff > 0 ? Math.min(100, Math.max(6, eff)) : 4;
+            {linePerfRows.map(({ line, pcs, eff, totalM, hasPlan, hasLogs }) => {
+              const barColor = !hasLogs
+                ? 'bg-slate-300'
+                : eff >= 65
+                  ? 'bg-[#0D8A8C]'
+                  : eff >= 50
+                    ? 'bg-amber-500'
+                    : 'bg-red-500';
+              const clampedWidth = hasLogs && eff > 0 ? Math.min(100, Math.max(4, eff)) : 0;
               return (
                 <button
                   key={line.id}
@@ -726,15 +803,21 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
                         {line.std_operators}+{line.std_helpers} ({totalM}M)
                       </span>
                     </div>
-                    <div className="tnum shrink-0 font-bold text-slate-800">
-                      {fmtInt(pcs)} pcs · {fmtPct(eff)}
+                    <div className={`tnum shrink-0 font-bold ${hasLogs ? 'text-slate-800' : 'text-slate-400'}`}>
+                      {hasLogs
+                        ? `${fmtInt(pcs)} pcs · ${fmtPct(eff)}`
+                        : hasPlan
+                          ? 'No data'
+                          : 'Idle · No target'}
                     </div>
                   </div>
                   <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200/80">
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${barColor}`}
-                      style={{ width: `${clampedWidth}%` }}
-                    />
+                    {clampedWidth > 0 && (
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                        style={{ width: `${clampedWidth}%` }}
+                      />
+                    )}
                   </div>
                 </button>
               );
@@ -784,21 +867,33 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {sortedSnapshot.map((o) => (
-                  <tr
-                    key={o.id}
-                    onClick={() => onNavigate?.('orders')}
-                    className="cursor-pointer transition hover:bg-slate-50/90"
-                  >
-                    <td className="px-3.5 py-3 font-extrabold text-slate-900">{o.style_id}</td>
-                    <td className="px-3 py-3 text-slate-600">{o.buyer}</td>
-                    <td className="tnum px-3 py-3 text-right font-bold text-slate-900">
-                      {fmtInt(o.qty)}
-                    </td>
-                    <td className="tnum px-3 py-3 text-slate-600">{o.ex_factory}</td>
-                    <td className="px-3.5 py-3 text-right">{renderOrderStatusPill(o.status)}</td>
-                  </tr>
-                ))}
+                {sortedSnapshot.map((o) => {
+                  const risk = orderRisks.get(o.id);
+                  return (
+                    <tr
+                      key={o.id}
+                      onClick={() => onNavigate?.('orders')}
+                      className={`cursor-pointer transition hover:bg-slate-50/90 ${risk?.isRedAlert ? 'bg-red-50/40' : ''}`}
+                    >
+                      <td className="px-3.5 py-3 font-extrabold text-slate-900">
+                        <div>{o.style_id}</div>
+                        {risk?.isRedAlert && (
+                          <span className="mt-0.5 inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                            {risk.label}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-slate-600">{o.buyer}</td>
+                      <td className="tnum px-3 py-3 text-right font-bold text-slate-900">
+                        {fmtInt(o.qty)}
+                      </td>
+                      <td className={`tnum px-3 py-3 ${risk?.isRedAlert ? 'font-bold text-red-700' : 'text-slate-600'}`}>
+                        {o.ex_factory}
+                      </td>
+                      <td className="px-3.5 py-3 text-right">{renderOrderStatusPill(o.status)}</td>
+                    </tr>
+                  );
+                })}
                 {sortedSnapshot.length === 0 && (
                   <tr>
                     <td colSpan={5} className="py-8 text-center text-xs text-slate-400">

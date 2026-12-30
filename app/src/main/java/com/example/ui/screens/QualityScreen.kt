@@ -190,10 +190,26 @@ fun QualityScreen(
                             modifier = Modifier.fillMaxWidth().padding(14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            QcReadout("DHU", FormatUtils.pct(liveDhu, 1), if (liveDhu > 8.0) StatusDanger else StatusSuccess)
-                            QcReadout("RFT", FormatUtils.pct(liveRft, 1), StatusSuccess)
-                            QcReadout("Alter", FormatUtils.pct(liveAlter, 1), OrangeAccent)
-                            QcReadout("Reject", FormatUtils.pct(liveReject, 1), StatusDanger)
+                            QcReadout(
+                                "DHU",
+                                if (checked > 0) FormatUtils.pct(liveDhu, 1) else "No data",
+                                if (checked <= 0) InkMuted else if (liveDhu > 8.0) StatusDanger else StatusSuccess,
+                            )
+                            QcReadout(
+                                "RFT",
+                                if (checked > 0) FormatUtils.pct(liveRft, 1) else "No data",
+                                if (checked <= 0) InkMuted else StatusSuccess,
+                            )
+                            QcReadout(
+                                "Alter",
+                                if (checked > 0) FormatUtils.pct(liveAlter, 1) else "No data",
+                                if (checked <= 0) InkMuted else OrangeAccent,
+                            )
+                            QcReadout(
+                                "Reject",
+                                if (checked > 0) FormatUtils.pct(liveReject, 1) else "No data",
+                                if (checked <= 0) InkMuted else StatusDanger,
+                            )
                         }
                     }
 
@@ -255,7 +271,11 @@ fun QualityScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Line ${q.lineCode} · ${q.styleCode} (${q.hourSlot})", style = MaterialTheme.typography.titleSmall, color = InkPrimary)
                                     Text(
-                                        "Chk ${q.checked} · RFT ${FormatUtils.pct(IeFormulaEngine.rftPct(q.passQty, q.checked))} · DHU ${FormatUtils.pct(IeFormulaEngine.dhuPct(q.totalDefects, q.checked), 2)}",
+                                        if (q.checked > 0) {
+                                            "Chk ${q.checked} · RFT ${FormatUtils.pct(IeFormulaEngine.rftPct(q.passQty, q.checked))} · DHU ${FormatUtils.pct(IeFormulaEngine.dhuPct(q.totalDefects, q.checked), 2)}"
+                                        } else {
+                                            "Chk 0 · RFT No data · DHU No data"
+                                        },
                                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                         color = InkMuted,
                                     )

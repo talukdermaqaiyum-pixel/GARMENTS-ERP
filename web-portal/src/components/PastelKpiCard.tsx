@@ -78,7 +78,7 @@ export const PastelKpiCard: React.FC<PastelKpiCardProps> = ({
   badge,
   icon,
   tone,
-  graphic = 'bars',
+  graphic: _graphic = 'none',
   onClick,
   className = '',
 }) => {
@@ -86,45 +86,6 @@ export const PastelKpiCard: React.FC<PastelKpiCardProps> = ({
 
   const innerContent = (
     <>
-      {graphic === 'bars' && (
-        <svg
-          viewBox="0 0 64 46"
-          className="pointer-events-none absolute bottom-3 right-3.5 h-11 w-16 opacity-60"
-          aria-hidden="true"
-        >
-          <rect x="4" y="28" width="9" height="16" rx="2.5" fill={palette.bars[0]} />
-          <rect x="18" y="20" width="9" height="24" rx="2.5" fill={palette.bars[1]} />
-          <rect x="32" y="12" width="9" height="32" rx="2.5" fill={palette.bars[2]} />
-          <rect x="46" y="4" width="9" height="40" rx="2.5" fill={palette.bars[3]} />
-        </svg>
-      )}
-
-      {graphic === 'wave' && (
-        <svg
-          viewBox="0 0 80 44"
-          className="pointer-events-none absolute bottom-3 right-3 h-11 w-20 opacity-65"
-          aria-hidden="true"
-        >
-          <defs>
-            <linearGradient id={palette.waveId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={palette.waveStroke} stopOpacity="0.42" />
-              <stop offset="100%" stopColor={palette.waveStroke} stopOpacity="0.02" />
-            </linearGradient>
-          </defs>
-          <path
-            d="M2 34 C16 28, 24 20, 38 22 C52 24, 62 11, 76 14 L76 42 L2 42 Z"
-            fill={`url(#${palette.waveId})`}
-          />
-          <path
-            d="M2 34 C16 28, 24 20, 38 22 C52 24, 62 11, 76 14"
-            fill="none"
-            stroke={palette.waveStroke}
-            strokeWidth="2"
-            strokeLinecap="round"
-          />
-        </svg>
-      )}
-
       <div className="relative z-10 flex items-start gap-3.5">
         <div
           className={`grid h-11 w-11 shrink-0 place-items-center rounded-full ${palette.iconBg}`}

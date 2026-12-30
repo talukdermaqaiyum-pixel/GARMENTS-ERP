@@ -65,6 +65,7 @@ import com.example.ui.theme.StatusSuccessText
 import com.example.ui.theme.StatusWarning
 import com.example.ui.theme.StatusWarningBg
 import com.example.ui.theme.StatusWarningText
+import com.example.ui.theme.SurfaceSubtle
 
 private val HOUR_SLOTS = listOf(
     "08:00-09:00", "09:00-10:00", "10:00-11:00", "11:00-12:00",
@@ -110,30 +111,64 @@ fun FloorEntryScreen(
 
     val canWrite = RbacPolicy.canWriteProduction(state.currentRole)
     val std = selectedOrder?.let { state.latestStandardForOrder(it.id) }
-    val smvMin = std?.smv ?: 18.0
+    val smvMin = std?.smv ?: 0.0
     val peakEff = IeFormulaEngine.peakPlanEffByTier(selectedOrder?.complexity, smvMin)
     val directM = IeFormulaEngine.directManpower(operators, helpers)
     val shiftHours = state.activeShift?.netHours ?: 10.0
     val shiftMinutes = IeFormulaEngine.shiftMinutesFromHours(shiftHours)
-    val hourlyTgt = IeFormulaEngine.hourlyTarget(
-        manpower = directM,
-        workingHours = shiftHours,
-        targetEffPct = peakEff,
-        learningCurvePct = 100.0,
-        smvMin = smvMin,
-    ).coerceAtLeast(1)
-    val dailyTgt = IeFormulaEngine.dailyTargetFromMinutes(
+    val dailyTgt = IeFormulaEngine.activeLineDailyTarget(
+        hasAllocation = isAllocatedToLine && smvMin > 0.0,
         manpower = directM,
         shiftMinutes = shiftMinutes,
         targetEffPct = peakEff,
         smvMin = smvMin,
         learningCurvePct = 100.0,
-    ).coerceAtLeast(1)
+    )
+    val hourlyTgt = if (dailyTgt > 0) {
+        IeFormulaEngine.hourlyTarget(
+            manpower = directM,
+            workingHours = shiftHours,
+            targetEffPct = peakEff,
+            learningCurvePct = 100.0,
+            smvMin = smvMin,
+        )
+    } else 0
 
-    val activeTarget = if (isFullDayMode) dailyTgt else hourlyTgt
     val effectiveSlot = if (isFullDayMode) IeFormulaEngine.FULL_DAY_SLOT else hourSlot
-    val achPct = (goodQty.toDouble() / activeTarget.toDouble()) * 100.0
-    val achLevel = IeFormulaEngine.achievementLevel(achPct)
+    val currentHrIdx = IeFormulaEngine.shiftHourIndex(hourSlot) ?: 1
+    val earlierLoggedQty = remember(state.production, selectedLine?.id, selectedOrder?.id, state.selectedDateIso, hourSlot, isFullDayMode) {
+        if (isFullDayMode || selectedLine == null || selectedOrder == null) 0
+        else state.production
+            .filter { p ->
+                p.lineId == selectedLine.id &&
+                    p.orderStyleId == selectedOrder.id &&
+                    p.dateIso == state.selectedDateIso &&
+                    p.hourSlot != IeFormulaEngine.FULL_DAY_SLOT &&
+                    p.hourSlot != "DAY-TOTAL" &&
+                    p.hourSlot != hourSlot &&
+                    (IeFormulaEngine.shiftHourIndex(p.hourSlot) ?: Int.MAX_VALUE) <= currentHrIdx
+            }
+            .sumOf { it.goodQty }
+    }
+    val cumRes = if (dailyTgt > 0) {
+        if (isFullDayMode) {
+            IeFormulaEngine.hourlyCumulativeVariance(
+                cumActualUpToHour = goodQty,
+                perHourTarget = hourlyTgt,
+                hourSlot = IeFormulaEngine.FULL_DAY_SLOT,
+                dailyCap = dailyTgt,
+            )
+        } else {
+            IeFormulaEngine.hourlyCumulativeVariance(
+                cumActualUpToHour = earlierLoggedQty + goodQty,
+                perHourTarget = hourlyTgt,
+                hourSlot = hourSlot,
+                dailyCap = dailyTgt,
+            )
+        }
+    } else null
+    val achPct = cumRes?.achievementPct
+    val achLevel = achPct?.let { IeFormulaEngine.achievementLevel(it) }
 
     val recentLogs = remember(state.production, selectedLine?.id, state.selectedDateIso) {
         state.production
@@ -163,19 +198,32 @@ fun FloorEntryScreen(
         }
 
         val formPanel: @Composable (Modifier) -> Unit = { mod ->
+            val subtitleText = when {
+                dailyTgt <= 0 -> "Idle line · No target (allocate a style in Line Loading first)"
+                isFullDayMode && cumRes != null -> {
+                    val vLabel = if (cumRes.variance >= 0) "+${cumRes.variance}" else "${cumRes.variance}"
+                    "Daily target: $dailyTgt pcs (${shiftHours}h) · Var: $vLabel pcs · M=$directM ($operators+$helpers)"
+                }
+                cumRes != null -> {
+                    val vLabel = if (cumRes.variance >= 0) "+${cumRes.variance}" else "${cumRes.variance}"
+                    "Hr ${cumRes.hourNumber ?: 1} Cum: ${cumRes.cumActual}/${cumRes.cumTarget} pcs ($vLabel) · $hourlyTgt/hr · M=$directM"
+                }
+                else -> "M=$directM ($operators op + $helpers hlp)"
+            }
             ErpPanel(
                 title = if (isFullDayMode) "Log Daily Total (FULL_DAY)" else "Log Hour Output",
-                subtitle = if (isFullDayMode) {
-                    "Daily target: $dailyTgt pcs (${shiftHours}h) · M=$directM ($operators op + $helpers hlp)"
-                } else {
-                    "Hourly target: $hourlyTgt pcs/hr · M=$directM ($operators op + $helpers hlp)"
-                },
+                subtitle = subtitleText,
                 modifier = mod,
                 headerAction = {
-                    val (bg, fg, label) = when (achLevel) {
-                        IeFormulaEngine.AchievementLevel.GREEN -> Triple(StatusSuccessBg, StatusSuccessText, "${FormatUtils.pct(achPct, 0)} Green")
-                        IeFormulaEngine.AchievementLevel.AMBER -> Triple(StatusWarningBg, StatusWarningText, "${FormatUtils.pct(achPct, 0)} Amber")
-                        IeFormulaEngine.AchievementLevel.RED -> Triple(StatusDangerBg, StatusDangerText, "${FormatUtils.pct(achPct, 0)} Deficit")
+                    val (bg, fg, label) = if (achLevel == null || achPct == null || cumRes == null) {
+                        Triple(SurfaceSubtle, InkMuted, "No target")
+                    } else {
+                        val vTag = if (cumRes.variance >= 0) "+${cumRes.variance}" else "${cumRes.variance}"
+                        when (achLevel) {
+                            IeFormulaEngine.AchievementLevel.GREEN -> Triple(StatusSuccessBg, StatusSuccessText, "${FormatUtils.pct(achPct, 0)} ($vTag)")
+                            IeFormulaEngine.AchievementLevel.AMBER -> Triple(StatusWarningBg, StatusWarningText, "${FormatUtils.pct(achPct, 0)} ($vTag)")
+                            IeFormulaEngine.AchievementLevel.RED -> Triple(StatusDangerBg, StatusDangerText, "${FormatUtils.pct(achPct, 0)} ($vTag)")
+                        }
                     }
                     Box(
                         modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(bg).padding(horizontal = 10.dp, vertical = 4.dp),

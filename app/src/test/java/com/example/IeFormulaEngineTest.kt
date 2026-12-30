@@ -193,4 +193,114 @@ class IeFormulaEngineTest {
         assertEquals("In Planning", IeFormulaEngine.deriveOrderStatus(10_000, 120, plansCount = 0, hasOperations = true, hasApprovedStandard = true))
         assertEquals("Completed", IeFormulaEngine.deriveOrderStatus(10_000, 10_000, plansCount = 1, hasOperations = true, hasApprovedStandard = true))
     }
+
+    @Test
+    fun testPhase4_alertsIdleAndHourlyCumulativeVariance() {
+        // 1. Idle lines have 0 target
+        assertEquals(
+            0,
+            IeFormulaEngine.activeLineDailyTarget(
+                hasAllocation = false,
+                manpower = 35,
+                shiftMinutes = 600.0,
+                targetEffPct = 55.0,
+                smvMin = 16.5,
+            ),
+        )
+        assertEquals(
+            700,
+            IeFormulaEngine.activeLineDailyTarget(
+                hasAllocation = true,
+                manpower = 35,
+                shiftMinutes = 600.0,
+                targetEffPct = 55.0,
+                smvMin = 16.5,
+            ),
+        )
+
+        // 2. Hourly variance compares cumulative actual vs cumulative target up to that hour
+        assertEquals(1, IeFormulaEngine.shiftHourIndex("08:00-09:00"))
+        assertEquals(3, IeFormulaEngine.shiftHourIndex("10:00-11:00"))
+        assertEquals(5, IeFormulaEngine.shiftHourIndex("13:00-14:00")) // lunch 12-13 skipped
+        assertEquals(null, IeFormulaEngine.shiftHourIndex(IeFormulaEngine.FULL_DAY_SLOT))
+
+        val hr3 = IeFormulaEngine.hourlyCumulativeVariance(
+            cumActualUpToHour = 195,
+            perHourTarget = 70,
+            hourSlot = "10:00-11:00",
+            dailyCap = 700,
+        )
+        assertEquals(3, hr3.hourNumber)
+        assertEquals(210, hr3.cumTarget)
+        assertEquals(-15, hr3.variance)
+        assertEquals(92.857, hr3.achievementPct ?: 0.0, 0.01)
+
+        val hr5 = IeFormulaEngine.hourlyCumulativeVariance(
+            cumActualUpToHour = 365,
+            perHourTarget = 70,
+            hourSlot = "13:00-14:00",
+            dailyCap = 700,
+        )
+        assertEquals(5, hr5.hourNumber)
+        assertEquals(350, hr5.cumTarget)
+        assertEquals(15, hr5.variance)
+
+        // 3. Red alerts for unallocated or late-risk orders near ex-factory date
+        val unallocNear = IeFormulaEngine.evaluateOrderExFactoryRisk(
+            orderQty = 14_000,
+            allocatedQty = 0,
+            producedQty = 0,
+            status = "In Planning",
+            exFactoryIso = "2027-01-04",
+            asOfIso = "2026-12-30",
+        )
+        assertTrue(unallocNear.isRedAlert)
+        assertEquals(IeFormulaEngine.OrderDeliveryRiskCode.UNALLOCATED_NEAR_EX_FACTORY, unallocNear.code)
+
+        val latePlan = IeFormulaEngine.evaluateOrderExFactoryRisk(
+            orderQty = 10_000,
+            allocatedQty = 10_000,
+            producedQty = 0,
+            status = "Planned",
+            exFactoryIso = "2027-01-06",
+            asOfIso = "2026-12-30",
+            maxProjectedEndIso = "2027-01-12",
+        )
+        assertTrue(latePlan.isRedAlert)
+        assertEquals(IeFormulaEngine.OrderDeliveryRiskCode.LATE_PLAN, latePlan.code)
+
+        val overdue = IeFormulaEngine.evaluateOrderExFactoryRisk(
+            orderQty = 8_500,
+            allocatedQty = 0,
+            producedQty = 0,
+            status = "Open",
+            exFactoryIso = "2026-12-20",
+            asOfIso = "2026-12-30",
+        )
+        assertTrue(overdue.isRedAlert)
+        assertEquals(IeFormulaEngine.OrderDeliveryRiskCode.OVERDUE, overdue.code)
+
+        val unallocFar = IeFormulaEngine.evaluateOrderExFactoryRisk(
+            orderQty = 9_000,
+            allocatedQty = 0,
+            producedQty = 0,
+            status = "Open",
+            exFactoryIso = "2027-02-20",
+            asOfIso = "2026-12-30",
+        )
+        assertFalse(unallocFar.isRedAlert)
+        assertEquals(IeFormulaEngine.OrderDeliveryRiskCode.UNALLOCATED, unallocFar.code)
+
+        val scheduledNoOutput = IeFormulaEngine.evaluateOrderExFactoryRisk(
+            orderQty = 9_000,
+            allocatedQty = 9_000,
+            producedQty = 0,
+            status = "Planned",
+            exFactoryIso = "2027-01-25",
+            asOfIso = "2026-12-30",
+            maxProjectedEndIso = "2027-01-20",
+        )
+        assertFalse(scheduledNoOutput.isRedAlert)
+        assertEquals("Scheduled", scheduledNoOutput.label)
+    }
 }

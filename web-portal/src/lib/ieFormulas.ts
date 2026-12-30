@@ -716,6 +716,245 @@ export function computeMachinePoolStatus(params: {
   };
 }
 
+// =============================================================================
+// Phase 4: Alerts, Idle Line Target & Cumulative Hourly Variance (Shared Rules)
+// =============================================================================
+
+export const EX_FACTORY_ALERT_WORKING_DAYS = 14;
+
+export const STANDARD_HOUR_SLOTS = [
+  '08:00-09:00',
+  '09:00-10:00',
+  '10:00-11:00',
+  '11:00-12:00',
+  '13:00-14:00',
+  '14:00-15:00',
+  '15:00-16:00',
+  '16:00-17:00',
+  '17:00-18:00',
+  '18:00-19:00',
+] as const;
+
+/**
+ * Maps an hourly slot string (e.g. '10:00-11:00') to its 1-based working hour number
+ * within the shift (1..10, skipping lunch 12:00-13:00).
+ * Returns null for FULL_DAY / DAY-TOTAL slots.
+ */
+export function shiftHourIndex(hourSlot: string): number | null {
+  if (isFullDaySlot(hourSlot)) return null;
+  const normalized = hourSlot.trim();
+  const idx = STANDARD_HOUR_SLOTS.indexOf(normalized as (typeof STANDARD_HOUR_SLOTS)[number]);
+  if (idx >= 0) return idx + 1;
+  const match = normalized.match(/^(\d{1,2}):\d{2}/);
+  if (!match) return 1;
+  const startHr = Number(match[1]);
+  if (!Number.isFinite(startHr)) return 1;
+  if (startHr < 8) return 1;
+  if (startHr <= 11) return startHr - 7;
+  if (startHr === 12) return 4;
+  return Math.max(1, startHr - 8);
+}
+
+/**
+ * Cumulative target up to the given working hour slot:
+ *   - Idle / unallocated lines (perHourTarget <= 0) => 0
+ *   - FULL_DAY slot => dailyCap (or perHourTarget * 10)
+ *   - Hourly slot (Hour N) => min(dailyCap, perHourTarget * N)
+ */
+export function cumulativeHourlyTarget(
+  perHourTarget: number,
+  hourSlot: string,
+  dailyCap?: number,
+): number {
+  if (perHourTarget <= 0) return 0;
+  if (isFullDaySlot(hourSlot)) {
+    return dailyCap !== undefined && dailyCap > 0 ? dailyCap : perHourTarget * 10;
+  }
+  const hrIdx = shiftHourIndex(hourSlot) ?? 1;
+  const cum = perHourTarget * hrIdx;
+  if (dailyCap !== undefined && dailyCap > 0) {
+    return Math.min(dailyCap, cum);
+  }
+  return cum;
+}
+
+export interface HourlyCumulativeVarianceResult {
+  hourNumber: number | null;
+  cumActual: number;
+  cumTarget: number;
+  variance: number;
+  achievementPct: number | null;
+}
+
+/**
+ * Computes hourly variance by comparing cumulative actual output up to that hour
+ * against cumulative target up to that hour.
+ */
+export function hourlyCumulativeVariance(params: {
+  cumActualUpToHour: number;
+  perHourTarget: number;
+  hourSlot: string;
+  dailyCap?: number;
+}): HourlyCumulativeVarianceResult {
+  const hourNumber = shiftHourIndex(params.hourSlot);
+  const cumTarget = cumulativeHourlyTarget(params.perHourTarget, params.hourSlot, params.dailyCap);
+  const cumActual = Math.max(0, params.cumActualUpToHour);
+  const variance = cumActual - cumTarget;
+  const achievementPct = cumTarget > 0 ? (cumActual / cumTarget) * 100 : null;
+  return { hourNumber, cumActual, cumTarget, variance, achievementPct };
+}
+
+/** Idle lines (no allocated plan) MUST have 0 target. */
+export function activeLineDailyTarget(params: {
+  hasAllocation: boolean;
+  manpower: number;
+  workingHours: number;
+  targetEffPct: number;
+  curvePct: number;
+  smvMin: number;
+}): number {
+  if (!params.hasAllocation) return 0;
+  return dailyTarget(
+    params.manpower,
+    params.workingHours,
+    params.targetEffPct,
+    params.curvePct,
+    params.smvMin,
+  );
+}
+
+export type OrderDeliveryRiskCode =
+  | 'COMPLETED'
+  | 'OVERDUE'
+  | 'LATE_PLAN'
+  | 'UNALLOCATED_NEAR_EX_FACTORY'
+  | 'PARTIAL_UNALLOCATED_NEAR_EX_FACTORY'
+  | 'UNALLOCATED'
+  | 'ON_SCHEDULE';
+
+export interface OrderExFactoryRisk {
+  code: OrderDeliveryRiskCode;
+  isRedAlert: boolean;
+  label: string;
+  reason: string;
+  workingDaysLeft: number;
+  unallocatedQty: number;
+}
+
+/**
+ * Evaluates ex-factory delivery risk for an order:
+ * Triggers a RED alert when an incomplete order is:
+ *  1. Past ex-factory date (OVERDUE),
+ *  2. Allocated with projected finish > ex-factory date (LATE_PLAN),
+ *  3. Unallocated or partially unallocated within EX_FACTORY_ALERT_WORKING_DAYS (14 wd) of ex-factory.
+ */
+export function evaluateOrderExFactoryRisk(params: {
+  orderQty: number;
+  allocatedQty: number;
+  producedQty: number;
+  status: string;
+  exFactoryIso: string;
+  asOfIso: string;
+  maxProjectedEndIso?: string | null;
+  holidays: Set<string>;
+  nearThresholdWorkingDays?: number;
+}): OrderExFactoryRisk {
+  const {
+    orderQty,
+    allocatedQty,
+    producedQty,
+    status,
+    exFactoryIso,
+    asOfIso,
+    maxProjectedEndIso,
+    holidays,
+    nearThresholdWorkingDays = EX_FACTORY_ALERT_WORKING_DAYS,
+  } = params;
+
+  const unallocatedQty = Math.max(0, orderQty - Math.max(0, allocatedQty));
+  const isCompleted = status === 'Completed' || (orderQty > 0 && producedQty >= orderQty);
+
+  const isOverdue = exFactoryIso < asOfIso;
+  const workingDaysLeft = isOverdue
+    ? -workingDaysBetweenIso(exFactoryIso, asOfIso, holidays)
+    : workingDaysBetweenIso(asOfIso, exFactoryIso, holidays);
+
+  if (isCompleted) {
+    return {
+      code: 'COMPLETED',
+      isRedAlert: false,
+      label: 'Completed',
+      reason: 'Order completed',
+      workingDaysLeft,
+      unallocatedQty: 0,
+    };
+  }
+
+  if (isOverdue) {
+    return {
+      code: 'OVERDUE',
+      isRedAlert: true,
+      label: 'Overdue',
+      reason: `Ex-factory ${exFactoryIso} passed (${Math.abs(workingDaysLeft)} wd overdue)${allocatedQty <= 0 ? ' · Unallocated' : ''}.`,
+      workingDaysLeft,
+      unallocatedQty,
+    };
+  }
+
+  if (maxProjectedEndIso && maxProjectedEndIso > exFactoryIso) {
+    return {
+      code: 'LATE_PLAN',
+      isRedAlert: true,
+      label: 'Late Risk',
+      reason: `Projected finish ${maxProjectedEndIso} exceeds ex-factory ${exFactoryIso}.`,
+      workingDaysLeft,
+      unallocatedQty,
+    };
+  }
+
+  if (allocatedQty <= 0 && workingDaysLeft <= nearThresholdWorkingDays) {
+    return {
+      code: 'UNALLOCATED_NEAR_EX_FACTORY',
+      isRedAlert: true,
+      label: 'Unallocated Risk',
+      reason: `Unallocated with only ${workingDaysLeft} working day(s) left before ex-factory ${exFactoryIso}.`,
+      workingDaysLeft,
+      unallocatedQty,
+    };
+  }
+
+  if (allocatedQty > 0 && unallocatedQty > 0 && workingDaysLeft <= nearThresholdWorkingDays) {
+    return {
+      code: 'PARTIAL_UNALLOCATED_NEAR_EX_FACTORY',
+      isRedAlert: true,
+      label: 'Partial Unalloc Risk',
+      reason: `${fmtInt(unallocatedQty)} pcs still unallocated with ${workingDaysLeft} working day(s) to ex-factory ${exFactoryIso}.`,
+      workingDaysLeft,
+      unallocatedQty,
+    };
+  }
+
+  if (allocatedQty <= 0) {
+    return {
+      code: 'UNALLOCATED',
+      isRedAlert: false,
+      label: 'Unallocated',
+      reason: `Not yet allocated to a sewing line (${workingDaysLeft} wd left).`,
+      workingDaysLeft,
+      unallocatedQty,
+    };
+  }
+
+  return {
+    code: 'ON_SCHEDULE',
+    isRedAlert: false,
+    label: producedQty > 0 ? 'On Track' : 'Scheduled',
+    reason: `Allocated within ex-factory ${exFactoryIso} (${workingDaysLeft} wd left).`,
+    workingDaysLeft,
+    unallocatedQty,
+  };
+}
+
 export const fmtInt = (n: number) => Math.round(n).toLocaleString('en-US');
 export const fmtNum = (n: number, d = 2) => n.toFixed(d);
 export const fmtPct = (n: number, d = 1) => `${n.toFixed(d)}%`;

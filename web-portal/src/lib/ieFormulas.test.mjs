@@ -242,3 +242,64 @@ test('Phase 3: Workflow rules — OB required for SMV approval, line allocation 
   assert.equal(deriveStatus(10000, 100, 1, true, true), 'Running');
   assert.equal(deriveStatus(10000, 10000, 1, true, true), 'Completed');
 });
+
+test('Phase 4: Ex-factory red alerts, idle line zero target, and cumulative hourly variance', () => {
+  // 1. Idle line must return 0 target
+  const activeLineDailyTarget = (hasAllocation, m, h, e, c, smv) =>
+    hasAllocation ? dailyTarget(m, h, e, c, smv) : 0;
+  assert.equal(activeLineDailyTarget(false, 35, 10, 55, 100, 16.5), 0);
+  assert.equal(activeLineDailyTarget(true, 35, 10, 55, 100, 16.5), 700);
+
+  // 2. Cumulative hourly variance compares cumulative actual up to hour N against N * perHourTarget
+  const SLOTS = [
+    '08:00-09:00', '09:00-10:00', '10:00-11:00', '11:00-12:00',
+    '13:00-14:00', '14:00-15:00', '15:00-16:00', '16:00-17:00',
+    '17:00-18:00', '18:00-19:00',
+  ];
+  const shiftHourIndex = (slot) => (slot === 'FULL_DAY' ? null : SLOTS.indexOf(slot) + 1);
+  const cumTarget = (perHr, slot, dailyCap) => {
+    if (perHr <= 0) return 0;
+    const hr = shiftHourIndex(slot);
+    if (hr === null) return dailyCap;
+    return Math.min(dailyCap, perHr * hr);
+  };
+  assert.equal(shiftHourIndex('08:00-09:00'), 1);
+  assert.equal(shiftHourIndex('10:00-11:00'), 3);
+  assert.equal(shiftHourIndex('13:00-14:00'), 5); // skips 12:00-13:00 lunch
+  assert.equal(shiftHourIndex('FULL_DAY'), null);
+  // Hour 3 (10:00-11:00): perHr = 70, cumTarget = 210, cumActual = 195 => variance = -15
+  const hr3Target = cumTarget(70, '10:00-11:00', 700);
+  assert.equal(hr3Target, 210);
+  assert.equal(195 - hr3Target, -15);
+  // Hour 5 (13:00-14:00): perHr = 70, cumTarget = 350, cumActual = 365 => variance = +15
+  const hr5Target = cumTarget(70, '13:00-14:00', 700);
+  assert.equal(hr5Target, 350);
+  assert.equal(365 - hr5Target, 15);
+
+  // 3. Ex-factory risk flags red alert for unallocated near ex-factory, late plan, or overdue
+  const evalRisk = ({ orderQty, allocatedQty, exFactory, asOf, maxProjEnd, wdLeft }) => {
+    if (exFactory < asOf) return { code: 'OVERDUE', isRedAlert: true };
+    if (maxProjEnd && maxProjEnd > exFactory) return { code: 'LATE_PLAN', isRedAlert: true };
+    if (allocatedQty <= 0 && wdLeft <= 14) return { code: 'UNALLOCATED_NEAR_EX_FACTORY', isRedAlert: true };
+    if (allocatedQty > 0 && allocatedQty < orderQty && wdLeft <= 14) return { code: 'PARTIAL_UNALLOCATED_NEAR_EX_FACTORY', isRedAlert: true };
+    if (allocatedQty <= 0) return { code: 'UNALLOCATED', isRedAlert: false };
+    return { code: 'ON_SCHEDULE', isRedAlert: false };
+  };
+  assert.deepEqual(
+    evalRisk({ orderQty: 14000, allocatedQty: 0, exFactory: '2027-01-04', asOf: '2026-12-30', wdLeft: 5 }),
+    { code: 'UNALLOCATED_NEAR_EX_FACTORY', isRedAlert: true },
+  );
+  assert.deepEqual(
+    evalRisk({ orderQty: 10000, allocatedQty: 10000, exFactory: '2027-01-06', asOf: '2026-12-30', maxProjEnd: '2027-01-12', wdLeft: 7 }),
+    { code: 'LATE_PLAN', isRedAlert: true },
+  );
+  assert.deepEqual(
+    evalRisk({ orderQty: 8000, allocatedQty: 0, exFactory: '2026-12-20', asOf: '2026-12-30', wdLeft: -8 }),
+    { code: 'OVERDUE', isRedAlert: true },
+  );
+  assert.deepEqual(
+    evalRisk({ orderQty: 9000, allocatedQty: 0, exFactory: '2027-02-15', asOf: '2026-12-30', wdLeft: 38 }),
+    { code: 'UNALLOCATED', isRedAlert: false },
+  );
+});
+

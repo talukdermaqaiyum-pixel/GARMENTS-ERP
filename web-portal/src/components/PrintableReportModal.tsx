@@ -66,6 +66,7 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
       return {
         lineCode: line.code,
         avgM,
+        totalHrs,
         good,
         npt,
         grossEff: grossEfficiencyPct(earned, gross),
@@ -78,9 +79,9 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
   const prodTotals = useMemo(() => {
     const totalGood = prodSummary.reduce((s, r) => s + r.good, 0);
     const totalNpt = prodSummary.reduce((s, r) => s + r.npt, 0);
-    const active = prodSummary.filter((r) => r.good > 0);
+    const active = prodSummary.filter((r) => r.totalHrs > 0);
     const avgNetEff = active.length > 0 ? active.reduce((s, r) => s + r.netEff, 0) / active.length : 0;
-    return { totalGood, totalNpt, avgNetEff };
+    return { totalGood, totalNpt, avgNetEff, activeCount: active.length };
   }, [prodSummary]);
 
   const catchUpRows = useMemo(() => {
@@ -298,7 +299,8 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
                   1. Daily Sewing Production &amp; Efficiency ({reportDate})
                 </h4>
                 <span className="tnum text-xs font-bold text-slate-700">
-                  Total Output: {fmtInt(prodTotals.totalGood)} pcs · Avg Net Eff: {fmtPct(prodTotals.avgNetEff)} · NPT: {prodTotals.totalNpt}m
+                  Total Output: {prodTotals.activeCount > 0 ? `${fmtInt(prodTotals.totalGood)} pcs` : 'No data'} · Avg Net Eff:{' '}
+                  {prodTotals.activeCount > 0 ? fmtPct(prodTotals.avgNetEff) : 'No data'} · NPT: {prodTotals.totalNpt}m
                 </span>
               </div>
               <table className="w-full border-collapse border border-slate-300 text-left text-[11px]">
@@ -317,11 +319,17 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
                     <tr key={r.lineCode}>
                       <td className="border border-slate-300 px-2.5 py-1.5 font-bold">Line {r.lineCode}</td>
                       <td className="tnum border border-slate-300 px-2.5 py-1.5 text-right">{fmtNum(r.avgM, 1)}</td>
-                      <td className="tnum border border-slate-300 px-2.5 py-1.5 text-right font-bold">{fmtInt(r.good)}</td>
-                      <td className="tnum border border-slate-300 px-2.5 py-1.5 text-right">{fmtPct(r.grossEff)}</td>
-                      <td className="tnum border border-slate-300 px-2.5 py-1.5 text-right font-bold">{fmtPct(r.netEff)}</td>
+                      <td className="tnum border border-slate-300 px-2.5 py-1.5 text-right font-bold">
+                        {r.totalHrs > 0 ? fmtInt(r.good) : 'No data'}
+                      </td>
                       <td className="tnum border border-slate-300 px-2.5 py-1.5 text-right">
-                        {r.npt}m ({fmtPct(r.nptP)})
+                        {r.totalHrs > 0 ? fmtPct(r.grossEff) : 'No data'}
+                      </td>
+                      <td className="tnum border border-slate-300 px-2.5 py-1.5 text-right font-bold">
+                        {r.totalHrs > 0 ? fmtPct(r.netEff) : 'No data'}
+                      </td>
+                      <td className="tnum border border-slate-300 px-2.5 py-1.5 text-right">
+                        {r.totalHrs > 0 ? `${r.npt}m (${fmtPct(r.nptP)})` : 'No data'}
                       </td>
                     </tr>
                   ))}
@@ -381,20 +389,26 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
               <div className="grid grid-cols-4 gap-2 text-center text-[11px]">
                 <div className="rounded border border-slate-300 p-2">
                   <div className="text-[10px] text-slate-500">Checked</div>
-                  <div className="tnum font-extrabold text-slate-900">{fmtInt(qcSummary.checked)} pcs</div>
+                  <div className="tnum font-extrabold text-slate-900">
+                    {qcSummary.checked > 0 ? `${fmtInt(qcSummary.checked)} pcs` : 'No data'}
+                  </div>
                 </div>
                 <div className="rounded border border-slate-300 p-2">
                   <div className="text-[10px] text-slate-500">RFT %</div>
-                  <div className="tnum font-extrabold text-emerald-700">{qcSummary.checked ? fmtPct(qcSummary.rft) : '—'}</div>
+                  <div className="tnum font-extrabold text-emerald-700">
+                    {qcSummary.checked > 0 ? fmtPct(qcSummary.rft) : 'No data'}
+                  </div>
                 </div>
                 <div className="rounded border border-slate-300 p-2">
                   <div className="text-[10px] text-slate-500">DHU %</div>
-                  <div className="tnum font-extrabold text-amber-700">{qcSummary.checked ? fmtPct(qcSummary.dhu, 2) : '—'}</div>
+                  <div className="tnum font-extrabold text-amber-700">
+                    {qcSummary.checked > 0 ? fmtPct(qcSummary.dhu, 2) : 'No data'}
+                  </div>
                 </div>
                 <div className="rounded border border-slate-300 p-2">
                   <div className="text-[10px] text-slate-500">Alter / Reject</div>
                   <div className="tnum font-extrabold text-slate-900">
-                    {qcSummary.alter} / {qcSummary.reject}
+                    {qcSummary.checked > 0 ? `${qcSummary.alter} / ${qcSummary.reject}` : 'No data'}
                   </div>
                 </div>
               </div>

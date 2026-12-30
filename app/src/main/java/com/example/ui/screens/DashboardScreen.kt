@@ -123,14 +123,94 @@ fun DashboardScreen(
 
     val activePlans = state.plans.filter { it.lineId in lineIds }
     val avgUtil = if (activePlans.isEmpty()) 0.0 else activePlans.map { it.utilizationPct }.average()
-    val latePlans = activePlans.filter { plan ->
-        val ord = state.orders.firstOrNull { it.id == plan.orderStyleId }
-        ord != null && plan.projectedEndIso > ord.exFactoryIso
-    }
     val overbookedPlans = activePlans.filter { it.utilizationPct > 100.0 }
+
+    val orderRisks = remember(state.orders, state.plans, state.production, state.selectedDateIso, state.holidayDates) {
+        state.orders.associate { o ->
+            val ordPlans = state.plans.filter { it.orderStyleId == o.id }
+            val allocatedQty = ordPlans.sumOf { it.qty }
+            val maxProjectedEnd = ordPlans.maxOfOrNull { it.projectedEndIso }
+            val producedQty = state.production
+                .filter { it.orderStyleId == o.id && it.hourSlot != "DAY-TOTAL" }
+                .sumOf { it.goodQty }
+            o.id to IeFormulaEngine.evaluateOrderExFactoryRisk(
+                orderQty = o.qty,
+                allocatedQty = allocatedQty,
+                producedQty = producedQty,
+                status = o.status,
+                exFactoryIso = o.exFactoryIso,
+                asOfIso = state.selectedDateIso,
+                maxProjectedEndIso = maxProjectedEnd,
+                holidays = state.holidayDates,
+            )
+        }
+    }
+    val redRiskOrders = remember(state.orders, orderRisks) {
+        state.orders.mapNotNull { o ->
+            val r = orderRisks[o.id]
+            if (r != null && r.isRedAlert) o to r else null
+        }
+    }
+
+    val hasTodayProd = todayProd.isNotEmpty()
+    val hasTodayQc = totalChecked > 0
+    val hasActivePlans = activePlans.isNotEmpty()
+
+    // Real last 6 working days Actual vs Target (no hardcoded dummy points!)
+    val trendSeries = remember(state.selectedDateIso, state.holidayDates, state.production, activePlans, state.lines, state.orders, state.standards, state.shifts, lineIds) {
+        val workingDates = mutableListOf<String>()
+        var cursor = state.selectedDateIso
+        var guard = 0
+        while (workingDates.size < 6 && guard < 45) {
+            if (ErpDate.isWorkingDay(cursor, state.holidayDates)) {
+                workingDates.add(0, cursor)
+            }
+            cursor = ErpDate.addDays(cursor, -1)
+            guard++
+        }
+        val targetByDate = mutableMapOf<String, Int>()
+        activePlans.forEach { plan ->
+            val line = state.lines.firstOrNull { it.id == plan.lineId }
+            val ord = state.orders.firstOrNull { it.id == plan.orderStyleId }
+            val std = state.standards.firstOrNull { it.id == plan.standardId }
+                ?: state.latestStandardForOrder(plan.orderStyleId)
+            val smv = std?.smv ?: return@forEach
+            val manpower = IeFormulaEngine.directManpower(line?.stdOperators ?: 30, line?.stdHelpers ?: 5)
+            val planShiftHrs = state.shifts.firstOrNull { it.id == plan.shiftId }?.netHours ?: shiftHours
+            val peakEff = IeFormulaEngine.peakPlanEffByTier(ord?.complexity, smv)
+            val curve = IeFormulaEngine.newStylePlanningLadder(smv)
+            val ramp = IeFormulaEngine.calculateRampUp(
+                orderQty = plan.qty,
+                manpower = manpower,
+                workingHours = planShiftHrs,
+                targetEffPct = peakEff,
+                smvMin = smv,
+                learningCurve = curve,
+                startDateIso = plan.startDateIso,
+                holidays = state.holidayDates,
+            )
+            ramp.schedule.forEach { day ->
+                if (day.dateIso in workingDates) {
+                    targetByDate[day.dateIso] = (targetByDate[day.dateIso] ?: 0) + day.plannedPcs
+                }
+            }
+        }
+        val labels = workingDates.map { d ->
+            if (d == state.selectedDateIso) "Today" else "${ErpDate.weekdayShort(d)} ${d.takeLast(2)}"
+        }
+        val actuals = workingDates.map { d ->
+            state.production
+                .filter { it.dateIso == d && it.lineId in lineIds && it.hourSlot != "DAY-TOTAL" }
+                .sumOf { it.goodQty }
+                .toFloat()
+        }
+        val targets = workingDates.map { d -> (targetByDate[d] ?: 0).toFloat() }
+        Triple(labels, actuals, targets)
+    }
 
     val lineEffStats = filteredLines.map { line ->
         val lp = todayProd.filter { it.lineId == line.id }
+        val hasPlan = activePlans.any { it.lineId == line.id }
         val earned = lp.sumOf { e ->
             IeFormulaEngine.earnedMinutes(e.goodQty, state.latestStandardForOrder(e.orderStyleId)?.smv ?: 18.0)
         }
@@ -141,7 +221,7 @@ fun DashboardScreen(
             )
         }
         val net = IeFormulaEngine.netAvailableMinutes(gross, lp.sumOf { it.nptMin.toDouble() })
-        Triple(line, IeFormulaEngine.netEfficiencyPct(earned, net), lp.sumOf { it.goodQty })
+        Triple(line, if (lp.isNotEmpty()) IeFormulaEngine.netEfficiencyPct(earned, net) else null, Triple(lp.sumOf { it.goodQty }, lp.isNotEmpty(), hasPlan))
     }
 
     Column(
@@ -219,8 +299,8 @@ fun DashboardScreen(
             { mod ->
                 KpiCard(
                     label = "Good Output Today",
-                    value = "${FormatUtils.intComma(totalGoodOutput)} pcs",
-                    footnote = "${todayProd.size} hourly slots logged",
+                    value = if (hasTodayProd) "${FormatUtils.intComma(totalGoodOutput)} pcs" else "No data",
+                    footnote = if (hasTodayProd) "${todayProd.size} hourly slots logged" else "No floor logs on ${state.selectedDateIso}",
                     icon = Icons.Filled.Factory,
                     accent = TealPrimary,
                     tint = TealLight,
@@ -230,26 +310,30 @@ fun DashboardScreen(
             { mod ->
                 KpiCard(
                     label = "Net / Gross Efficiency",
-                    value = FormatUtils.pct(netEff),
-                    footnote = "Gross ${FormatUtils.pct(grossEff)} · NPT ${FormatUtils.pct(IeFormulaEngine.nptPct(totalNptMin, totalGrossMin))}",
+                    value = if (hasTodayProd) FormatUtils.pct(netEff) else "No data",
+                    footnote = if (hasTodayProd) {
+                        "Gross ${FormatUtils.pct(grossEff)} · NPT ${FormatUtils.pct(IeFormulaEngine.nptPct(totalNptMin, totalGrossMin))}"
+                    } else {
+                        "No production logs"
+                    },
                     icon = Icons.Filled.Speed,
-                    accent = StatusSuccess,
-                    tint = StatusSuccessBg,
-                    badgeText = if (netEff >= 70.0) "On Target" else "Watch",
-                    badgeTone = if (netEff >= 70.0) PillTone.SUCCESS else PillTone.WARNING,
+                    accent = if (!hasTodayProd) InkMuted else StatusSuccess,
+                    tint = if (!hasTodayProd) SurfaceSubtle else StatusSuccessBg,
+                    badgeText = if (!hasTodayProd) "No data" else if (netEff >= 70.0) "On Target" else "Watch",
+                    badgeTone = if (!hasTodayProd) PillTone.NEUTRAL else if (netEff >= 70.0) PillTone.SUCCESS else PillTone.WARNING,
                     modifier = mod,
                 )
             },
             { mod ->
                 KpiCard(
                     label = "Quality (DHU %)",
-                    value = FormatUtils.pct(dhu, 2),
-                    footnote = "${totalDefects} defects / $totalChecked pcs",
+                    value = if (hasTodayQc) FormatUtils.pct(dhu, 2) else "No data",
+                    footnote = if (hasTodayQc) "$totalDefects defects / $totalChecked pcs" else "No inspections logged",
                     icon = Icons.Filled.CheckCircle,
-                    accent = if (dhu <= 8.0) StatusSuccess else StatusDanger,
-                    tint = if (dhu <= 8.0) StatusSuccessBg else StatusDangerBg,
-                    badgeText = if (dhu <= 8.0) "Good" else "Review",
-                    badgeTone = if (dhu <= 8.0) PillTone.SUCCESS else PillTone.DANGER,
+                    accent = if (!hasTodayQc) InkMuted else if (dhu <= 8.0) StatusSuccess else StatusDanger,
+                    tint = if (!hasTodayQc) SurfaceSubtle else if (dhu <= 8.0) StatusSuccessBg else StatusDangerBg,
+                    badgeText = if (!hasTodayQc) "No data" else if (dhu <= 8.0) "Good" else "Review",
+                    badgeTone = if (!hasTodayQc) PillTone.NEUTRAL else if (dhu <= 8.0) PillTone.SUCCESS else PillTone.DANGER,
                     modifier = mod,
                 )
             },
@@ -257,20 +341,28 @@ fun DashboardScreen(
                 val capStatus = IeFormulaEngine.capacityStatus(avgUtil)
                 KpiCard(
                     label = "Capacity Utilization",
-                    value = FormatUtils.pct(avgUtil),
+                    value = if (hasActivePlans) FormatUtils.pct(avgUtil) else "No data",
                     footnote = "${activePlans.size} active line plans",
                     icon = Icons.Filled.Tune,
-                    accent = if (capStatus == IeFormulaEngine.CapacityStatus.OVERBOOKED) StatusDanger else StatusInfo,
-                    tint = if (capStatus == IeFormulaEngine.CapacityStatus.OVERBOOKED) StatusDangerBg else StatusInfoBg,
-                    badgeText = when (capStatus) {
-                        IeFormulaEngine.CapacityStatus.OVERBOOKED -> "Overbooked"
-                        IeFormulaEngine.CapacityStatus.HIGH_LOADING -> "High Load"
-                        else -> "Open"
+                    accent = if (!hasActivePlans) InkMuted else if (capStatus == IeFormulaEngine.CapacityStatus.OVERBOOKED) StatusDanger else StatusInfo,
+                    tint = if (!hasActivePlans) SurfaceSubtle else if (capStatus == IeFormulaEngine.CapacityStatus.OVERBOOKED) StatusDangerBg else StatusInfoBg,
+                    badgeText = if (!hasActivePlans) {
+                        "No data"
+                    } else {
+                        when (capStatus) {
+                            IeFormulaEngine.CapacityStatus.OVERBOOKED -> "Overbooked"
+                            IeFormulaEngine.CapacityStatus.HIGH_LOADING -> "High Load"
+                            else -> "Open"
+                        }
                     },
-                    badgeTone = when (capStatus) {
-                        IeFormulaEngine.CapacityStatus.OVERBOOKED -> PillTone.DANGER
-                        IeFormulaEngine.CapacityStatus.HIGH_LOADING -> PillTone.WARNING
-                        else -> PillTone.SUCCESS
+                    badgeTone = if (!hasActivePlans) {
+                        PillTone.NEUTRAL
+                    } else {
+                        when (capStatus) {
+                            IeFormulaEngine.CapacityStatus.OVERBOOKED -> PillTone.DANGER
+                            IeFormulaEngine.CapacityStatus.HIGH_LOADING -> PillTone.WARNING
+                            else -> PillTone.SUCCESS
+                        }
                     },
                     modifier = mod,
                 )
@@ -294,9 +386,11 @@ fun DashboardScreen(
 
         // Chart + Alerts section
         val chartPanel: @Composable (Modifier) -> Unit = { mod ->
+            val (trendDays, trendActuals, trendTargets) = trendSeries
+            val hasTrendData = trendActuals.any { it > 0f } || trendTargets.any { it > 0f }
             ErpPanel(
-                title = "Output vs Target (Mon – Sat)",
-                subtitle = "Friday excluded automatically per Bangladesh factory calendar",
+                title = "Output vs Target (Last 6 Working Days)",
+                subtitle = "Live from active plans & floor logs (Fridays & holidays excluded)",
                 modifier = mod,
                 headerAction = {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -305,27 +399,48 @@ fun DashboardScreen(
                     }
                 },
             ) {
-                OutputTrendChart(
-                    days = listOf("Mon", "Tue", "Wed", "Thu", "Sat", "Today"),
-                    actuals = listOf(2890f, 3040f, 2970f, 3160f, 3120f, totalGoodOutput.coerceAtLeast(1800).toFloat()),
-                    targets = listOf(3100f, 3100f, 3150f, 3200f, 3200f, 3264f),
-                    modifier = Modifier.fillMaxWidth().height(190.dp),
-                )
+                if (hasTrendData) {
+                    OutputTrendChart(
+                        days = trendDays,
+                        actuals = trendActuals,
+                        targets = trendTargets,
+                        modifier = Modifier.fillMaxWidth().height(190.dp),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SurfaceSubtle),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("No data", style = MaterialTheme.typography.titleSmall, color = InkSecondary)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Allocate sewing lines or log floor output to view trend.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InkMuted,
+                            )
+                        }
+                    }
+                }
             }
         }
 
         val alertsPanel: @Composable (Modifier) -> Unit = { mod ->
             ErpPanel(
                 title = "Operational Alerts & Shipment Risk",
-                subtitle = "Computed live from plans, SMV approvals, and sync queue",
+                subtitle = "Computed live from ex-factory dates, line plans, SMV approvals & sync queue",
                 modifier = mod,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (latePlans.isNotEmpty()) {
-                        latePlans.forEach { p ->
+                    if (redRiskOrders.isNotEmpty()) {
+                        redRiskOrders.forEach { (ord, risk) ->
                             ErpAlertBanner(
-                                title = "Ex-factory Risk · ${p.styleCode} (Line ${p.lineCode})",
-                                message = "Projected end ${p.projectedEndIso} exceeds ex-factory date. Review catch-up target or OT shift.",
+                                title = "${risk.label} · ${ord.styleId} (${ord.buyer})",
+                                message = risk.reason,
                                 tone = PillTone.DANGER,
                             )
                         }
@@ -354,11 +469,15 @@ fun DashboardScreen(
                             tone = if (state.conflictCount > 0) PillTone.DANGER else PillTone.WARNING,
                         )
                     }
-                    if (latePlans.isEmpty() && overbookedPlans.isEmpty() && draftCount == 0 && state.pendingSyncCount == 0) {
+                    if (redRiskOrders.isEmpty() && overbookedPlans.isEmpty() && draftCount == 0 && state.pendingSyncCount == 0) {
                         ErpAlertBanner(
-                            title = "All Lines Operating Smoothly",
-                            message = "No delayed shipments, overbooking alerts, or pending offline conflicts.",
-                            tone = PillTone.SUCCESS,
+                            title = if (hasActivePlans || hasTodayProd) "No Critical Alerts" else "No data",
+                            message = if (hasActivePlans || hasTodayProd) {
+                                "No unallocated near-ex-factory orders, late schedules, or pending conflicts."
+                            } else {
+                                "No active line plans or floor logs recorded yet."
+                            },
+                            tone = if (hasActivePlans || hasTodayProd) PillTone.SUCCESS else PillTone.NEUTRAL,
                         )
                     }
                 }
@@ -383,13 +502,8 @@ fun DashboardScreen(
                 modifier = mod,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    lineEffStats.forEach { (line, eff, qty) ->
-                        val level = IeFormulaEngine.achievementLevel(eff / 0.75) // relative to 75% benchmark
-                        val barColor = when (level) {
-                            IeFormulaEngine.AchievementLevel.GREEN -> StatusSuccess
-                            IeFormulaEngine.AchievementLevel.AMBER -> OrangeAccent
-                            IeFormulaEngine.AchievementLevel.RED -> StatusDanger
-                        }
+                    lineEffStats.forEach { (line, effOrNull, meta) ->
+                        val (qty, hasLogs, hasPlan) = meta
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -401,9 +515,15 @@ fun DashboardScreen(
                                     color = InkPrimary,
                                 )
                                 Text(
-                                    "${FormatUtils.intComma(qty)} pcs · ${FormatUtils.pct(eff)}",
+                                    text = if (hasLogs && effOrNull != null) {
+                                        "${FormatUtils.intComma(qty)} pcs · ${FormatUtils.pct(effOrNull)}"
+                                    } else if (hasPlan) {
+                                        "No data"
+                                    } else {
+                                        "Idle · No target"
+                                    },
                                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                    color = InkSecondary,
+                                    color = if (hasLogs) InkSecondary else InkMuted,
                                 )
                             }
                             Box(
@@ -413,13 +533,21 @@ fun DashboardScreen(
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(SurfaceSubtle),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth((eff / 100.0).toFloat().coerceIn(0.02f, 1f))
-                                        .height(9.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Brush.horizontalGradient(listOf(TealPrimary, barColor))),
-                                )
+                                if (hasLogs && effOrNull != null && effOrNull > 0.0) {
+                                    val level = IeFormulaEngine.achievementLevel(effOrNull / 0.75)
+                                    val barColor = when (level) {
+                                        IeFormulaEngine.AchievementLevel.GREEN -> StatusSuccess
+                                        IeFormulaEngine.AchievementLevel.AMBER -> OrangeAccent
+                                        IeFormulaEngine.AchievementLevel.RED -> StatusDanger
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth((effOrNull / 100.0).toFloat().coerceIn(0.02f, 1f))
+                                            .height(9.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Brush.horizontalGradient(listOf(TealPrimary, barColor))),
+                                    )
+                                }
                             }
                         }
                     }
@@ -444,7 +572,8 @@ fun DashboardScreen(
                 Column {
                     state.orders.take(5).forEachIndexed { idx, order ->
                         val std = state.latestStandardForOrder(order.id)
-                        val daysLeft = ErpDate.workingDaysBetween(state.selectedDateIso, order.exFactoryIso, state.holidayDates)
+                        val risk = orderRisks[order.id]
+                        val daysLeft = risk?.workingDaysLeft ?: ErpDate.workingDaysBetween(state.selectedDateIso, order.exFactoryIso, state.holidayDates)
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -462,12 +591,16 @@ fun DashboardScreen(
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                StatusPill(std?.status ?: "DRAFT", orderStatusTone(std?.status ?: "DRAFT"))
+                                if (risk != null && risk.isRedAlert) {
+                                    StatusPill(risk.label, PillTone.DANGER)
+                                } else {
+                                    StatusPill(std?.status ?: "DRAFT", orderStatusTone(std?.status ?: "DRAFT"))
+                                }
                                 Spacer(Modifier.height(3.dp))
                                 Text(
                                     "${order.exFactoryIso} (${daysLeft}wd)",
                                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                    color = if (daysLeft <= 5) StatusDanger else InkMuted,
+                                    color = if (risk?.isRedAlert == true) StatusDanger else InkMuted,
                                 )
                             }
                         }

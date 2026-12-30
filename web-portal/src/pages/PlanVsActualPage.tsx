@@ -417,18 +417,17 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <PastelKpiCard
           title="Cum. Planned (to date)"
-          value={`${fmtInt(kpis.plannedCum)} pcs`}
+          value={filteredRows.length > 0 ? `${fmtInt(kpis.plannedCum)} pcs` : 'No data'}
           subtitle={`${filteredRows.length} loaded line plan(s)`}
           icon={<Target className="h-5 w-5" />}
           tone="amber"
-          graphic="bars"
         />
 
         <PastelKpiCard
           title="Cum. Actual Output"
-          value={`${fmtInt(kpis.actualCum)} pcs`}
+          value={kpis.actualCum > 0 || kpis.plannedCum > 0 ? `${fmtInt(kpis.actualCum)} pcs` : 'No data'}
           badge={{
-            label: kpis.plannedCum > 0 ? fmtPct(kpis.achPct) : '—',
+            label: kpis.plannedCum > 0 ? fmtPct(kpis.achPct) : 'No data',
             tone:
               kpis.plannedCum <= 0
                 ? 'neutral'
@@ -438,16 +437,25 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
                     ? 'warning'
                     : 'danger',
           }}
-          subtitle="achievement rate"
+          subtitle={kpis.plannedCum > 0 ? 'achievement rate' : 'No active planned target yet'}
           icon={<Factory className="h-5 w-5" />}
           tone="teal"
-          graphic="wave"
         />
 
         <PastelKpiCard
           title="Net Variance"
-          value={`${kpis.variance >= 0 ? '+' : ''}${fmtInt(kpis.variance)} pcs`}
-          subtitle={kpis.variance >= 0 ? 'Ahead of cumulative plan' : 'Cumulative backlog to recover'}
+          value={
+            kpis.plannedCum > 0 || kpis.actualCum > 0
+              ? `${kpis.variance >= 0 ? '+' : ''}${fmtInt(kpis.variance)} pcs`
+              : 'No data'
+          }
+          subtitle={
+            kpis.plannedCum <= 0 && kpis.actualCum <= 0
+              ? 'No plan/output to compare'
+              : kpis.variance >= 0
+                ? 'Ahead of cumulative plan'
+                : 'Cumulative backlog to recover'
+          }
           icon={
             kpis.variance >= 0 ? (
               <TrendingUp className="h-5 w-5" />
@@ -456,21 +464,27 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
             )
           }
           tone="emerald"
-          graphic="wave"
         />
 
         <PastelKpiCard
           title="Catch-Up Alerts"
-          value={`${kpis.atRiskCount} at risk`}
-          subtitle={`${kpis.behindCount} additional plan(s) behind`}
+          value={filteredRows.length > 0 ? `${kpis.atRiskCount} at risk` : 'No data'}
+          subtitle={
+            filteredRows.length > 0
+              ? `${kpis.behindCount} additional plan(s) behind`
+              : 'No loaded line plans'
+          }
           badge={
-            kpis.atRiskCount > 0
-              ? { label: '▲ Action', tone: 'danger' }
-              : { label: '● On Track', tone: 'success' }
+            filteredRows.length === 0 || (kpis.plannedCum === 0 && kpis.actualCum === 0)
+              ? { label: 'No data', tone: 'neutral' }
+              : kpis.atRiskCount > 0
+                ? { label: '▲ Action', tone: 'danger' }
+                : kpis.behindCount > 0
+                  ? { label: '▲ Behind', tone: 'warning' }
+                  : { label: '● On Track', tone: 'success' }
           }
           icon={<AlertTriangle className="h-5 w-5" />}
           tone="indigo"
-          graphic="bars"
         />
       </div>
 

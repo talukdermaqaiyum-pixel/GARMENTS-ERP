@@ -15,7 +15,8 @@ import {
 import type { ErpDataset, WebRoute } from '../types/erp';
 import {
   achievementTone,
-  dailyTarget,
+  activeLineDailyTarget,
+  cumulativeHourlyTarget,
   dhuPct,
   directManpower,
   earnedMinutes,
@@ -29,6 +30,7 @@ import {
   netEfficiencyPct,
   peakPlanEffByTier,
   rftPct,
+  shiftHourIndex,
   standardPlanningLadder,
   workingDaysBetweenIso,
 } from '../lib/ieFormulas';
@@ -183,23 +185,51 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
       }, 0);
       const netEff = netEfficiencyPct(earnedMin, netMin);
 
-      // Compute To-Date Target matching hours logged (or full shift target if no logs yet / FULL_DAY logged)
+      const isIdle = !runningPlan;
       const hasFullDay = todayProd.some((e) => isFullDaySlot(e.hour_slot));
-      const fullDayTgt = Math.max(1, dailyTarget(manpower, shiftHours, targetEff, curvePct, smv));
-      const perHrTgt = Math.max(1, hourlyTarget(manpower, shiftHours, targetEff, curvePct, smv));
+      const fullDayTgt = activeLineDailyTarget({
+        hasAllocation: !isIdle,
+        manpower,
+        workingHours: shiftHours,
+        targetEffPct: targetEff,
+        curvePct,
+        smvMin: smv,
+      });
+      const perHrTgt = !isIdle
+        ? hourlyTarget(manpower, shiftHours, targetEff, curvePct, smv)
+        : 0;
       const hourlyOnly = todayProd.filter((e) => !isFullDaySlot(e.hour_slot));
-      const toDateTarget =
-        hasFullDay || hourlyOnly.length === 0 ? fullDayTgt : perHrTgt * hourlyOnly.length;
-      const achievementPct = toDateTarget > 0 ? (goodQty / toDateTarget) * 100 : 0;
 
-      // Hourly spark slots (last 6 logged or first 6 shift slots)
+      // Cumulative target up to the latest logged hour slot (or full-day target when FULL_DAY logged / planned with 0 logs)
+      const latestHourlySlot = hourlyOnly.reduce<string | null>((latest, entry) => {
+        if (!latest) return entry.hour_slot;
+        const curIdx = shiftHourIndex(entry.hour_slot) ?? 0;
+        const prevIdx = shiftHourIndex(latest) ?? 0;
+        return curIdx >= prevIdx ? entry.hour_slot : latest;
+      }, null);
+
+      const toDateTarget = isIdle
+        ? 0
+        : hasFullDay || !latestHourlySlot
+          ? fullDayTgt
+          : cumulativeHourlyTarget(perHrTgt, latestHourlySlot, fullDayTgt);
+      const hasLogs = todayProd.length > 0;
+      const cumVariance = hasLogs && toDateTarget > 0 ? goodQty - toDateTarget : null;
+      const achievementPct = hasLogs && toDateTarget > 0 ? (goodQty / toDateTarget) * 100 : null;
+
+      // Hourly spark slots (last 6 logged slots, compared against cumulative target up to each hour)
+      let runningHourlyCum = 0;
       const sparkSlots = SLOTS.map((slot) => {
         const found = hourlyOnly.find((e) => e.hour_slot === slot);
         if (!found) return null;
-        const pct = (found.good_qty / perHrTgt) * 100;
+        runningHourlyCum += found.good_qty;
+        const cumTgt = cumulativeHourlyTarget(perHrTgt, slot, fullDayTgt);
+        const pct = cumTgt > 0 ? (runningHourlyCum / cumTgt) * 100 : 0;
+        const varQty = cumTgt > 0 ? runningHourlyCum - cumTgt : 0;
         return {
           slot: slot.slice(0, 5),
           qty: found.good_qty,
+          varQty,
           pct,
           tone: achievementTone(pct),
         };
@@ -214,13 +244,12 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
       const rft = rftPct(pass, checked);
       const dhu = dhuPct(defects, checked);
 
-      const isIdle = todayProd.length === 0 && !runningPlan;
       const hasQualityAlert = checked > 0 && dhu > 8;
       const hasNptAlert = nptMin >= 90;
-      const tone: 'idle' | 'green' | 'amber' | 'red' = isIdle
+      const tone: 'idle' | 'no_data' | 'green' | 'amber' | 'red' = isIdle
         ? 'idle'
-        : todayProd.length === 0
-          ? 'amber'
+        : !hasLogs || achievementPct === null
+          ? 'no_data'
           : achievementTone(achievementPct);
 
       return {
@@ -233,9 +262,12 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
         ops,
         hlp,
         manpower,
+        isIdle,
+        hasLogs,
         goodQty,
         toDateTarget,
         fullDayTgt,
+        cumVariance,
         achievementPct,
         netEff,
         nptMin,
@@ -253,12 +285,12 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
 
   const factoryTotals = useMemo(() => {
     const totalOut = lineCards.reduce((s, c) => s + c.goodQty, 0);
-    const totalTgt = lineCards.reduce((s, c) => s + (c.tone === 'idle' ? 0 : c.toDateTarget), 0);
-    const activeCards = lineCards.filter((c) => c.goodQty > 0);
+    const totalTgt = lineCards.reduce((s, c) => s + (c.isIdle ? 0 : c.toDateTarget), 0);
+    const activeCards = lineCards.filter((c) => c.hasLogs);
     const avgNetEff =
       activeCards.length > 0
         ? activeCards.reduce((s, c) => s + c.netEff, 0) / activeCards.length
-        : 0;
+        : null;
     const totalNpt = lineCards.reduce((s, c) => s + c.nptMin, 0);
     const totalChecked = lineCards.reduce((s, c) => s + c.checked, 0);
     const weightedRft =
@@ -275,7 +307,8 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
     return {
       totalOut,
       totalTgt,
-      achPct: totalTgt > 0 ? (totalOut / totalTgt) * 100 : 0,
+      hasLogs: activeCards.length > 0,
+      achPct: activeCards.length > 0 && totalTgt > 0 ? (totalOut / totalTgt) * 100 : null,
       avgNetEff,
       totalNpt,
       totalChecked,
@@ -393,24 +426,30 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
             <Activity className="h-4 w-4 text-cyan-400" />
           </div>
           <div className="tnum mt-2 flex items-baseline gap-2">
-            <span className="text-3xl font-black text-white">{fmtInt(factoryTotals.totalOut)}</span>
-            <span className="text-sm font-bold text-slate-400">/ {fmtInt(factoryTotals.totalTgt)} pcs</span>
+            <span className="text-3xl font-black text-white">
+              {factoryTotals.hasLogs ? fmtInt(factoryTotals.totalOut) : 'No data'}
+            </span>
+            <span className="text-sm font-bold text-slate-400">
+              {factoryTotals.totalTgt > 0 ? `/ ${fmtInt(factoryTotals.totalTgt)} pcs` : '· No active target'}
+            </span>
           </div>
           <div className="mt-2 flex items-center gap-2">
             <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-800">
-              <div
-                className={`h-full rounded-full ${
-                  factoryTotals.achPct >= 95
-                    ? 'bg-emerald-400'
-                    : factoryTotals.achPct >= 85
-                      ? 'bg-amber-400'
-                      : 'bg-rose-500'
-                }`}
-                style={{ width: `${Math.min(100, factoryTotals.achPct)}%` }}
-              />
+              {factoryTotals.achPct !== null && (
+                <div
+                  className={`h-full rounded-full ${
+                    factoryTotals.achPct >= 95
+                      ? 'bg-emerald-400'
+                      : factoryTotals.achPct >= 85
+                        ? 'bg-amber-400'
+                        : 'bg-rose-500'
+                  }`}
+                  style={{ width: `${Math.min(100, factoryTotals.achPct)}%` }}
+                />
+              )}
             </div>
             <span className="tnum text-xs font-extrabold text-cyan-300">
-              {fmtPct(factoryTotals.achPct, 0)}
+              {factoryTotals.achPct !== null ? fmtPct(factoryTotals.achPct, 0) : 'No data'}
             </span>
           </div>
         </div>
@@ -421,7 +460,7 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
             <CheckCircle2 className="h-4 w-4 text-emerald-400" />
           </div>
           <div className="tnum mt-2 text-3xl font-black text-emerald-400">
-            {fmtPct(factoryTotals.avgNetEff)}
+            {factoryTotals.avgNetEff !== null ? fmtPct(factoryTotals.avgNetEff) : 'No data'}
           </div>
           <div className="mt-1 text-xs text-slate-400">
             Active lines helper-inclusive (M = Op + Hlp)
@@ -437,15 +476,17 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
           </div>
           <div className="tnum mt-2 flex items-baseline gap-3">
             <span className="text-3xl font-black text-white">
-              {factoryTotals.totalChecked ? fmtPct(factoryTotals.weightedRft) : '—'}
+              {factoryTotals.totalChecked > 0 ? fmtPct(factoryTotals.weightedRft) : 'No data'}
             </span>
-            <span
-              className={`text-sm font-extrabold ${
-                factoryTotals.weightedDhu > 8 ? 'text-rose-400' : 'text-amber-300'
-              }`}
-            >
-              DHU {factoryTotals.totalChecked ? fmtPct(factoryTotals.weightedDhu, 1) : '—'}
-            </span>
+            {factoryTotals.totalChecked > 0 && (
+              <span
+                className={`text-sm font-extrabold ${
+                  factoryTotals.weightedDhu > 8 ? 'text-rose-400' : 'text-amber-300'
+                }`}
+              >
+                DHU {fmtPct(factoryTotals.weightedDhu, 1)}
+              </span>
+            )}
           </div>
           <div className="mt-1 text-xs text-slate-400">
             {fmtInt(factoryTotals.totalChecked)} pcs inspected today
@@ -509,7 +550,9 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
                 ? 'WATCH'
                 : c.tone === 'red'
                   ? 'ANDON DEFICIT'
-                  : 'IDLE';
+                  : c.tone === 'no_data'
+                    ? 'NO DATA'
+                    : 'IDLE';
 
           return (
             <div
@@ -544,14 +587,29 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
                   <div className="flex items-baseline justify-between">
                     <div>
                       <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Output / Target
+                        {c.isIdle ? 'Line Status' : 'Output / Cum. Target'}
                       </div>
-                      <div className="tnum mt-0.5 flex items-baseline gap-1.5">
-                        <span className="text-3xl font-black text-white">{fmtInt(c.goodQty)}</span>
-                        <span className="text-sm font-bold text-slate-400">
-                          / {fmtInt(c.toDateTarget)}
-                        </span>
-                      </div>
+                      {c.isIdle ? (
+                        <div className="mt-0.5 text-lg font-bold text-slate-400">Idle · No target</div>
+                      ) : (
+                        <div className="tnum mt-0.5 flex items-baseline gap-1.5">
+                          <span className="text-3xl font-black text-white">
+                            {c.hasLogs ? fmtInt(c.goodQty) : 'No data'}
+                          </span>
+                          <span className="text-sm font-bold text-slate-400">
+                            / {fmtInt(c.toDateTarget)}
+                          </span>
+                        </div>
+                      )}
+                      {c.cumVariance !== null && (
+                        <div
+                          className={`tnum mt-0.5 text-[11px] font-bold ${
+                            c.cumVariance >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          Cum. Variance: {c.cumVariance >= 0 ? `+${fmtInt(c.cumVariance)}` : fmtInt(c.cumVariance)} pcs
+                        </div>
+                      )}
                     </div>
                     <div className="text-right">
                       <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -568,23 +626,25 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
                                 : 'text-slate-500'
                         }`}
                       >
-                        {fmtPct(c.achievementPct, 0)}
+                        {c.achievementPct !== null ? fmtPct(c.achievementPct, 0) : 'No data'}
                       </div>
                     </div>
                   </div>
                   <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className={`h-full rounded-full transition-all ${
-                        c.tone === 'green'
-                          ? 'bg-emerald-400'
-                          : c.tone === 'amber'
-                            ? 'bg-amber-400'
-                            : c.tone === 'red'
-                              ? 'bg-rose-500'
-                              : 'bg-slate-600'
-                      }`}
-                      style={{ width: `${Math.min(100, c.achievementPct)}%` }}
-                    />
+                    {c.achievementPct !== null && (
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          c.tone === 'green'
+                            ? 'bg-emerald-400'
+                            : c.tone === 'amber'
+                              ? 'bg-amber-400'
+                              : c.tone === 'red'
+                                ? 'bg-rose-500'
+                                : 'bg-slate-600'
+                        }`}
+                        style={{ width: `${Math.min(100, c.achievementPct)}%` }}
+                      />
+                    )}
                   </div>
                 </div>
 
@@ -593,7 +653,7 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
                   <div className="rounded-xl bg-slate-800/70 p-2">
                     <div className="text-[10px] font-semibold text-slate-400">Net Eff</div>
                     <div className="tnum mt-0.5 text-sm font-extrabold text-emerald-300">
-                      {c.goodQty > 0 ? fmtPct(c.netEff) : '—'}
+                      {c.hasLogs ? fmtPct(c.netEff) : 'No data'}
                     </div>
                   </div>
                   <div className="rounded-xl bg-slate-800/70 p-2">
@@ -611,16 +671,16 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
                   >
                     <div className="text-[10px] font-semibold text-slate-400">DHU / RFT</div>
                     <div className="tnum mt-0.5 text-sm font-extrabold">
-                      {c.checked > 0 ? `${c.dhu.toFixed(1)}%` : '—'}
+                      {c.checked > 0 ? `${c.dhu.toFixed(1)}%` : 'No data'}
                     </div>
                   </div>
                 </div>
 
-                {/* Hourly Spark Bars */}
+                {/* Hourly Spark Bars (Cumulative variance vs cumulative target up to each hour) */}
                 {c.sparkSlots.length > 0 && (
                   <div className="mt-3">
                     <div className="mb-1 flex items-center justify-between text-[10px] font-bold uppercase text-slate-400">
-                      <span>Recent Hourly Slots</span>
+                      <span>Hourly (Cum. Var)</span>
                       <span>Day {c.runDay} ({c.curvePct}% curve)</span>
                     </div>
                     <div className="grid grid-cols-6 gap-1">
@@ -637,6 +697,9 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
                         >
                           <div className="text-[9px] opacity-80">{sp.slot}</div>
                           <div className="text-xs font-extrabold">{sp.qty}</div>
+                          <div className="text-[9px] font-semibold">
+                            {sp.varQty >= 0 ? `+${sp.varQty}` : sp.varQty}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -654,7 +717,7 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
                   </span>
                 </div>
                 <span className="tnum text-[10px] font-bold text-slate-500">
-                  Full Day: {fmtInt(c.fullDayTgt)}
+                  {c.isIdle ? 'Idle · No Target' : `Full Day: ${fmtInt(c.fullDayTgt)}`}
                 </span>
               </div>
             </div>

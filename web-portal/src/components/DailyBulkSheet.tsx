@@ -319,12 +319,18 @@ export const DailyBulkSheet: React.FC<Props> = ({
                     )}
                   </td>
                   <td className="tnum px-3 py-2.5 text-right">
-                    <div className="font-semibold text-slate-800">
-                      {info.dailyTargetQty > 0 ? `${fmtInt(info.dailyTargetQty)} pcs` : '—'}
-                    </div>
-                    <div className="text-[10px] text-slate-400">
-                      {info.curvePct}% curve · {info.effPct}% eff
-                    </div>
+                    {isAllocated && info.dailyTargetQty > 0 ? (
+                      <>
+                        <div className="font-semibold text-slate-800">
+                          {fmtInt(info.dailyTargetQty)} pcs
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {info.curvePct}% curve · {info.effPct}% eff
+                        </div>
+                      </>
+                    ) : (
+                      <div className="font-semibold text-slate-400">No target</div>
+                    )}
                   </td>
                   <td className="px-3 py-2.5">
                     <input
