@@ -18,10 +18,12 @@ import com.example.data.NptReasonEntity
 import com.example.data.ObOperationEntity
 import com.example.data.OrderStyleEntity
 import com.example.data.QcInspectionEntity
+import com.example.data.RiskAnalysisItemEntity
 import com.example.data.SewingLineEntity
 import com.example.data.ShiftEntity
 import com.example.data.SupabaseRemoteClient
 import com.example.data.SyncStatus
+import com.example.data.TaMilestoneEntity
 import com.example.data.UnitFloorEntity
 import com.example.data.UserProfileEntity
 import com.example.data.WipStageLogEntity
@@ -74,6 +76,8 @@ data class ErpUiState(
     val production: List<HourlyProductionEntity> = emptyList(),
     val qcInspections: List<QcInspectionEntity> = emptyList(),
     val wipLogs: List<WipStageLogEntity> = emptyList(),
+    val taMilestones: List<TaMilestoneEntity> = emptyList(),
+    val riskAnalysisItems: List<RiskAnalysisItemEntity> = emptyList(),
     val auditLogs: List<AuditLogEntity> = emptyList(),
 ) {
     val isOnline: Boolean get() = deviceOnline && !simulatedOffline
@@ -81,7 +85,9 @@ data class ErpUiState(
     val pendingSyncCount: Int
         get() = production.count { it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.FAILED } +
             qcInspections.count { it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.FAILED } +
-            wipLogs.count { it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.FAILED }
+            wipLogs.count { it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.FAILED } +
+            taMilestones.count { it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.FAILED } +
+            riskAnalysisItems.count { it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.FAILED }
     val conflictCount: Int
         get() = production.count { it.syncStatus == SyncStatus.CONFLICT } +
             qcInspections.count { it.syncStatus == SyncStatus.CONFLICT }
@@ -159,12 +165,20 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         FloorBundle(plans, prod, qc, wip, logs)
     }
 
+    private val sopCombined = combine(
+        repo.taMilestones,
+        repo.riskAnalysisItems,
+    ) { ta, risk ->
+        SopBundle(ta, risk)
+    }
+
     val uiState: StateFlow<ErpUiState> = combine(
         session,
         masterCombined,
         planningCombined,
         floorCombined,
-    ) { meta, m, p, f ->
+        sopCombined,
+    ) { meta, m, p, f, s ->
         ErpUiState(
             auth = meta.auth,
             activeModule = meta.activeModule,
@@ -192,6 +206,8 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             production = f.prod,
             qcInspections = f.qc,
             wipLogs = f.wip,
+            taMilestones = s.ta,
+            riskAnalysisItems = s.risk,
             auditLogs = f.logs,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ErpUiState())
@@ -422,7 +438,22 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             if (order.status != nextStatus) {
                 repo.updateOrderStatus(order, nextStatus, actor)
             }
-            showToast("Planned ${order.styleId} on Line ${line.code} · Ends ${ramp.projectedEndDateIso}")
+            val hasRisk = state.riskAnalysisItems.any { rk ->
+                rk.orderStyleId == order.id && IeFormulaEngine.countRiskGates(
+                    listOf(
+                        rk.patternStatus, rk.sampleStatus, rk.fabricsStatus,
+                        rk.accessoriesStatus, rk.machinesFoldersStatus, rk.specialOpsStatus, rk.embPrintStatus,
+                    ),
+                ) > 0
+            }
+            val hasDelayedTa = state.taMilestones.any { it.orderStyleId == order.id && it.status == "DELAYED" }
+            val warnSuffix = when {
+                hasRisk && hasDelayedTa -> " · Warning: RISK gate & DELAYED T&A!"
+                hasRisk -> " · Warning: RISK gate open!"
+                hasDelayedTa -> " · Warning: DELAYED T&A milestone!"
+                else -> ""
+            }
+            showToast("Planned ${order.styleId} on Line ${line.code} · Ends ${ramp.projectedEndDateIso}$warnSuffix")
         }
     }
 
@@ -862,6 +893,99 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun addTaMilestone(
+        order: OrderStyleEntity,
+        activity: String,
+        dependencies: String,
+        offsetDays: Int,
+        calendarDateIso: String,
+        responsible: String,
+    ) {
+        val state = uiState.value
+        if (!RbacPolicy.canWritePlanningSops(state.currentRole)) {
+            showToast("Only Admin or Planner can edit T&A milestones.")
+            return
+        }
+        val cleanAct = activity.trim()
+        if (cleanAct.isEmpty()) {
+            showToast("Enter a T&A activity name.")
+            return
+        }
+        val nextSeq = (state.taMilestones.filter { it.orderStyleId == order.id }.maxOfOrNull { it.seq } ?: 0) + 1
+        val actor = state.currentUser?.fullName ?: "Planner"
+        val entry = TaMilestoneEntity(
+            orderStyleId = order.id,
+            styleCode = order.styleId,
+            seq = nextSeq,
+            activity = cleanAct,
+            dependencies = dependencies.trim().ifEmpty { "—" },
+            offsetDays = offsetDays,
+            calendarDateIso = calendarDateIso.trim().ifEmpty { ErpDate.today() },
+            revisedDateIso = null,
+            status = "PENDING",
+            remarks = "",
+            responsible = responsible.trim().ifEmpty { "Planner" },
+            syncStatus = SyncStatus.PENDING,
+            updatedAt = ErpDate.timestampNow(),
+        )
+        viewModelScope.launch {
+            repo.saveTaMilestone(entry, actor)
+            showToast("Added T&A #$nextSeq for ${order.styleId} — PENDING sync.")
+        }
+    }
+
+    fun cycleTaStatus(entry: TaMilestoneEntity) {
+        val state = uiState.value
+        if (!RbacPolicy.canWritePlanningSops(state.currentRole)) {
+            showToast("Only Admin or Planner can update T&A status.")
+            return
+        }
+        val next = IeFormulaEngine.nextTaStatus(entry.status)
+        val actor = state.currentUser?.fullName ?: "Planner"
+        viewModelScope.launch {
+            repo.saveTaMilestone(
+                entry.copy(status = next, syncStatus = SyncStatus.PENDING, updatedAt = ErpDate.timestampNow()),
+                actor,
+            )
+            showToast("${entry.styleCode} #${entry.seq} → $next (PENDING sync).")
+        }
+    }
+
+    fun deleteTaMilestone(entry: TaMilestoneEntity) {
+        val state = uiState.value
+        if (!RbacPolicy.canWritePlanningSops(state.currentRole)) return
+        val actor = state.currentUser?.fullName ?: "Planner"
+        viewModelScope.launch {
+            repo.deleteTaMilestone(entry, actor, supabaseAccessToken)
+            showToast("Deleted T&A #${entry.seq} (${entry.styleCode}).")
+        }
+    }
+
+    fun cycleRiskGate(item: RiskAnalysisItemEntity, gateKey: String) {
+        val state = uiState.value
+        if (!RbacPolicy.canWritePlanningSops(state.currentRole)) {
+            showToast("Only Admin or Planner can update readiness gates.")
+            return
+        }
+        val updated = when (gateKey) {
+            "pattern" -> item.copy(patternStatus = IeFormulaEngine.nextGateStatus(item.patternStatus))
+            "sample" -> item.copy(sampleStatus = IeFormulaEngine.nextGateStatus(item.sampleStatus))
+            "fabrics" -> item.copy(fabricsStatus = IeFormulaEngine.nextGateStatus(item.fabricsStatus))
+            "accessories" -> item.copy(accessoriesStatus = IeFormulaEngine.nextGateStatus(item.accessoriesStatus))
+            "machines" -> item.copy(machinesFoldersStatus = IeFormulaEngine.nextGateStatus(item.machinesFoldersStatus))
+            "specialOps" -> item.copy(specialOpsStatus = IeFormulaEngine.nextGateStatus(item.specialOpsStatus))
+            "embPrint" -> item.copy(embPrintStatus = IeFormulaEngine.nextGateStatus(item.embPrintStatus))
+            else -> return
+        }.copy(
+            syncStatus = SyncStatus.PENDING,
+            updatedAt = ErpDate.timestampNow(),
+        )
+        val actor = state.currentUser?.fullName ?: "Planner"
+        viewModelScope.launch {
+            repo.saveRiskAnalysisItem(updated, actor)
+        }
+    }
+
     fun pullFromCloud() {
         val state = uiState.value
         val token = supabaseAccessToken
@@ -1042,5 +1166,10 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         val qc: List<QcInspectionEntity>,
         val wip: List<WipStageLogEntity>,
         val logs: List<AuditLogEntity>,
+    )
+
+    private data class SopBundle(
+        val ta: List<TaMilestoneEntity>,
+        val risk: List<RiskAnalysisItemEntity>,
     )
 }

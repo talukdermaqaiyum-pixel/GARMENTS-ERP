@@ -1259,5 +1259,27 @@ object IeFormulaEngine {
             paceSource = ForecastPaceSource.PLANNED_REMAINING,
         )
     }
-}
 
+    // -------------------------------------------------------------------------
+    // Planning SOPs (Gap #6): Risk Analysis Gates & T&A Status Cycling
+    // -------------------------------------------------------------------------
+
+    val RISK_GATE_ORDER = listOf("PENDING", "OK", "WATCH", "RISK")
+    val TA_STATUS_ORDER = listOf("PENDING", "IN_PROGRESS", "DONE", "DELAYED")
+
+    fun nextGateStatus(current: String): String {
+        val idx = RISK_GATE_ORDER.indexOf(current.trim().uppercase())
+        return if (idx < 0) RISK_GATE_ORDER.first() else RISK_GATE_ORDER[(idx + 1) % RISK_GATE_ORDER.size]
+    }
+
+    fun nextTaStatus(current: String): String {
+        val idx = TA_STATUS_ORDER.indexOf(current.trim().uppercase())
+        return if (idx < 0) TA_STATUS_ORDER.first() else TA_STATUS_ORDER[(idx + 1) % TA_STATUS_ORDER.size]
+    }
+
+    fun countRiskGates(statuses: List<String>): Int =
+        statuses.count { it.trim().equals("RISK", ignoreCase = true) }
+
+    fun countWatchGates(statuses: List<String>): Int =
+        statuses.count { it.trim().equals("WATCH", ignoreCase = true) }
+}

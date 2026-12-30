@@ -34,6 +34,8 @@ data class SupabaseWorkspaceSnapshot(
     val production: List<HourlyProductionEntity>,
     val qcInspections: List<QcInspectionEntity>,
     val wipLogs: List<WipStageLogEntity>,
+    val taMilestones: List<TaMilestoneEntity>,
+    val riskAnalysisItems: List<RiskAnalysisItemEntity>,
     val profiles: List<UserProfileEntity>,
 )
 
@@ -173,6 +175,12 @@ object SupabaseRemoteClient {
                 }.getOrElse { JSONArray() }
                 val wipArr = runCatching {
                     getJsonArray("$baseUrl/rest/v1/wip_stage_logs?select=*&order=date.desc,created_at.desc&limit=500", accessToken)
+                }.getOrElse { JSONArray() }
+                val taArr = runCatching {
+                    getJsonArray("$baseUrl/rest/v1/ta_milestones?select=*&order=seq.asc,calendar_date.asc&limit=500", accessToken)
+                }.getOrElse { JSONArray() }
+                val riskArr = runCatching {
+                    getJsonArray("$baseUrl/rest/v1/risk_analysis_items?select=*&limit=200", accessToken)
                 }.getOrElse { JSONArray() }
 
                 val floors = floorArr.mapObjects { o ->
@@ -410,6 +418,54 @@ object SupabaseRemoteClient {
                     )
                 }
 
+                val taMilestones = taArr.mapObjects { o ->
+                    val oid = o.optString("order_style_id")
+                    TaMilestoneEntity(
+                        id = o.optString("id"),
+                        orderStyleId = oid,
+                        styleCode = styleById[oid] ?: "?",
+                        seq = o.optInt("seq", 1),
+                        activity = o.optString("activity"),
+                        dependencies = o.optString("dependencies", ""),
+                        offsetDays = o.optInt("offset_days", 0),
+                        calendarDateIso = o.optString("calendar_date"),
+                        revisedDateIso = o.optString("revised_date").takeIf { it.isNotBlank() && it != "null" },
+                        status = o.optString("status", "PENDING").ifBlank { "PENDING" },
+                        remarks = o.optString("remarks", ""),
+                        responsible = o.optString("responsible", ""),
+                        syncStatus = SyncStatus.SYNCED,
+                        updatedAt = o.optString("updated_at", ErpDate.timestampNow()),
+                    )
+                }
+
+                val riskAnalysisItems = riskArr.mapObjects { o ->
+                    val lid = o.optString("line_id")
+                    val oid = o.optString("order_style_id").takeIf { it.isNotBlank() && it != "null" }
+                    RiskAnalysisItemEntity(
+                        id = o.optString("id"),
+                        lineId = lid,
+                        lineCode = lineCodeById[lid] ?: "?",
+                        slotType = o.optString("slot_type", "RUNNING").ifBlank { "RUNNING" },
+                        orderStyleId = oid,
+                        styleCode = oid?.let { styleById[it] } ?: "",
+                        bpcdIso = o.optString("bpcd").takeIf { it.isNotBlank() && it != "null" },
+                        pcdIso = o.optString("pcd").takeIf { it.isNotBlank() && it != "null" },
+                        sewStartIso = o.optString("sew_start").takeIf { it.isNotBlank() && it != "null" },
+                        sewCompleteIso = o.optString("sew_complete").takeIf { it.isNotBlank() && it != "null" },
+                        shipDateIso = o.optString("ship_date").takeIf { it.isNotBlank() && it != "null" },
+                        patternStatus = o.optString("pattern_status", "PENDING").ifBlank { "PENDING" },
+                        sampleStatus = o.optString("sample_status", "PENDING").ifBlank { "PENDING" },
+                        fabricsStatus = o.optString("fabrics_status", "PENDING").ifBlank { "PENDING" },
+                        accessoriesStatus = o.optString("accessories_status", "PENDING").ifBlank { "PENDING" },
+                        machinesFoldersStatus = o.optString("machines_folders_status", "PENDING").ifBlank { "PENDING" },
+                        specialOpsStatus = o.optString("special_ops_status", "PENDING").ifBlank { "PENDING" },
+                        embPrintStatus = o.optString("emb_print_status", "PENDING").ifBlank { "PENDING" },
+                        remarks = o.optString("remarks", ""),
+                        syncStatus = SyncStatus.SYNCED,
+                        updatedAt = o.optString("updated_at", ErpDate.timestampNow()),
+                    )
+                }
+
                 val profiles = if (isAdmin) {
                     runCatching {
                         val pArr = getJsonArray("$baseUrl/rest/v1/profiles?select=user_id,email,full_name,role,active&order=full_name.asc", accessToken)
@@ -454,6 +510,8 @@ object SupabaseRemoteClient {
                     production = production,
                     qcInspections = qcInspections,
                     wipLogs = wipLogs,
+                    taMilestones = taMilestones,
+                    riskAnalysisItems = riskAnalysisItems,
                     profiles = profiles,
                 )
             }
@@ -666,6 +724,89 @@ object SupabaseRemoteClient {
                     .build()
                 val (code, body) = execute(req)
                 if (code !in 200..299) error("WIP delete failed (HTTP $code): ${body.take(120)}")
+            }
+        }
+
+    suspend fun pushTaMilestone(accessToken: String, entry: TaMilestoneEntity): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject()
+                    .put("id", entry.id)
+                    .put("order_style_id", entry.orderStyleId)
+                    .put("seq", entry.seq.coerceAtLeast(1))
+                    .put("activity", entry.activity)
+                    .put("dependencies", entry.dependencies)
+                    .put("offset_days", entry.offsetDays)
+                    .put("calendar_date", entry.calendarDateIso)
+                    .put("revised_date", entry.revisedDateIso ?: JSONObject.NULL)
+                    .put("status", entry.status)
+                    .put("remarks", entry.remarks)
+                    .put("responsible", entry.responsible)
+
+                val req = Request.Builder()
+                    .url("$baseUrl/rest/v1/ta_milestones?on_conflict=id")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $accessToken")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Prefer", "resolution=merge-duplicates,return=representation")
+                    .post(payload.toString().toRequestBody(jsonMedia))
+                    .build()
+
+                val (code, body) = execute(req)
+                if (code !in 200..299) error("T&A sync failed (HTTP $code): ${body.take(140)}")
+                val arr = JSONArray(body)
+                if (arr.length() > 0) arr.getJSONObject(0).optString("id", entry.id) else entry.id
+            }
+        }
+
+    suspend fun deleteTaMilestone(accessToken: String, id: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("$baseUrl/rest/v1/ta_milestones?id=eq.${enc(id)}")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $accessToken")
+                    .delete()
+                    .build()
+                val (code, body) = execute(req)
+                if (code !in 200..299) error("T&A delete failed (HTTP $code): ${body.take(120)}")
+            }
+        }
+
+    suspend fun pushRiskAnalysisItem(accessToken: String, item: RiskAnalysisItemEntity): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject()
+                    .put("line_id", item.lineId)
+                    .put("slot_type", item.slotType)
+                    .put("order_style_id", item.orderStyleId ?: JSONObject.NULL)
+                    .put("bpcd", item.bpcdIso ?: JSONObject.NULL)
+                    .put("pcd", item.pcdIso ?: JSONObject.NULL)
+                    .put("sew_start", item.sewStartIso ?: JSONObject.NULL)
+                    .put("sew_complete", item.sewCompleteIso ?: JSONObject.NULL)
+                    .put("ship_date", item.shipDateIso ?: JSONObject.NULL)
+                    .put("pattern_status", item.patternStatus)
+                    .put("sample_status", item.sampleStatus)
+                    .put("fabrics_status", item.fabricsStatus)
+                    .put("accessories_status", item.accessoriesStatus)
+                    .put("machines_folders_status", item.machinesFoldersStatus)
+                    .put("special_ops_status", item.specialOpsStatus)
+                    .put("emb_print_status", item.embPrintStatus)
+                    .put("remarks", item.remarks)
+
+                val req = Request.Builder()
+                    .url("$baseUrl/rest/v1/risk_analysis_items?on_conflict=line_id,slot_type")
+                    .addHeader("apikey", anonKey)
+                    .addHeader("Authorization", "Bearer $accessToken")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Prefer", "resolution=merge-duplicates,return=representation")
+                    .post(payload.toString().toRequestBody(jsonMedia))
+                    .build()
+
+                val (code, body) = execute(req)
+                if (code !in 200..299) error("Risk sync failed (HTTP $code): ${body.take(140)}")
+                val arr = JSONArray(body)
+                if (arr.length() > 0) arr.getJSONObject(0).optString("id", item.id) else item.id
             }
         }
 

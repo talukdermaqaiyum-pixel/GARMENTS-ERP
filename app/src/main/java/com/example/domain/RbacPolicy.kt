@@ -20,6 +20,7 @@ enum class ErpModule(val title: String) {
     ORDERS("Orders & Styles"),
     CAPACITY("Capacity & Booking"),
     LINE_LOADING("Line Loading"),
+    PLANNING_SOPS("Planning SOPs"),
     IE_STANDARDS("IE Standards"),
     FLOOR_ENTRY("Floor Entry"),
     WIP_PIPELINE("WIP Pipeline"),
@@ -35,6 +36,7 @@ object RbacPolicy {
     fun canWriteMasters(role: UserRole): Boolean = role == UserRole.ADMIN
     fun canWriteOrders(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER
     fun canWritePlans(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER
+    fun canWritePlanningSops(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER
     fun canWriteAndApproveIe(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.IE
     fun canWriteProduction(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.SUPERVISOR
     fun canWriteWip(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER || role == UserRole.SUPERVISOR
@@ -49,6 +51,7 @@ object RbacPolicy {
             ErpModule.ORDERS,
             ErpModule.CAPACITY,
             ErpModule.LINE_LOADING,
+            ErpModule.PLANNING_SOPS,
             ErpModule.WIP_PIPELINE,
             ErpModule.IE_STANDARDS,
             ErpModule.QUALITY,
@@ -60,6 +63,7 @@ object RbacPolicy {
             ErpModule.ORDERS,
             ErpModule.CAPACITY,
             ErpModule.LINE_LOADING,
+            ErpModule.PLANNING_SOPS,
             ErpModule.WIP_PIPELINE,
             ErpModule.IE_STANDARDS,
             ErpModule.QUALITY,
@@ -87,6 +91,7 @@ object RbacPolicy {
             ErpModule.ORDERS,
             ErpModule.CAPACITY,
             ErpModule.LINE_LOADING,
+            ErpModule.PLANNING_SOPS,
             ErpModule.WIP_PIPELINE,
             ErpModule.IE_STANDARDS,
             ErpModule.QUALITY,

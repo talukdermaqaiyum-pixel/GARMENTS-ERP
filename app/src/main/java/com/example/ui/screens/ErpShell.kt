@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Engineering
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Factory
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Menu
@@ -106,6 +107,7 @@ fun moduleIcon(module: ErpModule): ImageVector = when (module) {
     ErpModule.ORDERS -> Icons.Filled.ReceiptLong
     ErpModule.CAPACITY -> Icons.Filled.Tune
     ErpModule.LINE_LOADING -> Icons.Filled.Timeline
+    ErpModule.PLANNING_SOPS -> Icons.Filled.FactCheck
     ErpModule.IE_STANDARDS -> Icons.Filled.Engineering
     ErpModule.FLOOR_ENTRY -> Icons.Filled.Factory
     ErpModule.WIP_PIPELINE -> Icons.Filled.AccountTree
@@ -675,6 +677,7 @@ private fun shortTabTitle(module: ErpModule): String = when (module) {
     ErpModule.ORDERS -> "Orders"
     ErpModule.CAPACITY -> "Capacity"
     ErpModule.LINE_LOADING -> "Gantt"
+    ErpModule.PLANNING_SOPS -> "SOPs"
     ErpModule.IE_STANDARDS -> "IE / SMV"
     ErpModule.FLOOR_ENTRY -> "Floor"
     ErpModule.WIP_PIPELINE -> "WIP"

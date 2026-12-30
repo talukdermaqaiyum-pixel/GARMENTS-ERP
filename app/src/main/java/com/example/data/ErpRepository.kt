@@ -30,6 +30,8 @@ class ErpRepository(private val db: GarmentsDatabase) {
     val standards: Flow<List<IeStyleStandardEntity>> = planning.observeStandards()
     val operations: Flow<List<ObOperationEntity>> = planning.observeOperations()
     val plans: Flow<List<LineLoadingPlanEntity>> = planning.observePlans()
+    val taMilestones: Flow<List<TaMilestoneEntity>> = planning.observeTaMilestones()
+    val riskAnalysisItems: Flow<List<RiskAnalysisItemEntity>> = planning.observeRiskAnalysis()
 
     val production: Flow<List<HourlyProductionEntity>> = floor.observeProduction()
     val qcInspections: Flow<List<QcInspectionEntity>> = floor.observeQcInspections()
@@ -158,6 +160,7 @@ class ErpRepository(private val db: GarmentsDatabase) {
                 floor.deleteProductionForOrder(order.id)
                 floor.deleteWipForOrder(order.id)
                 planning.deletePlansForOrder(order.id)
+                planning.deleteTaForOrder(order.id)
                 planning.deleteOperationsForOrder(order.id)
                 planning.deleteStandardsForOrder(order.id)
                 planning.deleteOrder(order.id)
@@ -307,6 +310,25 @@ class ErpRepository(private val db: GarmentsDatabase) {
             audit("wip_stage_logs", entry.id, "DELETE", "${entry.styleCode} ${entry.stage} qty=${entry.qty}", null, actor)
         }
 
+    suspend fun saveTaMilestone(entry: TaMilestoneEntity, actor: String) = withContext(Dispatchers.IO) {
+        planning.upsertTaMilestone(entry)
+        audit("ta_milestones", entry.id, "UPSERT_OFFLINE", null, "${entry.styleCode} #${entry.seq} ${entry.activity} (${entry.status})", actor)
+    }
+
+    suspend fun deleteTaMilestone(entry: TaMilestoneEntity, actor: String, accessToken: String?) =
+        withContext(Dispatchers.IO) {
+            if (accessToken != null && SupabaseRemoteClient.isConfigured && entry.syncStatus == SyncStatus.SYNCED) {
+                SupabaseRemoteClient.deleteTaMilestone(accessToken, entry.id)
+            }
+            planning.deleteTaMilestone(entry.id)
+            audit("ta_milestones", entry.id, "DELETE", "${entry.styleCode} #${entry.seq} ${entry.activity}", null, actor)
+        }
+
+    suspend fun saveRiskAnalysisItem(item: RiskAnalysisItemEntity, actor: String) = withContext(Dispatchers.IO) {
+        planning.upsertRiskAnalysisItem(item)
+        audit("risk_analysis_items", item.id, "UPSERT_OFFLINE", null, "L${item.lineCode} ${item.slotType} (${item.styleCode})", actor)
+    }
+
     /**
      * Pulls latest live workspace from Supabase and merges into Room while preserving any
      * unsynced local PENDING / FAILED / CONFLICT entries so floor data is never lost.
@@ -327,6 +349,14 @@ class ErpRepository(private val db: GarmentsDatabase) {
                 val unsyncedWipIds = (floor.getWipBySyncStatus(SyncStatus.PENDING) +
                     floor.getWipBySyncStatus(SyncStatus.FAILED))
                     .map { it.id }
+                    .toSet()
+                val unsyncedTaIds = (planning.getTaBySyncStatus(SyncStatus.PENDING) +
+                    planning.getTaBySyncStatus(SyncStatus.FAILED))
+                    .map { it.id }
+                    .toSet()
+                val unsyncedRiskKeys = (planning.getRiskBySyncStatus(SyncStatus.PENDING) +
+                    planning.getRiskBySyncStatus(SyncStatus.FAILED))
+                    .map { "${it.lineId}|${it.slotType}" }
                     .toSet()
 
                 master.clearFloors()
@@ -352,6 +382,21 @@ class ErpRepository(private val db: GarmentsDatabase) {
                 snap.operations.forEach { planning.insertOperation(it) }
                 snap.plans.forEach { planning.insertPlan(it) }
 
+                planning.clearSyncedTaMilestones()
+                snap.taMilestones.forEach { row ->
+                    if (row.id !in unsyncedTaIds) {
+                        planning.upsertTaMilestone(row)
+                    }
+                }
+
+                planning.clearSyncedRiskAnalysis()
+                snap.riskAnalysisItems.forEach { row ->
+                    val key = "${row.lineId}|${row.slotType}"
+                    if (key !in unsyncedRiskKeys) {
+                        planning.upsertRiskAnalysisItem(row)
+                    }
+                }
+
                 floor.clearSyncedProduction()
                 snap.production.forEach { row ->
                     val key = "${row.lineId}|${row.orderStyleId}|${row.dateIso}|${row.hourSlot}"
@@ -375,8 +420,9 @@ class ErpRepository(private val db: GarmentsDatabase) {
                     }
                 }
 
-                val totalPulled = snap.orders.size + snap.production.size + snap.qcInspections.size + snap.wipLogs.size
-                audit("supabase_sync", UUID.randomUUID().toString(), "PULL_SNAPSHOT", null, "orders=${snap.orders.size},prod=${snap.production.size},qc=${snap.qcInspections.size},wip=${snap.wipLogs.size}", actor)
+                val totalPulled = snap.orders.size + snap.production.size + snap.qcInspections.size +
+                    snap.wipLogs.size + snap.taMilestones.size + snap.riskAnalysisItems.size
+                audit("supabase_sync", UUID.randomUUID().toString(), "PULL_SNAPSHOT", null, "orders=${snap.orders.size},prod=${snap.production.size},qc=${snap.qcInspections.size},wip=${snap.wipLogs.size},ta=${snap.taMilestones.size},risk=${snap.riskAnalysisItems.size}", actor)
                 totalPulled
             }
         }
@@ -497,6 +543,42 @@ class ErpRepository(private val db: GarmentsDatabase) {
                     }
                 } else {
                     floor.upsertWipLog(entry.copy(syncStatus = SyncStatus.SYNCED, updatedAt = ErpDate.timestampNow()))
+                    syncedCount++
+                }
+            }
+
+            val pendingTa = planning.getTaBySyncStatus(SyncStatus.PENDING) +
+                planning.getTaBySyncStatus(SyncStatus.FAILED)
+            pendingTa.forEach { entry ->
+                if (liveCloud && accessToken != null) {
+                    val res = SupabaseRemoteClient.pushTaMilestone(accessToken, entry)
+                    if (res.isSuccess) {
+                        planning.upsertTaMilestone(entry.copy(syncStatus = SyncStatus.SYNCED, updatedAt = ErpDate.timestampNow()))
+                        syncedCount++
+                    } else {
+                        planning.upsertTaMilestone(entry.copy(syncStatus = SyncStatus.FAILED, updatedAt = ErpDate.timestampNow()))
+                        failedCount++
+                    }
+                } else {
+                    planning.upsertTaMilestone(entry.copy(syncStatus = SyncStatus.SYNCED, updatedAt = ErpDate.timestampNow()))
+                    syncedCount++
+                }
+            }
+
+            val pendingRisk = planning.getRiskBySyncStatus(SyncStatus.PENDING) +
+                planning.getRiskBySyncStatus(SyncStatus.FAILED)
+            pendingRisk.forEach { item ->
+                if (liveCloud && accessToken != null) {
+                    val res = SupabaseRemoteClient.pushRiskAnalysisItem(accessToken, item)
+                    if (res.isSuccess) {
+                        planning.upsertRiskAnalysisItem(item.copy(syncStatus = SyncStatus.SYNCED, updatedAt = ErpDate.timestampNow()))
+                        syncedCount++
+                    } else {
+                        planning.upsertRiskAnalysisItem(item.copy(syncStatus = SyncStatus.FAILED, updatedAt = ErpDate.timestampNow()))
+                        failedCount++
+                    }
+                } else {
+                    planning.upsertRiskAnalysisItem(item.copy(syncStatus = SyncStatus.SYNCED, updatedAt = ErpDate.timestampNow()))
                     syncedCount++
                 }
             }
@@ -803,6 +885,57 @@ class ErpRepository(private val db: GarmentsDatabase) {
             WipStageLogEntity("wip-10", o3.id, o3.styleId, "FINISHING", "White", today, 520, "Finishing check", SyncStatus.PENDING, now),
         )
         wipSeed.forEach { floor.upsertWipLog(it) }
+
+        // Seed Planning SOPs (T&A Calendar + Weekly Risk Analysis) for offline parity
+        val taSeed = listOf(
+            TaMilestoneEntity("ta-1", o1.id, o1.styleId, 1, "Fabric In-House & Shade Check", "Order Confirmation", -20, ErpDate.addDays(today, -12), null, "DONE", "Approved 100%", "Store / Merch", SyncStatus.SYNCED, now),
+            TaMilestoneEntity("ta-2", o1.id, o1.styleId, 2, "PP Sample & Bulk Pattern Release", "Fit Approval", -14, ErpDate.addDays(today, -8), null, "DONE", "Signed by buyer QA", "Sample Room", SyncStatus.SYNCED, now),
+            TaMilestoneEntity("ta-3", o1.id, o1.styleId, 3, "Trims & Accessories Complete", "PO Placement", -7, ErpDate.addDays(today, -4), null, "DONE", "All cartons received", "Store", SyncStatus.SYNCED, now),
+            TaMilestoneEntity("ta-4", o2.id, o2.styleId, 1, "Bulk Fabric Relaxation & Cutting Start", "PP Approval", -12, ErpDate.addDays(today, -3), null, "IN_PROGRESS", "First batch relaxed", "Cutting", SyncStatus.SYNCED, now),
+            TaMilestoneEntity("ta-5", o2.id, o2.styleId, 2, "Special Folder & Attachment Setup", "OB Finalization", -5, ErpDate.addDays(today, -1), ErpDate.addDays(today, 1), "DELAYED", "Belt-loop folder pending", "IE / Maint", SyncStatus.SYNCED, now),
+            TaMilestoneEntity("ta-6", o3.id, o3.styleId, 1, "Trims Inspection & Color Matching", "Fabric Receipt", -10, ErpDate.addDays(today, -1), null, "PENDING", "Waiting button lot", "Merchandising", SyncStatus.SYNCED, now),
+        )
+        taSeed.forEach { planning.upsertTaMilestone(it) }
+
+        val riskSeed = listOf(
+            RiskAnalysisItemEntity(
+                id = "risk-a-run", lineId = lineA.id, lineCode = "A", slotType = "RUNNING",
+                orderStyleId = o1.id, styleCode = o1.styleId,
+                bpcdIso = ErpDate.addDays(today, -8), pcdIso = ErpDate.addDays(today, -6),
+                sewStartIso = ErpDate.addDays(today, -3), sewCompleteIso = p1Ramp.projectedEndDateIso, shipDateIso = o1.exFactoryIso,
+                patternStatus = "OK", sampleStatus = "OK", fabricsStatus = "OK", accessoriesStatus = "OK",
+                machinesFoldersStatus = "OK", specialOpsStatus = "OK", embPrintStatus = "OK",
+                remarks = "Running smooth on Line A", syncStatus = SyncStatus.SYNCED, updatedAt = now,
+            ),
+            RiskAnalysisItemEntity(
+                id = "risk-b-run", lineId = lineB.id, lineCode = "B", slotType = "RUNNING",
+                orderStyleId = o2.id, styleCode = o2.styleId,
+                bpcdIso = ErpDate.addDays(today, -6), pcdIso = ErpDate.addDays(today, -4),
+                sewStartIso = today, sewCompleteIso = p2Ramp.projectedEndDateIso, shipDateIso = o2.exFactoryIso,
+                patternStatus = "OK", sampleStatus = "OK", fabricsStatus = "OK", accessoriesStatus = "WATCH",
+                machinesFoldersStatus = "RISK", specialOpsStatus = "WATCH", embPrintStatus = "PENDING",
+                remarks = "Belt-loop folder pending from maintenance", syncStatus = SyncStatus.SYNCED, updatedAt = now,
+            ),
+            RiskAnalysisItemEntity(
+                id = "risk-c-n1", lineId = lineC.id, lineCode = "C", slotType = "NEXT_1",
+                orderStyleId = o3.id, styleCode = o3.styleId,
+                bpcdIso = ErpDate.addDays(today, -5), pcdIso = ErpDate.addDays(today, -3),
+                sewStartIso = ErpDate.addDays(today, -2), sewCompleteIso = p3Ramp.projectedEndDateIso, shipDateIso = o3.exFactoryIso,
+                patternStatus = "OK", sampleStatus = "OK", fabricsStatus = "WATCH", accessoriesStatus = "RISK",
+                machinesFoldersStatus = "OK", specialOpsStatus = "OK", embPrintStatus = "OK",
+                remarks = "Button lot confirmation awaited", syncStatus = SyncStatus.SYNCED, updatedAt = now,
+            ),
+            RiskAnalysisItemEntity(
+                id = "risk-d-n1", lineId = lineD.id, lineCode = "D", slotType = "NEXT_1",
+                orderStyleId = o4.id, styleCode = o4.styleId,
+                bpcdIso = ErpDate.addDays(today, -3), pcdIso = ErpDate.addDays(today, -1),
+                sewStartIso = ErpDate.addDays(today, 2), sewCompleteIso = p4Ramp.projectedEndDateIso, shipDateIso = o4.exFactoryIso,
+                patternStatus = "OK", sampleStatus = "OK", fabricsStatus = "OK", accessoriesStatus = "OK",
+                machinesFoldersStatus = "OK", specialOpsStatus = "PENDING", embPrintStatus = "WATCH",
+                remarks = "Embroidery strike-off review due", syncStatus = SyncStatus.SYNCED, updatedAt = now,
+            ),
+        )
+        riskSeed.forEach { planning.upsertRiskAnalysisItem(it) }
 
         // Initial audit trail entries
         audit("system", "seed-v1", "INITIALIZE", null, "Seeded Lines A-D, 4 shifts, 5 orders, OB for ST-1045 (18.00 min)", "system")

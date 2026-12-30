@@ -240,3 +240,50 @@ data class WipStageLogEntity(
     val updatedAt: String,
 )
 
+/** Time & Action (T&A) milestone matching Supabase `ta_milestones`. */
+@Entity(tableName = "ta_milestones")
+data class TaMilestoneEntity(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val orderStyleId: String,
+    val styleCode: String = "",
+    val seq: Int = 1,
+    val activity: String,
+    val dependencies: String = "",
+    val offsetDays: Int = 0,
+    val calendarDateIso: String,
+    val revisedDateIso: String? = null,
+    val status: String = "PENDING", // PENDING, IN_PROGRESS, DONE, DELAYED
+    val remarks: String = "",
+    val responsible: String = "",
+    val syncStatus: String = SyncStatus.PENDING,
+    val updatedAt: String,
+)
+
+/** Weekly Planning Risk Analysis item matching Supabase `risk_analysis_items`. */
+@Entity(
+    tableName = "risk_analysis_items",
+    indices = [Index(value = ["lineId", "slotType"], unique = true)],
+)
+data class RiskAnalysisItemEntity(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val lineId: String,
+    val lineCode: String = "",
+    val slotType: String, // RUNNING, NEXT_1, NEXT_2
+    val orderStyleId: String? = null,
+    val styleCode: String = "",
+    val bpcdIso: String? = null,
+    val pcdIso: String? = null,
+    val sewStartIso: String? = null,
+    val sewCompleteIso: String? = null,
+    val shipDateIso: String? = null,
+    val patternStatus: String = "PENDING", // OK, WATCH, RISK, PENDING
+    val sampleStatus: String = "PENDING",
+    val fabricsStatus: String = "PENDING",
+    val accessoriesStatus: String = "PENDING",
+    val machinesFoldersStatus: String = "PENDING",
+    val specialOpsStatus: String = "PENDING",
+    val embPrintStatus: String = "PENDING",
+    val remarks: String = "",
+    val syncStatus: String = SyncStatus.PENDING,
+    val updatedAt: String,
+)

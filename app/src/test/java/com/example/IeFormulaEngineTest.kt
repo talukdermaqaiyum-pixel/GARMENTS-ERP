@@ -720,6 +720,27 @@ class IeFormulaEngineTest {
         assertEquals(95.63, shortfall.cutToShipPct, 0.01)
         assertEquals(4.37, shortfall.rejectPctOfCut, 0.01)
     }
+
+    @Test
+    fun testGap6_planningSopStatusCyclingAndRiskCount() {
+        // 1. Risk gate cycle matches Web PlanningSopsPage.tsx: PENDING -> OK -> WATCH -> RISK -> PENDING
+        assertEquals("OK", IeFormulaEngine.nextGateStatus("PENDING"))
+        assertEquals("WATCH", IeFormulaEngine.nextGateStatus("OK"))
+        assertEquals("RISK", IeFormulaEngine.nextGateStatus("WATCH"))
+        assertEquals("PENDING", IeFormulaEngine.nextGateStatus("RISK"))
+        assertEquals("PENDING", IeFormulaEngine.nextGateStatus("UNKNOWN"))
+
+        // 2. T&A status cycle: PENDING -> IN_PROGRESS -> DONE -> DELAYED -> PENDING
+        assertEquals("IN_PROGRESS", IeFormulaEngine.nextTaStatus("PENDING"))
+        assertEquals("DONE", IeFormulaEngine.nextTaStatus("IN_PROGRESS"))
+        assertEquals("DELAYED", IeFormulaEngine.nextTaStatus("DONE"))
+        assertEquals("PENDING", IeFormulaEngine.nextTaStatus("DELAYED"))
+
+        // 3. Risk & Watch gate counts
+        val sampleGates = listOf("OK", "OK", "WATCH", "RISK", "PENDING", "RISK", "WATCH")
+        assertEquals(2, IeFormulaEngine.countRiskGates(sampleGates))
+        assertEquals(2, IeFormulaEngine.countWatchGates(sampleGates))
+    }
 }
 
 

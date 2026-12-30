@@ -161,6 +161,36 @@ interface PlanningDao {
 
     @Query("DELETE FROM line_loading_plans")
     suspend fun clearPlans()
+
+    @Query("SELECT * FROM ta_milestones ORDER BY seq ASC, calendarDateIso ASC")
+    fun observeTaMilestones(): Flow<List<TaMilestoneEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTaMilestone(entry: TaMilestoneEntity)
+
+    @Query("DELETE FROM ta_milestones WHERE id = :id")
+    suspend fun deleteTaMilestone(id: String)
+
+    @Query("DELETE FROM ta_milestones WHERE orderStyleId = :orderId")
+    suspend fun deleteTaForOrder(orderId: String)
+
+    @Query("DELETE FROM ta_milestones WHERE syncStatus = 'SYNCED'")
+    suspend fun clearSyncedTaMilestones()
+
+    @Query("SELECT * FROM ta_milestones WHERE syncStatus = :status")
+    suspend fun getTaBySyncStatus(status: String): List<TaMilestoneEntity>
+
+    @Query("SELECT * FROM risk_analysis_items ORDER BY lineCode ASC, slotType ASC")
+    fun observeRiskAnalysis(): Flow<List<RiskAnalysisItemEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRiskAnalysisItem(item: RiskAnalysisItemEntity)
+
+    @Query("DELETE FROM risk_analysis_items WHERE syncStatus = 'SYNCED'")
+    suspend fun clearSyncedRiskAnalysis()
+
+    @Query("SELECT * FROM risk_analysis_items WHERE syncStatus = :status")
+    suspend fun getRiskBySyncStatus(status: String): List<RiskAnalysisItemEntity>
 }
 
 @Dao

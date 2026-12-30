@@ -28,6 +28,7 @@ import com.example.ui.screens.LineLoadingScreen
 import com.example.ui.screens.MasterDataScreen
 import com.example.ui.screens.OrdersScreen
 import com.example.ui.screens.PendingApprovalScreen
+import com.example.ui.screens.PlanningSopsScreen
 import com.example.ui.screens.QualityScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SignInScreen
@@ -121,6 +122,14 @@ private fun GarmentsMesRoot(
                         isExpanded = isExpanded,
                         onAllocate = viewModel::saveLinePlan,
                         onDeletePlan = viewModel::deletePlan,
+                    )
+                    ErpModule.PLANNING_SOPS -> PlanningSopsScreen(
+                        state = state,
+                        isExpanded = isExpanded,
+                        onAddTa = viewModel::addTaMilestone,
+                        onCycleTaStatus = viewModel::cycleTaStatus,
+                        onDeleteTa = viewModel::deleteTaMilestone,
+                        onCycleRiskGate = viewModel::cycleRiskGate,
                     )
                     ErpModule.IE_STANDARDS -> IeStandardsScreen(
                         state = state,
