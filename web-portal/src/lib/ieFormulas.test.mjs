@@ -347,4 +347,66 @@ test('Phase 5: Calendar-based factory capacity and cross-month planned sewing da
   assert.equal((janPcs * 16.5) / 60, 990); // 990.0 hrs booked in Jan 2027
 });
 
+test('Phase 6 Hard Gates: QC output cap, WIP sequence, Shipment-based Completed, FULL_DAY conflict, Pre-Prod Risk/T&A', () => {
+  // Gate 1: QC requires line allocation + sewing output > 0 + cumulative checked <= sewing output
+  const validateQc = ({ allocated, sewingQty, alreadyChecked, newChecked }) => {
+    if (!allocated) return 'NOT_ALLOCATED';
+    if (sewingQty <= 0) return 'NO_SEWING_OUTPUT';
+    if (newChecked <= 0) return 'ZERO_CHECKED';
+    if (alreadyChecked + newChecked > sewingQty) return 'EXCEEDS_SEWING';
+    return 'OK';
+  };
+  assert.equal(validateQc({ allocated: false, sewingQty: 500, alreadyChecked: 0, newChecked: 100 }), 'NOT_ALLOCATED');
+  assert.equal(validateQc({ allocated: true, sewingQty: 0, alreadyChecked: 0, newChecked: 100 }), 'NO_SEWING_OUTPUT');
+  assert.equal(validateQc({ allocated: true, sewingQty: 500, alreadyChecked: 450, newChecked: 100 }), 'EXCEEDS_SEWING');
+  assert.equal(validateQc({ allocated: true, sewingQty: 500, alreadyChecked: 400, newChecked: 100 }), 'OK');
+
+  // Gate 2: WIP strict sequential chain (CUTTING >= INPUT, SEWING >= FINISHING >= PACKING >= SHIPMENT)
+  const checkWipChain = ({ cut, input, sew, finish, pack, ship }) =>
+    input <= cut && finish <= sew && pack <= finish && ship <= pack;
+  assert.equal(checkWipChain({ cut: 500, input: 600, sew: 400, finish: 300, pack: 200, ship: 100 }), false);
+  assert.equal(checkWipChain({ cut: 500, input: 500, sew: 400, finish: 450, pack: 200, ship: 100 }), false);
+  assert.equal(checkWipChain({ cut: 500, input: 500, sew: 400, finish: 350, pack: 360, ship: 100 }), false);
+  assert.equal(checkWipChain({ cut: 500, input: 500, sew: 400, finish: 350, pack: 300, ship: 310 }), false);
+  assert.equal(checkWipChain({ cut: 500, input: 480, sew: 400, finish: 350, pack: 300, ship: 250 }), true);
+
+  // Gate 3: Order becomes Completed ONLY when totalShippedQty >= orderQty (sewing alone stays Running)
+  const deriveStatusV2 = ({ orderQty, totalGoodQty, totalShippedQty, plansCount, hasOps, hasApproved }) => {
+    if (orderQty > 0 && totalShippedQty >= orderQty) return 'Completed';
+    if (plansCount > 0 && totalGoodQty > 0) return 'Running';
+    if (plansCount > 0) return 'Planned';
+    if (hasOps || hasApproved) return 'In Planning';
+    return 'Open';
+  };
+  assert.equal(
+    deriveStatusV2({ orderQty: 1000, totalGoodQty: 1000, totalShippedQty: 0, plansCount: 1, hasOps: true, hasApproved: true }),
+    'Running',
+  );
+  assert.equal(
+    deriveStatusV2({ orderQty: 1000, totalGoodQty: 1000, totalShippedQty: 950, plansCount: 1, hasOps: true, hasApproved: true }),
+    'Running',
+  );
+  assert.equal(
+    deriveStatusV2({ orderQty: 1000, totalGoodQty: 1000, totalShippedQty: 1000, plansCount: 1, hasOps: true, hasApproved: true }),
+    'Completed',
+  );
+
+  // Gate 4A: Same-day FULL_DAY vs hourly slot mixing is hard-blocked
+  const hasMixedModeConflict = (existingSlots, incomingSlot) => {
+    const incomingFull = incomingSlot === 'FULL_DAY';
+    return existingSlots.some((s) => (s === 'FULL_DAY') !== incomingFull);
+  };
+  assert.equal(hasMixedModeConflict(['08:00-09:00', '09:00-10:00'], 'FULL_DAY'), true);
+  assert.equal(hasMixedModeConflict(['FULL_DAY'], '10:00-11:00'), true);
+  assert.equal(hasMixedModeConflict(['08:00-09:00'], '09:00-10:00'), false);
+
+  // Gate 4B: Pre-production RISK gate or DELAYED T&A milestone blocks line loading
+  const isPreProdBlocked = (riskGates, taStatuses) =>
+    riskGates.some((g) => g === 'RISK') || taStatuses.some((s) => s === 'DELAYED');
+  assert.equal(isPreProdBlocked(['OK', 'RISK', 'OK'], ['DONE']), true);
+  assert.equal(isPreProdBlocked(['OK', 'WATCH'], ['DONE', 'DELAYED']), true);
+  assert.equal(isPreProdBlocked(['OK', 'WATCH'], ['DONE', 'IN_PROGRESS']), false);
+});
+
+
 

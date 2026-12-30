@@ -407,12 +407,16 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             val totalGood = state.production
                 .filter { it.orderStyleId == order.id && it.hourSlot != "DAY-TOTAL" }
                 .sumOf { it.goodQty }
+            val totalShipped = state.wipLogs
+                .filter { it.orderStyleId == order.id && it.stage == "SHIPMENT" }
+                .sumOf { it.qty }
             val nextStatus = IeFormulaEngine.deriveOrderStatus(
                 orderQty = order.qty,
                 totalGoodQty = totalGood,
                 plansCount = state.plans.count { it.orderStyleId == order.id } + 1,
                 hasOperations = state.operations.any { it.standardId == std.id },
                 hasApprovedStandard = true,
+                totalShippedQty = totalShipped,
             )
             if (order.status != nextStatus) {
                 repo.updateOrderStatus(order, nextStatus, actor)
@@ -432,6 +436,9 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
                 val totalGood = state.production
                     .filter { it.orderStyleId == order.id && it.hourSlot != "DAY-TOTAL" }
                     .sumOf { it.goodQty }
+                val totalShipped = state.wipLogs
+                    .filter { it.orderStyleId == order.id && it.stage == "SHIPMENT" }
+                    .sumOf { it.qty }
                 val orderStds = state.standards.filter { it.orderStyleId == order.id }
                 val nextStatus = IeFormulaEngine.deriveOrderStatus(
                     orderQty = order.qty,
@@ -439,6 +446,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
                     plansCount = remainingPlans,
                     hasOperations = orderStds.any { s -> state.operations.any { it.standardId == s.id } },
                     hasApprovedStandard = orderStds.any { it.status == "APPROVED" },
+                    totalShippedQty = totalShipped,
                 )
                 if (order.status != nextStatus) {
                     repo.updateOrderStatus(order, nextStatus, actor)
@@ -539,6 +547,25 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             it.lineId == line.id && it.orderStyleId == order.id &&
                 it.dateIso == state.selectedDateIso && it.hourSlot == hourSlot
         }
+        val incomingFullDay = hourSlot == IeFormulaEngine.FULL_DAY_SLOT
+        val hasMixedModeConflict = state.production.any { p ->
+            p.id != existing?.id &&
+                p.lineId == line.id &&
+                p.orderStyleId == order.id &&
+                p.dateIso == state.selectedDateIso &&
+                p.hourSlot != "DAY-TOTAL" &&
+                ((p.hourSlot == IeFormulaEngine.FULL_DAY_SLOT) != incomingFullDay)
+        }
+        if (hasMixedModeConflict) {
+            showToast(
+                if (incomingFullDay) {
+                    "Blocked: hourly rows already exist on ${state.selectedDateIso}. Delete them before logging FULL_DAY."
+                } else {
+                    "Blocked: FULL_DAY row already exists on ${state.selectedDateIso}. Delete it before logging hourly slots."
+                },
+            )
+            return
+        }
         val clampedQty = goodQty.coerceAtLeast(0)
         val entry = HourlyProductionEntity(
             id = existing?.id ?: UUID.randomUUID().toString(),
@@ -565,6 +592,9 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             val priorQty = state.production
                 .filter { it.orderStyleId == order.id && it.id != existing?.id && it.hourSlot != "DAY-TOTAL" }
                 .sumOf { it.goodQty }
+            val totalShipped = state.wipLogs
+                .filter { it.orderStyleId == order.id && it.stage == "SHIPMENT" }
+                .sumOf { it.qty }
             val orderStds = state.standards.filter { it.orderStyleId == order.id }
             val nextStatus = IeFormulaEngine.deriveOrderStatus(
                 orderQty = order.qty,
@@ -572,6 +602,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
                 plansCount = state.plans.count { it.orderStyleId == order.id },
                 hasOperations = orderStds.any { s -> state.operations.any { it.standardId == s.id } },
                 hasApprovedStandard = orderStds.any { it.status == "APPROVED" },
+                totalShippedQty = totalShipped,
             )
             if (order.status != nextStatus) {
                 repo.updateOrderStatus(order, nextStatus, actor)
@@ -597,10 +628,30 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         val totalDefects = defectMap.values.sum()
         val breakdown = defectMap.entries.filter { it.value > 0 }.joinToString(",") { "${it.key}:${it.value}" }
         val state = uiState.value
+        val isAllocatedToLine = state.plans.any { it.lineId == line.id && it.orderStyleId == order.id }
+        if (!isAllocatedToLine) {
+            showToast("QC blocked: ${order.styleId} is not allocated to Line ${line.code}.")
+            return
+        }
+        val lineSewingOutput = state.production
+            .filter { it.lineId == line.id && it.orderStyleId == order.id && it.hourSlot != "DAY-TOTAL" }
+            .sumOf { it.goodQty }
+        if (lineSewingOutput <= 0) {
+            showToast("QC blocked: no sewing output logged for ${order.styleId} on Line ${line.code} yet.")
+            return
+        }
         val actor = state.currentUser?.email ?: "qc"
         val existing = state.qcInspections.firstOrNull {
             it.lineId == line.id && it.orderStyleId == order.id &&
                 it.dateIso == state.selectedDateIso && it.hourSlot == hourSlot
+        }
+        val otherChecked = state.qcInspections
+            .filter { it.id != existing?.id && it.lineId == line.id && it.orderStyleId == order.id }
+            .sumOf { it.checked }
+        if (otherChecked + checked > lineSewingOutput) {
+            val avail = (lineSewingOutput - otherChecked).coerceAtLeast(0)
+            showToast("QC blocked: Checked (${otherChecked + checked}) exceeds sewing output ($lineSewingOutput). Max available: $avail pcs.")
+            return
         }
         val entry = QcInspectionEntity(
             id = existing?.id ?: UUID.randomUUID().toString(),
@@ -642,6 +693,9 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
                 val remainingQty = state.production
                     .filter { it.orderStyleId == order.id && it.id != entry.id && it.hourSlot != "DAY-TOTAL" }
                     .sumOf { it.goodQty }
+                val totalShipped = state.wipLogs
+                    .filter { it.orderStyleId == order.id && it.stage == "SHIPMENT" }
+                    .sumOf { it.qty }
                 val orderStds = state.standards.filter { it.orderStyleId == order.id }
                 val nextStatus = IeFormulaEngine.deriveOrderStatus(
                     orderQty = order.qty,
@@ -649,6 +703,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
                     plansCount = state.plans.count { it.orderStyleId == order.id },
                     hasOperations = orderStds.any { s -> state.operations.any { it.standardId == s.id } },
                     hasApprovedStandard = orderStds.any { it.status == "APPROVED" },
+                    totalShippedQty = totalShipped,
                 )
                 if (order.status != nextStatus) {
                     repo.updateOrderStatus(order, nextStatus, actor)
@@ -675,6 +730,29 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Enter quantity greater than 0.")
             return
         }
+        val orderLogs = state.wipLogs.filter { it.orderStyleId == order.id }
+        val cutTotal = orderLogs.filter { it.stage == "CUTTING" }.sumOf { it.qty }
+        val inputTotal = orderLogs.filter { it.stage == "INPUT" }.sumOf { it.qty }
+        val sewingTotal = state.production
+            .filter { it.orderStyleId == order.id && it.hourSlot != "DAY-TOTAL" }
+            .sumOf { it.goodQty }
+        val finishingTotal = orderLogs.filter { it.stage == "FINISHING" }.sumOf { it.qty }
+        val packingTotal = orderLogs.filter { it.stage == "PACKING" }.sumOf { it.qty }
+        val shipmentTotal = orderLogs.filter { it.stage == "SHIPMENT" }.sumOf { it.qty }
+        val validation = IeFormulaEngine.validateWipStageSave(
+            stage = stage,
+            qty = qty,
+            cutTotal = cutTotal,
+            inputTotal = inputTotal,
+            sewingTotal = sewingTotal,
+            finishingTotal = finishingTotal,
+            packingTotal = packingTotal,
+            shipmentTotal = shipmentTotal,
+        )
+        if (!validation.valid) {
+            showToast(validation.error ?: "WIP sequence violation.")
+            return
+        }
         val actor = state.currentUser?.email ?: "supervisor"
         val entry = WipStageLogEntity(
             orderStyleId = order.id,
@@ -689,6 +767,20 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch {
             repo.saveWipLog(entry, actor)
+            if (stage == "SHIPMENT") {
+                val orderStds = state.standards.filter { it.orderStyleId == order.id }
+                val nextStatus = IeFormulaEngine.deriveOrderStatus(
+                    orderQty = order.qty,
+                    totalGoodQty = sewingTotal,
+                    plansCount = state.plans.count { it.orderStyleId == order.id },
+                    hasOperations = orderStds.any { s -> state.operations.any { it.standardId == s.id } },
+                    hasApprovedStandard = orderStds.any { it.status == "APPROVED" },
+                    totalShippedQty = shipmentTotal + qty,
+                )
+                if (order.status != nextStatus) {
+                    repo.updateOrderStatus(order, nextStatus, actor)
+                }
+            }
             showToast("Saved ${order.styleId} $stage ($qty pcs) — PENDING sync.")
         }
     }
@@ -696,9 +788,42 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteWipLog(entry: WipStageLogEntity) {
         val state = uiState.value
         if (!RbacPolicy.canWriteWip(state.currentRole)) return
+        val remainingLogs = state.wipLogs.filter { it.id != entry.id && it.orderStyleId == entry.orderStyleId }
+        val sewingTotal = state.production
+            .filter { it.orderStyleId == entry.orderStyleId && it.hourSlot != "DAY-TOTAL" }
+            .sumOf { it.goodQty }
+        val delError = IeFormulaEngine.validateWipStageDelete(
+            cutAfter = remainingLogs.filter { it.stage == "CUTTING" }.sumOf { it.qty },
+            inputAfter = remainingLogs.filter { it.stage == "INPUT" }.sumOf { it.qty },
+            sewingTotal = sewingTotal,
+            finishingAfter = remainingLogs.filter { it.stage == "FINISHING" }.sumOf { it.qty },
+            packingAfter = remainingLogs.filter { it.stage == "PACKING" }.sumOf { it.qty },
+            shipmentAfter = remainingLogs.filter { it.stage == "SHIPMENT" }.sumOf { it.qty },
+        )
+        if (delError != null) {
+            showToast(delError)
+            return
+        }
         val actor = state.currentUser?.email ?: "supervisor"
         viewModelScope.launch {
             repo.deleteWipLog(entry, actor, supabaseAccessToken)
+            if (entry.stage == "SHIPMENT") {
+                val order = state.orders.firstOrNull { it.id == entry.orderStyleId }
+                if (order != null) {
+                    val orderStds = state.standards.filter { it.orderStyleId == order.id }
+                    val nextStatus = IeFormulaEngine.deriveOrderStatus(
+                        orderQty = order.qty,
+                        totalGoodQty = sewingTotal,
+                        plansCount = state.plans.count { it.orderStyleId == order.id },
+                        hasOperations = orderStds.any { s -> state.operations.any { it.standardId == s.id } },
+                        hasApprovedStandard = orderStds.any { it.status == "APPROVED" },
+                        totalShippedQty = remainingLogs.filter { it.stage == "SHIPMENT" }.sumOf { it.qty },
+                    )
+                    if (order.status != nextStatus) {
+                        repo.updateOrderStatus(order, nextStatus, actor)
+                    }
+                }
+            }
             showToast("Removed ${entry.styleCode} ${entry.stage} log.")
         }
     }

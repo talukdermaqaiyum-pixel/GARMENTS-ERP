@@ -35,7 +35,10 @@ import {
 } from '../lib/ieFormulas';
 import {
   ORDER_STATUS_OPTIONS,
+  canOrderBeCompleted,
   getOrderAllocationSummary,
+  isSewingDonePendingShipment,
+  sumOrderShippedQty,
 } from '../lib/orderLifecycle';
 import { downloadCsv } from '../lib/exportCsv';
 import { TODAY_ISO } from '../data/seedData';
@@ -253,12 +256,14 @@ export const OrdersPage: React.FC<Props> = ({
         (max, p) => (!max || p.projected_end > max ? p.projected_end : max),
         null,
       );
+      const shippedQty = sumOrderShippedQty(o.id, data.wipLogs);
       map.set(
         o.id,
         evaluateOrderExFactoryRisk({
           orderQty: o.qty,
           allocatedQty: alloc.allocatedQty,
           producedQty: alloc.producedQty,
+          shippedQty,
           status: o.status,
           exFactoryIso: o.ex_factory,
           asOfIso: TODAY_ISO,
@@ -268,7 +273,7 @@ export const OrdersPage: React.FC<Props> = ({
       );
     });
     return map;
-  }, [data.orders, data.plans, data.lines, data.production, holidaySet]);
+  }, [data.orders, data.plans, data.lines, data.production, data.wipLogs, holidaySet]);
 
   const redAlertOrders = useMemo(
     () =>
@@ -735,6 +740,8 @@ export const OrdersPage: React.FC<Props> = ({
           const stStyle = STATUS_PILL_STYLE[o.status];
           const risk = orderRiskMap.get(o.id);
           const tierEff = std ? peakPlanEffByTier(o.complexity, std.smv) : null;
+          const shippedQty = sumOrderShippedQty(o.id, data.wipLogs);
+          const pendingShip = isSewingDonePendingShipment(o.qty, alloc.producedQty, shippedQty);
 
           return (
             <div
@@ -765,11 +772,16 @@ export const OrdersPage: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Risk Badge */}
+              {/* Risk Badge & Pending Shipment Badge */}
               {risk?.isRedAlert && (
                 <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-red-300 bg-red-100 px-2.5 py-0.5 text-[10px] font-extrabold text-red-800">
                   <AlertTriangle className="h-3 w-3 shrink-0" />
                   {risk.label} · Ex {o.ex_factory}
+                </div>
+              )}
+              {pendingShip && (
+                <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[10px] font-bold text-amber-800">
+                  Sewing Done · Pending Shipment ({fmtInt(shippedQty)}/{fmtInt(o.qty)})
                 </div>
               )}
 
@@ -833,18 +845,22 @@ export const OrdersPage: React.FC<Props> = ({
                         const runningBlocked =
                           st === 'Running' &&
                           !(alloc.allocatedQty > 0 && alloc.producedQty > 0);
+                        const completedBlocked =
+                          st === 'Completed' && !canOrderBeCompleted(o.qty, shippedQty);
                         return (
                           <option
                             key={st}
                             value={st}
-                            disabled={plannedBlocked || runningBlocked}
+                            disabled={plannedBlocked || runningBlocked || completedBlocked}
                             className="bg-white text-slate-800"
                           >
-                            {runningBlocked
-                              ? 'Running (needs line + output)'
-                              : plannedBlocked
-                                ? 'Planned (needs line)'
-                                : st}
+                            {completedBlocked
+                              ? 'Completed (needs shipment)'
+                              : runningBlocked
+                                ? 'Running (needs line + output)'
+                                : plannedBlocked
+                                  ? 'Planned (needs line)'
+                                  : st}
                           </option>
                         );
                       })}
@@ -957,6 +973,8 @@ export const OrdersPage: React.FC<Props> = ({
                       : 'Basic';
                 const stStyle = STATUS_PILL_STYLE[o.status];
                 const risk = orderRiskMap.get(o.id);
+                const shippedQty = sumOrderShippedQty(o.id, data.wipLogs);
+                const pendingShip = isSewingDonePendingShipment(o.qty, alloc.producedQty, shippedQty);
 
                 return (
                   <tr
@@ -1086,47 +1104,65 @@ export const OrdersPage: React.FC<Props> = ({
 
                     <td className="px-3.5 py-3.5">
                       {canWrite ? (
-                        <div className="relative inline-flex items-center">
-                          <span
-                            className={`pointer-events-none absolute left-2.5 h-2 w-2 rounded-full ${stStyle.dot}`}
-                          />
-                          <select
-                            aria-label={`Change status for ${o.style_id}`}
-                            value={o.status}
-                            onChange={(e) =>
-                              onUpdateOrderStatus(o.id, e.target.value as OrderStyle['status'])
-                            }
-                            className={`cursor-pointer rounded-full border py-1 pl-6 pr-3 text-[11px] font-bold outline-none focus:ring-2 focus:ring-teal-500/25 ${stStyle.pill}`}
-                          >
-                            {ORDER_STATUS_OPTIONS.map((st) => {
-                              const plannedBlocked = st === 'Planned' && alloc.allocatedQty === 0;
-                              const runningBlocked =
-                                st === 'Running' &&
-                                !(alloc.allocatedQty > 0 && alloc.producedQty > 0);
-                              return (
-                                <option
-                                  key={st}
-                                  value={st}
-                                  disabled={plannedBlocked || runningBlocked}
-                                  className="bg-white text-slate-800"
-                                >
-                                  {runningBlocked
-                                    ? 'Running (needs line + output)'
-                                    : plannedBlocked
-                                      ? 'Planned (needs line)'
-                                      : st}
-                                </option>
-                              );
-                            })}
-                          </select>
+                        <div className="space-y-1">
+                          <div className="relative inline-flex items-center">
+                            <span
+                              className={`pointer-events-none absolute left-2.5 h-2 w-2 rounded-full ${stStyle.dot}`}
+                            />
+                            <select
+                              aria-label={`Change status for ${o.style_id}`}
+                              value={o.status}
+                              onChange={(e) =>
+                                onUpdateOrderStatus(o.id, e.target.value as OrderStyle['status'])
+                              }
+                              className={`cursor-pointer rounded-full border py-1 pl-6 pr-3 text-[11px] font-bold outline-none focus:ring-2 focus:ring-teal-500/25 ${stStyle.pill}`}
+                            >
+                              {ORDER_STATUS_OPTIONS.map((st) => {
+                                const plannedBlocked = st === 'Planned' && alloc.allocatedQty === 0;
+                                const runningBlocked =
+                                  st === 'Running' &&
+                                  !(alloc.allocatedQty > 0 && alloc.producedQty > 0);
+                                const completedBlocked =
+                                  st === 'Completed' && !canOrderBeCompleted(o.qty, shippedQty);
+                                return (
+                                  <option
+                                    key={st}
+                                    value={st}
+                                    disabled={plannedBlocked || runningBlocked || completedBlocked}
+                                    className="bg-white text-slate-800"
+                                  >
+                                    {completedBlocked
+                                      ? 'Completed (needs shipment)'
+                                      : runningBlocked
+                                        ? 'Running (needs line + output)'
+                                        : plannedBlocked
+                                          ? 'Planned (needs line)'
+                                          : st}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </div>
+                          {pendingShip && (
+                            <div className="text-[10px] font-bold text-amber-700">
+                              Sewing Done · Pending Ship
+                            </div>
+                          )}
                         </div>
                       ) : (
-                        <span
-                          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold ${stStyle.pill}`}
-                        >
-                          <span className={`h-2 w-2 rounded-full ${stStyle.dot}`} />
-                          {o.status}
-                        </span>
+                        <div className="space-y-1">
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold ${stStyle.pill}`}
+                          >
+                            <span className={`h-2 w-2 rounded-full ${stStyle.dot}`} />
+                            {o.status}
+                          </span>
+                          {pendingShip && (
+                            <div className="text-[10px] font-bold text-amber-700">
+                              Sewing Done · Pending Ship
+                            </div>
+                          )}
+                        </div>
                       )}
                     </td>
 
@@ -1594,12 +1630,19 @@ export const OrdersPage: React.FC<Props> = ({
                         data.lines,
                         data.production,
                       );
+                      const editShippedQty = sumOrderShippedQty(editingOrder.id, data.wipLogs);
                       const runningBlocked =
                         st === 'Running' &&
                         !(editAlloc.allocatedQty > 0 && editAlloc.producedQty > 0);
+                      const completedBlocked =
+                        st === 'Completed' && !canOrderBeCompleted(qty, editShippedQty);
                       return (
-                        <option key={st} value={st} disabled={runningBlocked}>
-                          {runningBlocked ? 'Running (needs line + output)' : st}
+                        <option key={st} value={st} disabled={runningBlocked || completedBlocked}>
+                          {completedBlocked
+                            ? 'Completed (needs shipment)'
+                            : runningBlocked
+                              ? 'Running (needs line + output)'
+                              : st}
                         </option>
                       );
                     })}

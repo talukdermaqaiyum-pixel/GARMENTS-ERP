@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Calendar,
@@ -52,7 +52,10 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
   const [selectedDate, setSelectedDate] = useState(TODAY_ISO);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [lineId, setLineId] = useState(data.lines[0]?.id ?? '');
-  const [orderId, setOrderId] = useState(data.orders[0]?.id ?? '');
+  const [orderId, setOrderId] = useState(() => {
+    const firstLineId = data.lines[0]?.id ?? '';
+    return data.plans.find((p) => p.line_id === firstLineId)?.order_style_id ?? '';
+  });
   const [hourSlot, setHourSlot] = useState('14:00-15:00');
   const [checked, setChecked] = useState(200);
   const [alterQty, setAlterQty] = useState(8);
@@ -66,12 +69,56 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
   const [filterLineId, setFilterLineId] = useState('ALL');
 
   const safeLineId = data.lines.some((l) => l.id === lineId) ? lineId : (data.lines[0]?.id ?? '');
-  const safeOrderId = data.orders.some((o) => o.id === orderId) ? orderId : (data.orders[0]?.id ?? '');
+  const selectedLine = data.lines.find((l) => l.id === safeLineId);
+
+  const allocatedOrderIds = useMemo(
+    () => new Set(data.plans.filter((p) => p.line_id === safeLineId).map((p) => p.order_style_id)),
+    [data.plans, safeLineId],
+  );
+  const allocatedOrders = useMemo(
+    () => data.orders.filter((o) => allocatedOrderIds.has(o.id)),
+    [data.orders, allocatedOrderIds],
+  );
+
+  useEffect(() => {
+    if (editingId) return;
+    if (!orderId || !allocatedOrderIds.has(orderId)) {
+      setOrderId(allocatedOrders[0]?.id ?? '');
+    }
+  }, [safeLineId, allocatedOrderIds, allocatedOrders, orderId, editingId]);
+
+  const safeOrderId = allocatedOrderIds.has(orderId) ? orderId : (allocatedOrders[0]?.id ?? '');
+  const isAllocatedToLine = Boolean(safeLineId && safeOrderId && allocatedOrderIds.has(safeOrderId));
 
   const editingEntry = useMemo(
     () => (editingId ? data.qc.find((q) => q.id === editingId) ?? null : null),
     [data.qc, editingId],
   );
+
+  const lineSewingOutput = useMemo(
+    () =>
+      data.production
+        .filter((p) => p.line_id === safeLineId && p.order_style_id === safeOrderId)
+        .reduce((sum, p) => sum + p.good_qty, 0),
+    [data.production, safeLineId, safeOrderId],
+  );
+
+  const alreadyCheckedExclSelf = useMemo(
+    () =>
+      data.qc
+        .filter(
+          (q) =>
+            q.id !== editingId &&
+            q.line_id === safeLineId &&
+            q.order_style_id === safeOrderId,
+        )
+        .reduce((sum, q) => sum + q.checked, 0),
+    [data.qc, editingId, safeLineId, safeOrderId],
+  );
+
+  const availableToInspect = Math.max(0, lineSewingOutput - alreadyCheckedExclSelf);
+  const noSewingOutputYet = isAllocatedToLine && lineSewingOutput <= 0;
+  const exceedsSewingOutput = isAllocatedToLine && lineSewingOutput > 0 && checked > availableToInspect;
 
   const totalDefectCount = defectRows.reduce((s, r) => s + Math.max(0, r.count), 0);
   const splitSum = Math.max(0, alterQty) + Math.max(0, rejectQty);
@@ -80,7 +127,14 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
   const liveDhu = dhuPct(totalDefectCount, checked);
   const liveAltRej = alterPct(alterQty, checked) + rejectPct(rejectQty, checked);
   const liveRft = rftPct(passQty, checked);
-  const validSplit = checked > 0 && alterQty >= 0 && rejectQty >= 0 && splitSum <= checked;
+  const validSplit =
+    checked > 0 &&
+    alterQty >= 0 &&
+    rejectQty >= 0 &&
+    splitSum <= checked &&
+    isAllocatedToLine &&
+    !noSewingOutputYet &&
+    !exceedsSewingOutput;
 
   const filteredQc = useMemo(() => {
     return [...data.qc]
@@ -327,17 +381,22 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
               </select>
             </label>
             <label className="block">
-              <span className="font-semibold text-slate-700">Style</span>
+              <span className="font-semibold text-slate-700">Allocated Style</span>
               <select
                 value={safeOrderId}
+                disabled={allocatedOrders.length === 0}
                 onChange={(e) => setOrderId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-50 disabled:text-slate-400"
               >
-                {data.orders.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.style_id} ({o.po_no})
-                  </option>
-                ))}
+                {allocatedOrders.length > 0 ? (
+                  allocatedOrders.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.style_id} ({o.po_no})
+                    </option>
+                  ))
+                ) : (
+                  <option value="">No style allocated to Line {selectedLine?.code ?? ''}</option>
+                )}
               </select>
             </label>
             <label className="block">
@@ -438,6 +497,45 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
               ))}
             </div>
           </div>
+
+          {!isAllocatedToLine && (
+            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                <strong>Entry Blocked:</strong> No style is allocated to Line {selectedLine?.code ?? ''} in Line Loading Gantt. QC inspections can only be logged for an allocated style.
+              </span>
+            </div>
+          )}
+
+          {isAllocatedToLine && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-[11px] text-slate-700">
+              <span>
+                Line Sewing Output: <strong className="tnum text-slate-900">{fmtInt(lineSewingOutput)} pcs</strong>
+                {' · '}Already Checked: <strong className="tnum text-slate-900">{fmtInt(alreadyCheckedExclSelf)} pcs</strong>
+              </span>
+              <span className={availableToInspect > 0 ? 'font-bold text-teal-700' : 'font-bold text-red-700'}>
+                Available to Inspect: <span className="tnum">{fmtInt(availableToInspect)} pcs</span>
+              </span>
+            </div>
+          )}
+
+          {noSewingOutputYet && (
+            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                <strong>Entry Blocked:</strong> Sewing output on Line {selectedLine?.code ?? ''} is 0 pcs. Log sewing production in Floor Operations before recording QC inspections.
+              </span>
+            </div>
+          )}
+
+          {exceedsSewingOutput && (
+            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                <strong>Entry Blocked:</strong> Inspected qty ({fmtInt(checked)} pcs) exceeds remaining uninspected sewing output ({fmtInt(availableToInspect)} pcs).
+              </span>
+            </div>
+          )}
 
           {splitOverflow && (
             <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">

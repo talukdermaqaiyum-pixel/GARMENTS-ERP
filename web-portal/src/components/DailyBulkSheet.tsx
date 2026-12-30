@@ -145,6 +145,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
       (p) => p.line_id === lineId && p.order_style_id === row.orderId,
     );
     if (!isAllocated) return 'invalid';
+    if (countHourlyConflicts(lineId, row.orderId) > 0) return 'invalid';
     const qtyNum = row.goodQty.trim() === '' ? NaN : Number(row.goodQty);
     if (!Number.isFinite(qtyNum) || qtyNum < 0) return 'invalid';
     const info = getPlanTarget(lineId, row.orderId, selectedDate);
@@ -204,7 +205,9 @@ export const DailyBulkSheet: React.FC<Props> = ({
       } else if (failed > 0) {
         setNotice(`Failed to save ${failed} row(s). Check allocation or connection.`);
       } else if (skippedInvalid > 0) {
-        setNotice(`No entries saved — ${skippedInvalid} row(s) have NPT > gross minutes or invalid qty.`);
+        setNotice(
+          `No entries saved — ${skippedInvalid} row(s) blocked (hourly rows already exist, NPT > gross minutes, or invalid qty).`,
+        );
       } else {
         setNotice('Enter Good Qty on at least one line (or modify an existing row) before saving all.');
       }
@@ -340,9 +343,9 @@ export const DailyBulkSheet: React.FC<Props> = ({
                       )}
                     </select>
                     {hourlyConflict > 0 && (
-                      <div className="mt-1 flex items-center gap-1 text-[10px] font-semibold text-amber-700">
+                      <div className="mt-1 flex items-center gap-1 text-[10px] font-bold text-red-700">
                         <AlertTriangle className="h-3 w-3 shrink-0" />
-                        {hourlyConflict} hourly row{hourlyConflict > 1 ? 's' : ''} exist (double-count risk)
+                        Blocked: {hourlyConflict} hourly row{hourlyConflict > 1 ? 's' : ''} exist (delete hourly first)
                       </div>
                     )}
                   </td>
@@ -420,7 +423,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
                     {canWrite ? (
                       <button
                         type="button"
-                        disabled={saving || !isAllocated || !hasQty || nptBad || !row.orderId}
+                        disabled={saving || !isAllocated || !hasQty || nptBad || !row.orderId || hourlyConflict > 0}
                         onClick={async () => {
                           setSaving(true);
                           try {

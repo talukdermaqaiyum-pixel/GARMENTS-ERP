@@ -23,7 +23,12 @@ import {
 import { StatusBadge } from '../components/StatusBadge';
 import { TODAY_ISO } from '../data/seedData';
 import { downloadCsv } from '../lib/exportCsv';
-import { getOrderAllocationSummary } from '../lib/orderLifecycle';
+import {
+  canOrderBeCompleted,
+  getOrderAllocationSummary,
+  getOrderPreProductionBlockers,
+  sumOrderShippedQty,
+} from '../lib/orderLifecycle';
 
 interface Props {
   data: ErpDataset;
@@ -140,6 +145,17 @@ export const LineLoadingPage: React.FC<Props> = ({
     [selectedOrder, plansExcludingEditing, data.lines, data.production],
   );
   const willOverAllocate = Boolean(selectedAlloc && qty > Math.max(0, selectedAlloc.remainingQty));
+  const preProdBlockers = useMemo(
+    () =>
+      selectedOrder
+        ? getOrderPreProductionBlockers(selectedOrder.id, data.riskAnalysis, data.taMilestones)
+        : null,
+    [selectedOrder, data.riskAnalysis, data.taMilestones],
+  );
+  const selectedShippedQty = useMemo(
+    () => (selectedOrder ? sumOrderShippedQty(selectedOrder.id, data.wipLogs) : 0),
+    [selectedOrder, data.wipLogs],
+  );
 
   // Auto-pull 75% WIP rule values from the previous plan on the selected line
   const autoPrevWip = useMemo(() => {
@@ -305,6 +321,7 @@ export const LineLoadingPage: React.FC<Props> = ({
   const handleAllocate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedLine || !selectedStd || !selectedShift || !previewRamp) return;
+    if (preProdBlockers?.isBlocked) return;
     if (willOverAllocate && !allowOverAllocation) return;
     if (overlappingPlans.length > 0 && !allowOverlap) return;
 
@@ -793,6 +810,29 @@ export const LineLoadingPage: React.FC<Props> = ({
               </div>
             )}
 
+            {/* Pre-Production Risk & Delayed T&A Hard Gate */}
+            {preProdBlockers?.isBlocked && (
+              <div className="rounded-xl border border-red-300 bg-red-50 p-3 text-[11px] text-red-950">
+                <div className="flex items-center gap-1.5 font-bold text-red-800">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  Line Allocation Blocked — Pre-Production Gates Unresolved
+                </div>
+                {preProdBlockers.riskGates.length > 0 && (
+                  <div className="mt-1">
+                    <strong>Red Risk Gates:</strong> {preProdBlockers.riskGates.join(', ')}
+                  </div>
+                )}
+                {preProdBlockers.delayedMilestones.length > 0 && (
+                  <div className="mt-0.5">
+                    <strong>Delayed T&amp;A Milestones:</strong> {preProdBlockers.delayedMilestones.join(', ')}
+                  </div>
+                )}
+                <div className="mt-1 text-[10px] font-medium text-red-700">
+                  Resolve all RISK items and DELAYED milestones in <strong>Planning SOPs</strong> before loading this style onto a sewing line.
+                </div>
+              </div>
+            )}
+
             {/* Live SOP Engine Summary */}
             <div className="rounded-xl bg-[#162238] p-3.5 text-[11px] text-slate-200">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -830,7 +870,7 @@ export const LineLoadingPage: React.FC<Props> = ({
               <div className="mt-1 text-[10px] text-slate-300">
                 Order Status will auto-update to{' '}
                 <strong className="text-emerald-300">
-                  {selectedOrder?.status === 'Completed'
+                  {selectedOrder && canOrderBeCompleted(selectedOrder.qty, selectedShippedQty)
                     ? 'Completed'
                     : (selectedAlloc?.producedQty ?? 0) > 0
                       ? 'Running'
@@ -853,7 +893,12 @@ export const LineLoadingPage: React.FC<Props> = ({
               </button>
               <button
                 type="submit"
-                disabled={approvedOrders.length === 0 || (willOverAllocate && !allowOverAllocation) || (overlappingPlans.length > 0 && !allowOverlap)}
+                disabled={
+                  approvedOrders.length === 0 ||
+                  Boolean(preProdBlockers?.isBlocked) ||
+                  (willOverAllocate && !allowOverAllocation) ||
+                  (overlappingPlans.length > 0 && !allowOverlap)
+                }
                 className="rounded-lg bg-[#087F8C] px-4 py-2 text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {editingPlanId ? 'Update Plan' : 'Create Plan'}

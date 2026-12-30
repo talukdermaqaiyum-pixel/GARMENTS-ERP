@@ -187,11 +187,13 @@ class IeFormulaEngineTest {
         assertFalse(IeFormulaEngine.canOrderBeRunning(plansCount = 0, totalGoodQty = 250))
         assertTrue(IeFormulaEngine.canOrderBeRunning(plansCount = 1, totalGoodQty = 250))
 
-        // deriveOrderStatus reflects allocation + output invariant
+        // deriveOrderStatus reflects allocation + output + shipment-based Completed invariant
         assertEquals("Planned", IeFormulaEngine.deriveOrderStatus(10_000, 0, plansCount = 1, hasOperations = true, hasApprovedStandard = true))
         assertEquals("Running", IeFormulaEngine.deriveOrderStatus(10_000, 120, plansCount = 1, hasOperations = true, hasApprovedStandard = true))
         assertEquals("In Planning", IeFormulaEngine.deriveOrderStatus(10_000, 120, plansCount = 0, hasOperations = true, hasApprovedStandard = true))
-        assertEquals("Completed", IeFormulaEngine.deriveOrderStatus(10_000, 10_000, plansCount = 1, hasOperations = true, hasApprovedStandard = true))
+        // Sewing done without shipment stays Running; Completed requires totalShippedQty >= orderQty
+        assertEquals("Running", IeFormulaEngine.deriveOrderStatus(10_000, 10_000, plansCount = 1, hasOperations = true, hasApprovedStandard = true, totalShippedQty = 0))
+        assertEquals("Completed", IeFormulaEngine.deriveOrderStatus(10_000, 10_000, plansCount = 1, hasOperations = true, hasApprovedStandard = true, totalShippedQty = 10_000))
     }
 
     @Test
@@ -374,5 +376,80 @@ class IeFormulaEngineTest {
         assertEquals(1, janRow.bookings.size)
         assertEquals("2027-01-02", janRow.bookings[0].firstSewDate) // skips Fri 2027-01-01!
         assertEquals(5_000, decRow.bookedPcs + janRow.bookedPcs)
+    }
+
+    @Test
+    fun testPhase6_logicalFlowHardGates() {
+        // 1. Shipment-based Completed gate
+        assertFalse(IeFormulaEngine.canOrderBeCompleted(10_000, 9_999))
+        assertTrue(IeFormulaEngine.canOrderBeCompleted(10_000, 10_000))
+
+        // 2. WIP sequential save validation
+        val badInput = IeFormulaEngine.validateWipStageSave(
+            stage = "INPUT", qty = 600,
+            cutTotal = 500, inputTotal = 0, sewingTotal = 0, finishingTotal = 0, packingTotal = 0, shipmentTotal = 0,
+        )
+        assertFalse(badInput.valid)
+        assertEquals(500, badInput.maxAllowedQty)
+
+        val badFinish = IeFormulaEngine.validateWipStageSave(
+            stage = "FINISHING", qty = 450,
+            cutTotal = 500, inputTotal = 500, sewingTotal = 400, finishingTotal = 0, packingTotal = 0, shipmentTotal = 0,
+        )
+        assertFalse(badFinish.valid)
+        assertEquals(400, badFinish.maxAllowedQty)
+
+        val badPack = IeFormulaEngine.validateWipStageSave(
+            stage = "PACKING", qty = 350,
+            cutTotal = 500, inputTotal = 500, sewingTotal = 400, finishingTotal = 300, packingTotal = 0, shipmentTotal = 0,
+        )
+        assertFalse(badPack.valid)
+
+        val badShip = IeFormulaEngine.validateWipStageSave(
+            stage = "SHIPMENT", qty = 250,
+            cutTotal = 500, inputTotal = 500, sewingTotal = 400, finishingTotal = 300, packingTotal = 200, shipmentTotal = 0,
+        )
+        assertFalse(badShip.valid)
+
+        val validShip = IeFormulaEngine.validateWipStageSave(
+            stage = "SHIPMENT", qty = 200,
+            cutTotal = 500, inputTotal = 500, sewingTotal = 400, finishingTotal = 300, packingTotal = 200, shipmentTotal = 0,
+        )
+        assertTrue(validShip.valid)
+
+        // 3. WIP sequential delete guard
+        val badDelCut = IeFormulaEngine.validateWipStageDelete(
+            cutAfter = 300, inputAfter = 400, sewingTotal = 400, finishingAfter = 300, packingAfter = 200, shipmentAfter = 100,
+        )
+        assertTrue(badDelCut != null)
+        val okDelShip = IeFormulaEngine.validateWipStageDelete(
+            cutAfter = 500, inputAfter = 400, sewingTotal = 400, finishingAfter = 300, packingAfter = 200, shipmentAfter = 0,
+        )
+        assertEquals(null, okDelShip)
+
+        // 4. Ex-factory risk does not clear to COMPLETED from sewing output alone; requires shipment
+        val sewnNotShipped = IeFormulaEngine.evaluateOrderExFactoryRisk(
+            orderQty = 1_000,
+            allocatedQty = 1_000,
+            producedQty = 1_000,
+            status = "Running",
+            exFactoryIso = "2026-12-20",
+            asOfIso = "2026-12-30",
+            shippedQty = 0,
+        )
+        assertTrue(sewnNotShipped.isRedAlert)
+        assertEquals(IeFormulaEngine.OrderDeliveryRiskCode.OVERDUE, sewnNotShipped.code)
+
+        val shippedFull = IeFormulaEngine.evaluateOrderExFactoryRisk(
+            orderQty = 1_000,
+            allocatedQty = 1_000,
+            producedQty = 1_000,
+            status = "Running",
+            exFactoryIso = "2026-12-20",
+            asOfIso = "2026-12-30",
+            shippedQty = 1_000,
+        )
+        assertFalse(shippedFull.isRedAlert)
+        assertEquals(IeFormulaEngine.OrderDeliveryRiskCode.COMPLETED, shippedFull.code)
     }
 }

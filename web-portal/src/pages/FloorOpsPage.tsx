@@ -38,6 +38,7 @@ import {
 import { NPT_REASON_CATALOG, TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
 import { DailyBulkSheet, type PlanTargetInfo } from '../components/DailyBulkSheet';
+import { canOrderBeCompleted, isSewingDonePendingShipment, sumOrderShippedQty } from '../lib/orderLifecycle';
 
 interface Props {
   data: ErpDataset;
@@ -233,12 +234,21 @@ export const FloorOpsPage: React.FC<Props> = ({
     [data.production, orderId, editingId, existingSlot],
   );
 
+  const orderShippedQty = useMemo(
+    () => (orderId ? sumOrderShippedQty(orderId, data.wipLogs) : 0),
+    [orderId, data.wipLogs],
+  );
+
+  const projectedGoodTotal = priorGoodQty + Math.max(0, goodQty);
   const projectedStatus =
-    selectedOrder && priorGoodQty + goodQty >= selectedOrder.qty
+    selectedOrder && canOrderBeCompleted(selectedOrder.qty, orderShippedQty)
       ? 'Completed'
-      : isAssignedToLine && priorGoodQty + goodQty > 0
+      : isAssignedToLine && projectedGoodTotal > 0
         ? 'Running'
         : selectedOrder?.status ?? 'Open';
+  const sewingDonePendingShip = Boolean(
+    selectedOrder && isSewingDonePendingShipment(selectedOrder.qty, projectedGoodTotal, orderShippedQty),
+  );
 
   const m = directManpower(operators, helpers);
   const activeHours = entryWorkingHours(activeSlot, planInfo.shiftHours);
@@ -374,7 +384,7 @@ export const FloorOpsPage: React.FC<Props> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWrite || nptExceedsGross || !isAssignedToLine || !orderId) return;
+    if (!canWrite || nptExceedsGross || !isAssignedToLine || !orderId || sameDayConflictCount > 0) return;
     const syncId =
       typeof crypto !== 'undefined' && 'randomUUID' in crypto
         ? crypto.randomUUID()
@@ -737,13 +747,13 @@ export const FloorOpsPage: React.FC<Props> = ({
           )}
 
           {sameDayConflictCount > 0 && (
-            <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-[11px] text-amber-900">
+            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-[11px] font-semibold text-red-900">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
-                <strong>Double-Count Warning:</strong>{' '}
+                <strong>Entry Blocked (Double-Count Prevention):</strong>{' '}
                 {entryMode === 'daily'
-                  ? `${sameDayConflictCount} hourly slot entry/entries already exist for Line ${selectedLine?.code ?? ''} · ${selectedOrder?.style_id ?? ''} on ${selectedDate}. Avoid logging both Hourly and Daily Total for the same output.`
-                  : `A Daily Total (FULL_DAY) entry already exists for Line ${selectedLine?.code ?? ''} · ${selectedOrder?.style_id ?? ''} on ${selectedDate}. Delete or update it if switching to hourly logging.`}
+                  ? `${sameDayConflictCount} hourly slot entry/entries already exist for Line ${selectedLine?.code ?? ''} · ${selectedOrder?.style_id ?? ''} on ${selectedDate}. Delete hourly rows first before logging FULL_DAY.`
+                  : `A Daily Total (FULL_DAY) entry already exists for Line ${selectedLine?.code ?? ''} · ${selectedOrder?.style_id ?? ''} on ${selectedDate}. Delete the FULL_DAY entry first before logging hourly slots.`}
               </span>
             </div>
           )}
@@ -784,7 +794,7 @@ export const FloorOpsPage: React.FC<Props> = ({
           {canWrite && (
             <button
               type="submit"
-              disabled={nptExceedsGross || !isAssignedToLine || !orderId}
+              disabled={nptExceedsGross || !isAssignedToLine || !orderId || sameDayConflictCount > 0}
               className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#087F8C] text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
@@ -887,6 +897,11 @@ export const FloorOpsPage: React.FC<Props> = ({
                   </strong>
                   <div className="mt-1">
                     Auto Status → <strong className="text-emerald-700">{projectedStatus}</strong>
+                    {sewingDonePendingShip && (
+                      <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                        Sewing Complete · Pending Shipment
+                      </span>
+                    )}
                   </div>
                 </div>
               )}

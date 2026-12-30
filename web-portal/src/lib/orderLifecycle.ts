@@ -1,8 +1,12 @@
 import type {
   HourlyProduction,
   LineLoadingPlan,
+  ManualWipStage,
   OrderStyle,
+  RiskAnalysisItem,
   SewingLine,
+  TaMilestone,
+  WipStageLog,
 } from '../types/erp';
 
 export const ORDER_STATUS_OPTIONS: OrderStyle['status'][] = [
@@ -28,25 +32,51 @@ export function canOrderBeRunning(plansCount: number, totalGoodQty: number): boo
   return plansCount > 0 && totalGoodQty > 0;
 }
 
+export function canOrderBeCompleted(orderQty: number, totalShippedQty: number): boolean {
+  return orderQty > 0 && totalShippedQty >= orderQty;
+}
+
+export function isSewingDonePendingShipment(
+  orderQty: number,
+  totalGoodQty: number,
+  totalShippedQty: number,
+): boolean {
+  return orderQty > 0 && totalGoodQty >= orderQty && totalShippedQty < orderQty;
+}
+
+export function sumOrderShippedQty(orderId: string, wipLogs: Pick<WipStageLog, 'order_style_id' | 'stage' | 'qty'>[]): number {
+  return wipLogs
+    .filter((w) => w.order_style_id === orderId && w.stage === 'SHIPMENT')
+    .reduce((sum, w) => sum + w.qty, 0);
+}
+
 /**
- * Pure lifecycle transition rule (Phase 3):
- * Completed (output >= qty)
- * -> Running (ONLY when allocated to a line AND totalGoodQty > 0)
- * -> Planned (allocated to a line, no output yet)
- * -> In Planning (OB ops exist or SMV approved)
- * -> Open.
+ * Pure end-to-end lifecycle transition rule:
+ * - Completed ONLY when totalShippedQty >= orderQty (actual shipment meets PO qty)
+ * - Running when allocated to >= 1 line AND totalGoodQty > 0
+ * - Planned when allocated to >= 1 line, no output yet
+ * - In Planning when OB operations exist or SMV is approved
+ * - Open otherwise
  */
 export function deriveOrderStatus(params: {
   orderQty: number;
   totalGoodQty: number;
+  totalShippedQty?: number;
   plans: Pick<LineLoadingPlan, 'start_date'>[];
   hasOperations: boolean;
   hasApprovedStandard: boolean;
   todayIso?: string;
 }): OrderStyle['status'] {
-  const { orderQty, totalGoodQty, plans, hasOperations, hasApprovedStandard } = params;
+  const {
+    orderQty,
+    totalGoodQty,
+    totalShippedQty = 0,
+    plans,
+    hasOperations,
+    hasApprovedStandard,
+  } = params;
 
-  if (orderQty > 0 && totalGoodQty >= orderQty) {
+  if (canOrderBeCompleted(orderQty, totalShippedQty)) {
     return 'Completed';
   }
   if (canOrderBeRunning(plans.length, totalGoodQty)) {
@@ -59,6 +89,200 @@ export function deriveOrderStatus(params: {
     return 'In Planning';
   }
   return 'Open';
+}
+
+export interface WipStageValidationResult {
+  valid: boolean;
+  error: string | null;
+  upstreamStageLabel: string | null;
+  upstreamTotal: number;
+  currentStageTotalExclSelf: number;
+  maxAllowedQty: number | null;
+  minAllowedQty: number;
+}
+
+/**
+ * Strictly enforces the garments material-flow chain per order:
+ *   CUTTING >= INPUT
+ *   SEWING (auto) >= FINISHING >= PACKING >= SHIPMENT
+ */
+export function validateWipStageSave(params: {
+  stage: ManualWipStage;
+  qty: number;
+  cutExclSelf: number;
+  inputExclSelf: number;
+  sewingTotal: number;
+  finishingExclSelf: number;
+  packingExclSelf: number;
+  shipmentExclSelf: number;
+}): WipStageValidationResult {
+  const {
+    stage,
+    qty,
+    cutExclSelf,
+    inputExclSelf,
+    sewingTotal,
+    finishingExclSelf,
+    packingExclSelf,
+    shipmentExclSelf,
+  } = params;
+
+  const cleanQty = Math.round(qty);
+  if (!Number.isFinite(cleanQty) || cleanQty < 0) {
+    return {
+      valid: false,
+      error: 'Stage quantity cannot be negative.',
+      upstreamStageLabel: null,
+      upstreamTotal: 0,
+      currentStageTotalExclSelf: 0,
+      maxAllowedQty: null,
+      minAllowedQty: 0,
+    };
+  }
+
+  const totals = {
+    CUTTING: cutExclSelf + (stage === 'CUTTING' ? cleanQty : 0),
+    INPUT: inputExclSelf + (stage === 'INPUT' ? cleanQty : 0),
+    SEWING: sewingTotal,
+    FINISHING: finishingExclSelf + (stage === 'FINISHING' ? cleanQty : 0),
+    PACKING: packingExclSelf + (stage === 'PACKING' ? cleanQty : 0),
+    SHIPMENT: shipmentExclSelf + (stage === 'SHIPMENT' ? cleanQty : 0),
+  };
+
+  let upstreamStageLabel: string | null = null;
+  let upstreamTotal = 0;
+  let currentStageTotalExclSelf = 0;
+  let maxAllowedQty: number | null = null;
+  let minAllowedQty = 0;
+
+  if (stage === 'CUTTING') {
+    currentStageTotalExclSelf = cutExclSelf;
+    minAllowedQty = Math.max(0, inputExclSelf - cutExclSelf);
+  } else if (stage === 'INPUT') {
+    upstreamStageLabel = 'Cutting';
+    upstreamTotal = cutExclSelf;
+    currentStageTotalExclSelf = inputExclSelf;
+    maxAllowedQty = Math.max(0, cutExclSelf - inputExclSelf);
+  } else if (stage === 'FINISHING') {
+    upstreamStageLabel = 'Sewing Output';
+    upstreamTotal = sewingTotal;
+    currentStageTotalExclSelf = finishingExclSelf;
+    maxAllowedQty = Math.max(0, sewingTotal - finishingExclSelf);
+    minAllowedQty = Math.max(0, packingExclSelf - finishingExclSelf);
+  } else if (stage === 'PACKING') {
+    upstreamStageLabel = 'Finishing';
+    upstreamTotal = finishingExclSelf;
+    currentStageTotalExclSelf = packingExclSelf;
+    maxAllowedQty = Math.max(0, finishingExclSelf - packingExclSelf);
+    minAllowedQty = Math.max(0, shipmentExclSelf - packingExclSelf);
+  } else if (stage === 'SHIPMENT') {
+    upstreamStageLabel = 'Packing';
+    upstreamTotal = packingExclSelf;
+    currentStageTotalExclSelf = shipmentExclSelf;
+    maxAllowedQty = Math.max(0, packingExclSelf - shipmentExclSelf);
+  }
+
+  let error: string | null = null;
+  if (totals.INPUT > totals.CUTTING) {
+    error = `WIP sequence blocked: Line Input (${totals.INPUT.toLocaleString()} pcs) cannot exceed Cutting (${totals.CUTTING.toLocaleString()} pcs).`;
+  } else if (totals.FINISHING > totals.SEWING) {
+    error = `WIP sequence blocked: Finishing (${totals.FINISHING.toLocaleString()} pcs) cannot exceed Sewing Output (${totals.SEWING.toLocaleString()} pcs).`;
+  } else if (totals.PACKING > totals.FINISHING) {
+    error = `WIP sequence blocked: Packing (${totals.PACKING.toLocaleString()} pcs) cannot exceed Finishing (${totals.FINISHING.toLocaleString()} pcs).`;
+  } else if (totals.SHIPMENT > totals.PACKING) {
+    error = `WIP sequence blocked: Shipment (${totals.SHIPMENT.toLocaleString()} pcs) cannot exceed Packing (${totals.PACKING.toLocaleString()} pcs).`;
+  }
+
+  return {
+    valid: error === null,
+    error,
+    upstreamStageLabel,
+    upstreamTotal,
+    currentStageTotalExclSelf,
+    maxAllowedQty,
+    minAllowedQty,
+  };
+}
+
+export function validateWipStageDelete(params: {
+  cutAfterDelete: number;
+  inputAfterDelete: number;
+  sewingTotal: number;
+  finishingAfterDelete: number;
+  packingAfterDelete: number;
+  shipmentAfterDelete: number;
+}): string | null {
+  if (params.inputAfterDelete > params.cutAfterDelete) {
+    return `Cannot delete Cutting entry: remaining Cutting (${params.cutAfterDelete.toLocaleString()} pcs) would fall below Line Input (${params.inputAfterDelete.toLocaleString()} pcs).`;
+  }
+  if (params.packingAfterDelete > params.finishingAfterDelete) {
+    return `Cannot delete Finishing entry: remaining Finishing (${params.finishingAfterDelete.toLocaleString()} pcs) would fall below Packing (${params.packingAfterDelete.toLocaleString()} pcs).`;
+  }
+  if (params.shipmentAfterDelete > params.packingAfterDelete) {
+    return `Cannot delete Packing entry: remaining Packing (${params.packingAfterDelete.toLocaleString()} pcs) would fall below Shipment (${params.shipmentAfterDelete.toLocaleString()} pcs).`;
+  }
+  if (params.finishingAfterDelete > params.sewingTotal) {
+    return `WIP sequence violation: Finishing (${params.finishingAfterDelete.toLocaleString()} pcs) exceeds Sewing Output (${params.sewingTotal.toLocaleString()} pcs).`;
+  }
+  return null;
+}
+
+export interface OrderPreProductionBlockers {
+  isBlocked: boolean;
+  riskGates: string[];
+  delayedMilestones: string[];
+}
+
+const RISK_GATE_FIELDS: Array<{
+  key: keyof Pick<
+    RiskAnalysisItem,
+    | 'pattern_status'
+    | 'sample_status'
+    | 'fabrics_status'
+    | 'accessories_status'
+    | 'machines_folders_status'
+    | 'special_ops_status'
+    | 'emb_print_status'
+  >;
+  label: string;
+}> = [
+  { key: 'pattern_status', label: 'Pattern' },
+  { key: 'sample_status', label: 'Sample' },
+  { key: 'fabrics_status', label: 'Fabrics' },
+  { key: 'accessories_status', label: 'Accessories' },
+  { key: 'machines_folders_status', label: 'Machines & Folders' },
+  { key: 'special_ops_status', label: 'Special Ops' },
+  { key: 'emb_print_status', label: 'Emb / Print' },
+];
+
+/**
+ * Checks whether an order has unresolved pre-production RED RISK gates
+ * in Risk Analysis or DELAYED milestones in T&A Calendar.
+ */
+export function getOrderPreProductionBlockers(
+  orderId: string,
+  riskAnalysis: RiskAnalysisItem[],
+  taMilestones: TaMilestone[],
+): OrderPreProductionBlockers {
+  const riskSet = new Set<string>();
+  riskAnalysis
+    .filter((r) => r.order_style_id === orderId)
+    .forEach((r) => {
+      RISK_GATE_FIELDS.forEach(({ key, label }) => {
+        if (r[key] === 'RISK') riskSet.add(label);
+      });
+    });
+
+  const delayedMilestones = taMilestones
+    .filter((t) => t.order_style_id === orderId && t.status === 'DELAYED')
+    .map((t) => t.activity);
+
+  const riskGates = Array.from(riskSet);
+  return {
+    isBlocked: riskGates.length > 0 || delayedMilestones.length > 0,
+    riskGates,
+    delayedMilestones,
+  };
 }
 
 /**

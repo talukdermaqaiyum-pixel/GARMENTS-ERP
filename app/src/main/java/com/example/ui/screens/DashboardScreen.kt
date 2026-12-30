@@ -127,7 +127,7 @@ fun DashboardScreen(
     val avgUtil = if (activePlans.isEmpty()) 0.0 else activePlans.map { it.utilizationPct }.average()
     val overbookedPlans = activePlans.filter { it.utilizationPct > 100.0 }
 
-    val orderRisks = remember(state.orders, state.plans, state.production, state.selectedDateIso, state.holidayDates) {
+    val orderRisks = remember(state.orders, state.plans, state.production, state.wipLogs, state.selectedDateIso, state.holidayDates) {
         state.orders.associate { o ->
             val ordPlans = state.plans.filter { it.orderStyleId == o.id }
             val allocatedQty = ordPlans.sumOf { it.qty }
@@ -135,6 +135,9 @@ fun DashboardScreen(
             val producedQty = state.production
                 .filter { it.orderStyleId == o.id && it.hourSlot != "DAY-TOTAL" }
                 .sumOf { it.goodQty }
+            val shippedQty = state.wipLogs
+                .filter { it.orderStyleId == o.id && it.stage == "SHIPMENT" }
+                .sumOf { it.qty }
             o.id to IeFormulaEngine.evaluateOrderExFactoryRisk(
                 orderQty = o.qty,
                 allocatedQty = allocatedQty,
@@ -144,6 +147,7 @@ fun DashboardScreen(
                 asOfIso = state.selectedDateIso,
                 maxProjectedEndIso = maxProjectedEnd,
                 holidays = state.holidayDates,
+                shippedQty = shippedQty,
             )
         }
     }

@@ -14,13 +14,23 @@ import {
   calculateRampUp,
   capacityUtilizationPct,
   directManpower,
+  isFullDaySlot,
   lineFeedingTimeMinutes,
   peakPlanEffByTier,
   planCapacityBeforeExFactoryMin,
   requiredMinutes,
   standardPlanningLadder,
 } from './lib/ieFormulas';
-import { canOrderBeRunning, deriveOrderStatus, isMissingColumnError } from './lib/orderLifecycle';
+import {
+  canOrderBeCompleted,
+  canOrderBeRunning,
+  deriveOrderStatus,
+  getOrderPreProductionBlockers,
+  isMissingColumnError,
+  sumOrderShippedQty,
+  validateWipStageDelete,
+  validateWipStageSave,
+} from './lib/orderLifecycle';
 import type {
   AuditLog,
   ErpDataset,
@@ -466,7 +476,8 @@ export default function App() {
     initialSmv: number,
     options?: { skipReload?: boolean },
   ): Promise<boolean> => {
-    const safeStatus: OrderStyle['status'] = order.status === 'Running' ? 'Open' : order.status;
+    const safeStatus: OrderStyle['status'] =
+      order.status === 'Running' || order.status === 'Completed' ? 'Open' : order.status;
     const peakEff = peakPlanEffByTier(order.complexity, initialSmv);
     const ladder = standardPlanningLadder(initialSmv, false);
     const feedMin = Math.round(lineFeedingTimeMinutes(initialSmv, order.complexity === 'CRITICAL'));
@@ -569,6 +580,16 @@ export default function App() {
       }
     }
 
+    if (nextStatus === 'Completed') {
+      const totalShippedQty = sumOrderShippedQty(orderId, data.wipLogs);
+      if (!canOrderBeCompleted(oldOrder.qty, totalShippedQty)) {
+        alert(
+          `Cannot set ${oldOrder.style_id} to Completed: logged Shipment (${totalShippedQty.toLocaleString()} pcs) is below Order Qty (${oldOrder.qty.toLocaleString()} pcs). Record Shipment in WIP Pipeline first.`,
+        );
+        return;
+      }
+    }
+
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase
         .from('orders_styles')
@@ -603,26 +624,34 @@ export default function App() {
     const totalGoodQty = data.production
       .filter((p) => p.order_style_id === orderId)
       .reduce((sum, p) => sum + p.good_qty, 0);
+    const totalShippedQty = sumOrderShippedQty(orderId, data.wipLogs);
     const orderPlans = data.plans.filter((p) => p.order_style_id === orderId);
-    const nextStatus =
-      totalGoodQty >= updates.qty && updates.qty > 0
-        ? 'Completed'
-        : updates.status === 'Completed' && totalGoodQty < updates.qty
-          ? deriveOrderStatus({
-              orderQty: updates.qty,
-              totalGoodQty,
-              plans: orderPlans,
-              hasOperations: data.standards.some(
-                (s) => s.order_style_id === orderId && data.operations.some((op) => op.standard_id === s.id),
-              ),
-              hasApprovedStandard: data.standards.some((s) => s.order_style_id === orderId && s.status === 'APPROVED'),
-              todayIso: TODAY_ISO,
-            })
-          : updates.status;
+    const nextStatus = canOrderBeCompleted(updates.qty, totalShippedQty)
+      ? 'Completed'
+      : updates.status === 'Completed'
+        ? deriveOrderStatus({
+            orderQty: updates.qty,
+            totalGoodQty,
+            totalShippedQty,
+            plans: orderPlans,
+            hasOperations: data.standards.some(
+              (s) => s.order_style_id === orderId && data.operations.some((op) => op.standard_id === s.id),
+            ),
+            hasApprovedStandard: data.standards.some((s) => s.order_style_id === orderId && s.status === 'APPROVED'),
+            todayIso: TODAY_ISO,
+          })
+        : updates.status;
 
     if (nextStatus === 'Running' && !canOrderBeRunning(orderPlans.length, totalGoodQty)) {
       alert(
         `Cannot set ${updates.style_id} to Running: an order requires both a sewing line allocation and recorded production output (> 0 pcs).`,
+      );
+      return;
+    }
+
+    if (updates.status === 'Completed' && !canOrderBeCompleted(updates.qty, totalShippedQty)) {
+      alert(
+        `Cannot set ${updates.style_id} to Completed: logged Shipment (${totalShippedQty.toLocaleString()} pcs) is below Order Qty (${updates.qty.toLocaleString()} pcs).`,
       );
       return;
     }
@@ -778,21 +807,31 @@ export default function App() {
 
   const handleAddPlan = async (plan: LineLoadingPlan) => {
     const targetOrder = data.orders.find((o) => o.id === plan.order_style_id);
+    const preProd = getOrderPreProductionBlockers(plan.order_style_id, data.riskAnalysis, data.taMilestones);
+    if (preProd.isBlocked) {
+      const reasons = [
+        preProd.riskGates.length > 0 ? `RISK gate(s): ${preProd.riskGates.join(', ')}` : null,
+        preProd.delayedMilestones.length > 0 ? `DELAYED T&A: ${preProd.delayedMilestones.join(', ')}` : null,
+      ].filter(Boolean);
+      alert(
+        `Line loading blocked for ${targetOrder?.style_id ?? plan.order_style_id}: unresolved pre-production blockers (${reasons.join(' | ')}). Resolve them in Planning SOPs first.`,
+      );
+      return;
+    }
     const totalGoodQty = data.production
       .filter((p) => p.order_style_id === plan.order_style_id)
       .reduce((sum, p) => sum + p.good_qty, 0);
+    const totalShippedQty = sumOrderShippedQty(plan.order_style_id, data.wipLogs);
     const nextPlansForOrder = [...data.plans.filter((p) => p.order_style_id === plan.order_style_id), plan];
-    const nextStatus =
-      targetOrder?.status === 'Completed'
-        ? 'Completed'
-        : deriveOrderStatus({
-            orderQty: targetOrder?.qty ?? plan.qty,
-            totalGoodQty,
-            plans: nextPlansForOrder,
-            hasOperations: true,
-            hasApprovedStandard: true,
-            todayIso: TODAY_ISO,
-          });
+    const nextStatus = deriveOrderStatus({
+      orderQty: targetOrder?.qty ?? plan.qty,
+      totalGoodQty,
+      totalShippedQty,
+      plans: nextPlansForOrder,
+      hasOperations: true,
+      hasApprovedStandard: true,
+      todayIso: TODAY_ISO,
+    });
 
     if (isSupabaseConfigured && supabase) {
       const basePayload = {
@@ -840,6 +879,18 @@ export default function App() {
 
   const handleUpdatePlan = async (plan: LineLoadingPlan) => {
     const oldPlan = data.plans.find((p) => p.id === plan.id);
+    const targetOrder = data.orders.find((o) => o.id === plan.order_style_id);
+    const preProd = getOrderPreProductionBlockers(plan.order_style_id, data.riskAnalysis, data.taMilestones);
+    if (preProd.isBlocked) {
+      const reasons = [
+        preProd.riskGates.length > 0 ? `RISK gate(s): ${preProd.riskGates.join(', ')}` : null,
+        preProd.delayedMilestones.length > 0 ? `DELAYED T&A: ${preProd.delayedMilestones.join(', ')}` : null,
+      ].filter(Boolean);
+      alert(
+        `Line loading update blocked for ${targetOrder?.style_id ?? plan.order_style_id}: unresolved pre-production blockers (${reasons.join(' | ')}). Resolve them in Planning SOPs first.`,
+      );
+      return;
+    }
     const affectedOrderIds = new Set<string>([plan.order_style_id]);
     if (oldPlan && oldPlan.order_style_id !== plan.order_style_id) {
       affectedOrderIds.add(oldPlan.order_style_id);
@@ -853,21 +904,20 @@ export default function App() {
       const totalGoodQty = data.production
         .filter((p) => p.order_style_id === oid)
         .reduce((sum, p) => sum + p.good_qty, 0);
-      const nextStatus =
-        ord.status === 'Completed' && totalGoodQty >= ord.qty
-          ? 'Completed'
-          : deriveOrderStatus({
-              orderQty: ord.qty,
-              totalGoodQty,
-              plans: updatedPlansAll.filter((p) => p.order_style_id === oid),
-              hasOperations: data.standards.some(
-                (s) => s.order_style_id === oid && data.operations.some((op) => op.standard_id === s.id),
-              ),
-              hasApprovedStandard: data.standards.some(
-                (s) => s.order_style_id === oid && s.status === 'APPROVED',
-              ),
-              todayIso: TODAY_ISO,
-            });
+      const totalShippedQty = sumOrderShippedQty(oid, data.wipLogs);
+      const nextStatus = deriveOrderStatus({
+        orderQty: ord.qty,
+        totalGoodQty,
+        totalShippedQty,
+        plans: updatedPlansAll.filter((p) => p.order_style_id === oid),
+        hasOperations: data.standards.some(
+          (s) => s.order_style_id === oid && data.operations.some((op) => op.standard_id === s.id),
+        ),
+        hasApprovedStandard: data.standards.some(
+          (s) => s.order_style_id === oid && s.status === 'APPROVED',
+        ),
+        todayIso: TODAY_ISO,
+      });
       statusMap.set(oid, nextStatus);
     });
 
@@ -942,6 +992,7 @@ export default function App() {
             totalGoodQty: data.production
               .filter((p) => p.order_style_id === affectedOrderId)
               .reduce((sum, p) => sum + p.good_qty, 0),
+            totalShippedQty: sumOrderShippedQty(affectedOrderId, data.wipLogs),
             plans: remainingPlans,
             hasOperations: data.standards.some(
               (s) => s.order_style_id === affectedOrderId && data.operations.some((op) => op.standard_id === s.id),
@@ -1235,15 +1286,34 @@ export default function App() {
           p.date === entry.date &&
           p.hour_slot === entry.hour_slot,
       );
+    const incomingFullDay = isFullDaySlot(entry.hour_slot);
+    const mixedModeConflict = data.production.some(
+      (p) =>
+        p.id !== existingSlot?.id &&
+        p.line_id === entry.line_id &&
+        p.order_style_id === entry.order_style_id &&
+        p.date === entry.date &&
+        isFullDaySlot(p.hour_slot) !== incomingFullDay,
+    );
+    if (mixedModeConflict) {
+      alert(
+        incomingFullDay
+          ? `Production entry blocked: hourly entries already exist on ${entry.date} for this line and style. Delete the hourly rows before logging a FULL_DAY total to prevent double-counting.`
+          : `Production entry blocked: a FULL_DAY entry already exists on ${entry.date} for this line and style. Delete the FULL_DAY row before logging hourly slots to prevent double-counting.`,
+      );
+      return false;
+    }
     const targetOrder = data.orders.find((o) => o.id === entry.order_style_id);
     const prevGoodQtyWithoutSlot = data.production
       .filter((p) => p.order_style_id === entry.order_style_id && p.id !== existingSlot?.id)
       .reduce((sum, p) => sum + p.good_qty, 0);
     const totalGoodQty = prevGoodQtyWithoutSlot + entry.good_qty;
+    const totalShippedQty = targetOrder ? sumOrderShippedQty(targetOrder.id, data.wipLogs) : 0;
     const nextStatus: OrderStyle['status'] | null = targetOrder
       ? deriveOrderStatus({
           orderQty: targetOrder.qty,
           totalGoodQty,
+          totalShippedQty,
           plans: data.plans.filter((pl) => pl.order_style_id === targetOrder.id),
           hasOperations: data.operations.some((op) =>
             data.standards.some((st) => st.id === op.standard_id && st.order_style_id === targetOrder.id),
@@ -1362,6 +1432,7 @@ export default function App() {
       ? deriveOrderStatus({
           orderQty: targetOrder.qty,
           totalGoodQty: remainingGoodQty,
+          totalShippedQty: sumOrderShippedQty(targetOrder.id, data.wipLogs),
           plans: data.plans.filter((pl) => pl.order_style_id === targetOrder.id),
           hasOperations: data.operations.some((op) =>
             data.standards.some((st) => st.id === op.standard_id && st.order_style_id === targetOrder.id),
@@ -1457,6 +1528,47 @@ export default function App() {
 
   const handleAddQc = async (entry: Omit<QcInspection, 'id' | 'version'>, editEntryId?: string) => {
     const existing = editEntryId ? data.qc.find((q) => q.id === editEntryId) : undefined;
+    if (entry.checked <= 0) {
+      alert('QC inspection blocked: Checked Qty must be greater than 0.');
+      return;
+    }
+    const isAllocatedToLine = data.plans.some(
+      (p) => p.line_id === entry.line_id && p.order_style_id === entry.order_style_id,
+    );
+    if (!isAllocatedToLine) {
+      const lineCode = data.lines.find((l) => l.id === entry.line_id)?.code ?? entry.line_id;
+      const styleCode = data.orders.find((o) => o.id === entry.order_style_id)?.style_id ?? entry.order_style_id;
+      alert(
+        `QC inspection blocked: ${styleCode} is not allocated to Line ${lineCode}. Allocate this style in Line Loading Gantt first.`,
+      );
+      return;
+    }
+    const lineSewingOutput = data.production
+      .filter((p) => p.line_id === entry.line_id && p.order_style_id === entry.order_style_id)
+      .reduce((sum, p) => sum + p.good_qty, 0);
+    if (lineSewingOutput <= 0) {
+      const lineCode = data.lines.find((l) => l.id === entry.line_id)?.code ?? entry.line_id;
+      const styleCode = data.orders.find((o) => o.id === entry.order_style_id)?.style_id ?? entry.order_style_id;
+      alert(
+        `QC inspection blocked: no sewing output recorded yet for ${styleCode} on Line ${lineCode}. Record sewing output in Floor Ops first.`,
+      );
+      return;
+    }
+    const alreadyCheckedExclSelf = data.qc
+      .filter(
+        (q) =>
+          q.id !== existing?.id &&
+          q.line_id === entry.line_id &&
+          q.order_style_id === entry.order_style_id,
+      )
+      .reduce((sum, q) => sum + q.checked, 0);
+    if (alreadyCheckedExclSelf + entry.checked > lineSewingOutput) {
+      const avail = Math.max(0, lineSewingOutput - alreadyCheckedExclSelf);
+      alert(
+        `QC inspection blocked: cumulative Checked (${(alreadyCheckedExclSelf + entry.checked).toLocaleString()} pcs) would exceed cumulative Sewing Output (${lineSewingOutput.toLocaleString()} pcs). Max available to inspect: ${avail.toLocaleString()} pcs.`,
+      );
+      return;
+    }
 
     if (isSupabaseConfigured && supabase) {
       let targetQcId: string | undefined;
@@ -1611,6 +1723,56 @@ export default function App() {
   };
 
   const handleSaveWipLog = async (entry: Omit<WipStageLog, 'id'>, editId?: string) => {
+    const oldLog = editId ? data.wipLogs.find((l) => l.id === editId) : undefined;
+    const sumStageExclSelf = (oid: string, stage: WipStageLog['stage']) =>
+      data.wipLogs
+        .filter((l) => l.id !== editId && l.order_style_id === oid && l.stage === stage)
+        .reduce((s, l) => s + l.qty, 0);
+    const sewingTotal = data.production
+      .filter((p) => p.order_style_id === entry.order_style_id)
+      .reduce((s, p) => s + p.good_qty, 0);
+
+    const wipCheck = validateWipStageSave({
+      stage: entry.stage,
+      qty: entry.qty,
+      cutExclSelf: sumStageExclSelf(entry.order_style_id, 'CUTTING'),
+      inputExclSelf: sumStageExclSelf(entry.order_style_id, 'INPUT'),
+      sewingTotal,
+      finishingExclSelf: sumStageExclSelf(entry.order_style_id, 'FINISHING'),
+      packingExclSelf: sumStageExclSelf(entry.order_style_id, 'PACKING'),
+      shipmentExclSelf: sumStageExclSelf(entry.order_style_id, 'SHIPMENT'),
+    });
+    if (!wipCheck.valid) {
+      alert(wipCheck.error ?? 'WIP stage sequence violation.');
+      return;
+    }
+
+    const computeOrderStatusAfterWip = (oid: string, nextLogs: WipStageLog[]): OrderStyle['status'] | null => {
+      const ord = data.orders.find((o) => o.id === oid);
+      if (!ord) return null;
+      return deriveOrderStatus({
+        orderQty: ord.qty,
+        totalGoodQty: data.production
+          .filter((p) => p.order_style_id === oid)
+          .reduce((s, p) => s + p.good_qty, 0),
+        totalShippedQty: sumOrderShippedQty(oid, nextLogs),
+        plans: data.plans.filter((pl) => pl.order_style_id === oid),
+        hasOperations: data.operations.some((op) =>
+          data.standards.some((st) => st.id === op.standard_id && st.order_style_id === oid),
+        ),
+        hasApprovedStandard: data.standards.some((st) => st.order_style_id === oid && st.status === 'APPROVED'),
+        todayIso: TODAY_ISO,
+      });
+    };
+
+    const nextLogsPreview: WipStageLog[] = editId
+      ? data.wipLogs.map((l) => (l.id === editId ? { ...entry, id: editId } : l))
+      : [{ ...entry, id: 'preview' }, ...data.wipLogs];
+
+    const shipmentAffectedOrderIds = new Set<string>();
+    if (entry.stage === 'SHIPMENT') shipmentAffectedOrderIds.add(entry.order_style_id);
+    if (oldLog?.stage === 'SHIPMENT') shipmentAffectedOrderIds.add(oldLog.order_style_id);
+
     if (isSupabaseConfigured && supabase) {
       if (wipTablesMissing) {
         alert('Please run supabase/migrations/005_wip_and_color_size.sql in Supabase SQL Editor first.');
@@ -1629,35 +1791,108 @@ export default function App() {
           return;
         }
       }
+      for (const oid of shipmentAffectedOrderIds) {
+        const ord = data.orders.find((o) => o.id === oid);
+        const nextSt = computeOrderStatusAfterWip(oid, nextLogsPreview);
+        if (ord && nextSt && ord.status !== nextSt) {
+          await syncOrderStatusInDb(oid, nextSt);
+        }
+      }
       await loadFromSupabase(profile);
       return;
     }
 
     if (editId) {
-      const old = data.wipLogs.find((l) => l.id === editId);
-      setData((prev) => ({
-        ...prev,
-        wipLogs: prev.wipLogs.map((l) => (l.id === editId ? { ...entry, id: editId } : l)),
-        auditLogs: appendAudit(prev, 'wip_stage_logs', editId, 'UPDATE', old ? { ...old } : null, { ...entry }),
-      }));
+      setData((prev) => {
+        const nextWip = prev.wipLogs.map((l) => (l.id === editId ? { ...entry, id: editId } : l));
+        return {
+          ...prev,
+          wipLogs: nextWip,
+          orders:
+            shipmentAffectedOrderIds.size > 0
+              ? prev.orders.map((o) => {
+                  if (!shipmentAffectedOrderIds.has(o.id)) return o;
+                  const nextSt = computeOrderStatusAfterWip(o.id, nextWip);
+                  return nextSt ? { ...o, status: nextSt } : o;
+                })
+              : prev.orders,
+          auditLogs: appendAudit(prev, 'wip_stage_logs', editId, 'UPDATE', oldLog ? { ...oldLog } : null, { ...entry }),
+        };
+      });
       return;
     }
 
     const id = `wip-${Date.now()}`;
-    setData((prev) => ({
-      ...prev,
-      wipLogs: [{ ...entry, id }, ...prev.wipLogs],
-      auditLogs: appendAudit(prev, 'wip_stage_logs', id, 'INSERT', null, { ...entry }),
-    }));
+    setData((prev) => {
+      const nextWip = [{ ...entry, id }, ...prev.wipLogs];
+      return {
+        ...prev,
+        wipLogs: nextWip,
+        orders:
+          shipmentAffectedOrderIds.size > 0
+            ? prev.orders.map((o) => {
+                if (!shipmentAffectedOrderIds.has(o.id)) return o;
+                const nextSt = computeOrderStatusAfterWip(o.id, nextWip);
+                return nextSt ? { ...o, status: nextSt } : o;
+              })
+            : prev.orders,
+        auditLogs: appendAudit(prev, 'wip_stage_logs', id, 'INSERT', null, { ...entry }),
+      };
+    });
   };
 
   const handleDeleteWipLog = async (id: string) => {
     const old = data.wipLogs.find((l) => l.id === id);
+    if (!old) return;
+
+    const remainingLogs = data.wipLogs.filter((l) => l.id !== id);
+    const sumRemaining = (stage: WipStageLog['stage']) =>
+      remainingLogs
+        .filter((l) => l.order_style_id === old.order_style_id && l.stage === stage)
+        .reduce((s, l) => s + l.qty, 0);
+    const sewingTotal = data.production
+      .filter((p) => p.order_style_id === old.order_style_id)
+      .reduce((s, p) => s + p.good_qty, 0);
+
+    const delError = validateWipStageDelete({
+      cutAfterDelete: sumRemaining('CUTTING'),
+      inputAfterDelete: sumRemaining('INPUT'),
+      sewingTotal,
+      finishingAfterDelete: sumRemaining('FINISHING'),
+      packingAfterDelete: sumRemaining('PACKING'),
+      shipmentAfterDelete: sumRemaining('SHIPMENT'),
+    });
+    if (delError) {
+      alert(delError);
+      return;
+    }
+
+    const targetOrder =
+      old.stage === 'SHIPMENT' ? data.orders.find((o) => o.id === old.order_style_id) : undefined;
+    const nextStatusAfterDelete = targetOrder
+      ? deriveOrderStatus({
+          orderQty: targetOrder.qty,
+          totalGoodQty: sewingTotal,
+          totalShippedQty: sumRemaining('SHIPMENT'),
+          plans: data.plans.filter((pl) => pl.order_style_id === targetOrder.id),
+          hasOperations: data.operations.some((op) =>
+            data.standards.some((st) => st.id === op.standard_id && st.order_style_id === targetOrder.id),
+          ),
+          hasApprovedStandard: data.standards.some(
+            (st) => st.order_style_id === targetOrder.id && st.status === 'APPROVED',
+          ),
+          todayIso: TODAY_ISO,
+        })
+      : null;
+
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase.from('wip_stage_logs').delete().eq('id', id);
       if (error) {
         alert(error.message);
         return;
+      }
+      if (targetOrder && nextStatusAfterDelete && targetOrder.status !== nextStatusAfterDelete) {
+        await syncOrderStatusInDb(targetOrder.id, nextStatusAfterDelete);
       }
       await loadFromSupabase(profile);
       return;
@@ -1665,7 +1900,11 @@ export default function App() {
     setData((prev) => ({
       ...prev,
       wipLogs: prev.wipLogs.filter((l) => l.id !== id),
-      auditLogs: appendAudit(prev, 'wip_stage_logs', id, 'DELETE', old ? { ...old } : null, null),
+      orders:
+        targetOrder && nextStatusAfterDelete
+          ? prev.orders.map((o) => (o.id === targetOrder.id ? { ...o, status: nextStatusAfterDelete } : o))
+          : prev.orders,
+      auditLogs: appendAudit(prev, 'wip_stage_logs', id, 'DELETE', { ...old }, null),
     }));
   };
 

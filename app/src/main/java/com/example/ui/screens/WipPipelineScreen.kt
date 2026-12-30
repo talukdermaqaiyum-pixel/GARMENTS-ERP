@@ -112,6 +112,27 @@ fun WipPipelineScreen(
     val totalShipped = orderSummaries.sumOf { it.second.shipQty }
     val totalOrdered = orderSummaries.sumOf { it.first.qty }.coerceAtLeast(1)
 
+    val selectedSummary = remember(orderSummaries, selectedOrder?.id) {
+        orderSummaries.firstOrNull { it.first.id == selectedOrder?.id }?.second
+    }
+    val wipValidation = remember(selectedSummary, selectedStage, qty) {
+        val w = selectedSummary
+        if (w == null) {
+            IeFormulaEngine.WipStageValidation(false, "Select an order first.", null, 0, 0, null)
+        } else {
+            IeFormulaEngine.validateWipStageSave(
+                stage = selectedStage,
+                qty = qty,
+                cutTotal = w.cutQty,
+                inputTotal = w.inputQty,
+                sewingTotal = w.sewQty,
+                finishingTotal = w.finishQty,
+                packingTotal = w.packQty,
+                shipmentTotal = w.shipQty,
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -235,10 +256,33 @@ fun WipPipelineScreen(
                             )
                         }
 
+                        if (wipValidation.upstreamLabel != null) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SurfaceSubtle,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "${wipValidation.upstreamLabel}: ${FormatUtils.intComma(wipValidation.upstreamTotal)} pcs · Logged $selectedStage: ${FormatUtils.intComma(wipValidation.currentStageTotal)} pcs · Max Allowed: ${FormatUtils.intComma(wipValidation.maxAllowedQty ?: 0)} pcs",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = if (!wipValidation.valid) StatusDanger else InkSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+
+                        if (!wipValidation.valid && wipValidation.error != null) {
+                            ErpAlertBanner(
+                                title = "WIP Sequence Blocked",
+                                message = wipValidation.error,
+                                tone = PillTone.DANGER,
+                            )
+                        }
+
                         PrimaryActionButton(
                             text = if (state.isOnline) "Save $selectedStage Log (Queue Sync)" else "Save Offline to Room",
                             icon = Icons.Filled.Save,
-                            enabled = selectedOrder != null && qty > 0,
+                            enabled = selectedOrder != null && qty > 0 && wipValidation.valid,
                             onClick = {
                                 val ord = selectedOrder ?: return@PrimaryActionButton
                                 onSaveWip(ord, selectedStage, colorText, dateIso, qty, remarks)

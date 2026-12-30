@@ -29,6 +29,7 @@ import type {
   WipStageLog,
 } from '../types/erp';
 import { computeWipBalances, fmtInt, fmtPct } from '../lib/ieFormulas';
+import { validateWipStageSave } from '../lib/orderLifecycle';
 import { downloadCsv } from '../lib/exportCsv';
 import { TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
@@ -217,9 +218,30 @@ export const WipPipelinePage: React.FC<Props> = ({
     onDeleteWipLog(log.id);
   };
 
+  const wipValidation = useMemo(() => {
+    const orderLogsExclSelf = data.wipLogs.filter(
+      (l) => l.order_style_id === safeOrderId && l.id !== editingId,
+    );
+    const sumStage = (st: ManualWipStage) =>
+      orderLogsExclSelf.filter((l) => l.stage === st).reduce((s, l) => s + l.qty, 0);
+    const sewingTotal = data.production
+      .filter((p) => p.order_style_id === safeOrderId)
+      .reduce((s, p) => s + p.good_qty, 0);
+    return validateWipStageSave({
+      stage,
+      qty,
+      cutExclSelf: sumStage('CUTTING'),
+      inputExclSelf: sumStage('INPUT'),
+      sewingTotal,
+      finishingExclSelf: sumStage('FINISHING'),
+      packingExclSelf: sumStage('PACKING'),
+      shipmentExclSelf: sumStage('SHIPMENT'),
+    });
+  }, [data.wipLogs, data.production, safeOrderId, editingId, stage, qty]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWriteWip || !safeOrderId || qty < 0) return;
+    if (!canWriteWip || !safeOrderId || qty < 0 || !wipValidation.valid) return;
     onSaveWipLog(
       {
         order_style_id: safeOrderId,
@@ -543,6 +565,26 @@ export const WipPipelinePage: React.FC<Props> = ({
                   </label>
                 </div>
 
+                {wipValidation.upstreamStageLabel && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-[11px] text-slate-700">
+                    <span>
+                      Upstream {wipValidation.upstreamStageLabel}:{' '}
+                      <strong className="tnum text-slate-900">{fmtInt(wipValidation.upstreamTotal)} pcs</strong>
+                      {' · '}Logged: <strong className="tnum text-slate-900">{fmtInt(wipValidation.currentStageTotalExclSelf)} pcs</strong>
+                    </span>
+                    <span className={(wipValidation.maxAllowedQty ?? 0) > 0 ? 'font-bold text-teal-700' : 'font-bold text-red-700'}>
+                      Max Allowed: <span className="tnum">{fmtInt(wipValidation.maxAllowedQty ?? 0)} pcs</span>
+                    </span>
+                  </div>
+                )}
+
+                {!wipValidation.valid && wipValidation.error && (
+                  <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{wipValidation.error}</span>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-end gap-2 pt-2">
                   <button
                     type="button"
@@ -553,7 +595,8 @@ export const WipPipelinePage: React.FC<Props> = ({
                   </button>
                   <button
                     type="submit"
-                    className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-[#087F8C] px-5 text-xs font-bold text-white shadow-sm hover:bg-[#06636D]"
+                    disabled={!wipValidation.valid}
+                    className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-[#087F8C] px-5 text-xs font-bold text-white shadow-sm hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Save className="h-4 w-4" />
                     {editingId ? 'Update Stage Entry' : `Save ${stageLabel(stage)} Entry`}

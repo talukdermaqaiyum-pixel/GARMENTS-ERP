@@ -472,19 +472,91 @@ object IeFormulaEngine {
     fun canOrderBeRunning(plansCount: Int, totalGoodQty: Int): Boolean =
         plansCount > 0 && totalGoodQty > 0
 
+    fun canOrderBeCompleted(orderQty: Int, totalShippedQty: Int): Boolean =
+        orderQty > 0 && totalShippedQty >= orderQty
+
     fun deriveOrderStatus(
         orderQty: Int,
         totalGoodQty: Int,
         plansCount: Int,
         hasOperations: Boolean,
         hasApprovedStandard: Boolean,
+        totalShippedQty: Int = 0,
     ): String = when {
-        orderQty > 0 && totalGoodQty >= orderQty -> "Completed"
+        canOrderBeCompleted(orderQty, totalShippedQty) -> "Completed"
         canOrderBeRunning(plansCount, totalGoodQty) -> "Running"
         plansCount > 0 -> "Planned"
         hasOperations || hasApprovedStandard -> "In Planning"
         else -> "Open"
     }
+
+    data class WipStageValidation(
+        val valid: Boolean,
+        val error: String?,
+        val upstreamLabel: String?,
+        val upstreamTotal: Int,
+        val currentStageTotal: Int,
+        val maxAllowedQty: Int?,
+    )
+
+    fun validateWipStageSave(
+        stage: String,
+        qty: Int,
+        cutTotal: Int,
+        inputTotal: Int,
+        sewingTotal: Int,
+        finishingTotal: Int,
+        packingTotal: Int,
+        shipmentTotal: Int,
+    ): WipStageValidation {
+        if (qty <= 0) {
+            return WipStageValidation(false, "Quantity must be greater than 0.", null, 0, 0, null)
+        }
+        val nextCut = cutTotal + if (stage == "CUTTING") qty else 0
+        val nextInput = inputTotal + if (stage == "INPUT") qty else 0
+        val nextFinish = finishingTotal + if (stage == "FINISHING") qty else 0
+        val nextPack = packingTotal + if (stage == "PACKING") qty else 0
+        val nextShip = shipmentTotal + if (stage == "SHIPMENT") qty else 0
+
+        val (upLabel, upTotal, curTotal, maxAllowed) = when (stage) {
+            "INPUT" -> Quad("Cutting", cutTotal, inputTotal, (cutTotal - inputTotal).coerceAtLeast(0))
+            "FINISHING" -> Quad("Sewing Output", sewingTotal, finishingTotal, (sewingTotal - finishingTotal).coerceAtLeast(0))
+            "PACKING" -> Quad("Finishing", finishingTotal, packingTotal, (finishingTotal - packingTotal).coerceAtLeast(0))
+            "SHIPMENT" -> Quad("Packing", packingTotal, shipmentTotal, (packingTotal - shipmentTotal).coerceAtLeast(0))
+            else -> Quad(null, 0, cutTotal, null)
+        }
+
+        val error = when {
+            nextInput > nextCut -> "WIP sequence blocked: Line Input ($nextInput pcs) cannot exceed Cutting ($nextCut pcs)."
+            nextFinish > sewingTotal -> "WIP sequence blocked: Finishing ($nextFinish pcs) cannot exceed Sewing Output ($sewingTotal pcs)."
+            nextPack > nextFinish -> "WIP sequence blocked: Packing ($nextPack pcs) cannot exceed Finishing ($nextFinish pcs)."
+            nextShip > nextPack -> "WIP sequence blocked: Shipment ($nextShip pcs) cannot exceed Packing ($nextPack pcs)."
+            else -> null
+        }
+        return WipStageValidation(error == null, error, upLabel, upTotal, curTotal, maxAllowed)
+    }
+
+    fun validateWipStageDelete(
+        cutAfter: Int,
+        inputAfter: Int,
+        sewingTotal: Int,
+        finishingAfter: Int,
+        packingAfter: Int,
+        shipmentAfter: Int,
+    ): String? = when {
+        inputAfter > cutAfter -> "Cannot delete Cutting log: remaining Cutting ($cutAfter pcs) < Line Input ($inputAfter pcs)."
+        packingAfter > finishingAfter -> "Cannot delete Finishing log: remaining Finishing ($finishingAfter pcs) < Packing ($packingAfter pcs)."
+        shipmentAfter > packingAfter -> "Cannot delete Packing log: remaining Packing ($packingAfter pcs) < Shipment ($shipmentAfter pcs)."
+        finishingAfter > sewingTotal -> "WIP sequence violation: Finishing ($finishingAfter pcs) > Sewing Output ($sewingTotal pcs)."
+        else -> null
+    }
+
+    private data class Quad(
+        val a: String?,
+        val b: Int,
+        val c: Int,
+        val d: Int?,
+    )
 
     // -------------------------------------------------------------------------
     // Phase 4: Alerts, Idle Line Target & Cumulative Hourly Variance (Synced)
@@ -596,9 +668,10 @@ object IeFormulaEngine {
         maxProjectedEndIso: String? = null,
         holidays: Set<String> = emptySet(),
         nearThresholdWorkingDays: Int = EX_FACTORY_ALERT_WORKING_DAYS,
+        shippedQty: Int? = null,
     ): OrderExFactoryRisk {
         val unalloc = (orderQty - allocatedQty.coerceAtLeast(0)).coerceAtLeast(0)
-        val completed = status == "Completed" || (orderQty > 0 && producedQty >= orderQty)
+        val completed = status == "Completed" || (shippedQty != null && orderQty > 0 && shippedQty >= orderQty)
         val isOverdue = exFactoryIso < asOfIso
         val wdLeft = if (isOverdue) {
             -ErpDate.workingDaysBetween(exFactoryIso, asOfIso, holidays)

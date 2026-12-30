@@ -83,8 +83,17 @@ fun QualityScreen(
     var selectedLineId by remember(lines) { mutableStateOf(lines.firstOrNull()?.id ?: "") }
     val selectedLine = lines.firstOrNull { it.id == selectedLineId } ?: lines.firstOrNull()
 
-    var selectedOrderId by remember(state.orders) { mutableStateOf(state.orders.firstOrNull()?.id ?: "") }
-    val selectedOrder = state.orders.firstOrNull { it.id == selectedOrderId } ?: state.orders.firstOrNull()
+    val allocatedOrderIds = remember(state.plans, selectedLine?.id) {
+        state.plans.filter { it.lineId == selectedLine?.id }.map { it.orderStyleId }.toSet()
+    }
+    val allocatedOrders = remember(state.orders, allocatedOrderIds) {
+        state.orders.filter { it.id in allocatedOrderIds }
+    }
+    var selectedOrderId by remember(selectedLine?.id, allocatedOrders) {
+        mutableStateOf(allocatedOrders.firstOrNull()?.id ?: "")
+    }
+    val selectedOrder = allocatedOrders.firstOrNull { it.id == selectedOrderId } ?: allocatedOrders.firstOrNull()
+    val isAllocatedToLine = selectedOrder != null && selectedOrder.id in allocatedOrderIds
 
     var hourSlot by remember { mutableStateOf("14:00-15:00") }
     var passQty by remember { mutableIntStateOf(92) }
@@ -99,6 +108,45 @@ fun QualityScreen(
     val liveReject = IeFormulaEngine.rejectPct(rejectQty, checked)
     val liveDhu = IeFormulaEngine.dhuPct(totalDefects, checked)
     val canWrite = RbacPolicy.canWriteQuality(state.currentRole)
+
+    val lineSewingOutput = remember(state.production, selectedLine?.id, selectedOrder?.id) {
+        if (selectedLine == null || selectedOrder == null) 0
+        else state.production
+            .filter {
+                it.lineId == selectedLine.id &&
+                    it.orderStyleId == selectedOrder.id &&
+                    it.hourSlot != "DAY-TOTAL"
+            }
+            .sumOf { it.goodQty }
+    }
+    val existingSlotQc = remember(state.qcInspections, selectedLine?.id, selectedOrder?.id, state.selectedDateIso, hourSlot) {
+        if (selectedLine == null || selectedOrder == null) null
+        else state.qcInspections.firstOrNull {
+            it.lineId == selectedLine.id &&
+                it.orderStyleId == selectedOrder.id &&
+                it.dateIso == state.selectedDateIso &&
+                it.hourSlot == hourSlot
+        }
+    }
+    val alreadyCheckedExclSelf = remember(state.qcInspections, selectedLine?.id, selectedOrder?.id, existingSlotQc?.id) {
+        if (selectedLine == null || selectedOrder == null) 0
+        else state.qcInspections
+            .filter {
+                it.id != existingSlotQc?.id &&
+                    it.lineId == selectedLine.id &&
+                    it.orderStyleId == selectedOrder.id
+            }
+            .sumOf { it.checked }
+    }
+    val availableToInspect = (lineSewingOutput - alreadyCheckedExclSelf).coerceAtLeast(0)
+    val qcBlockReason: String? = when {
+        selectedLine == null -> "Select a sewing line."
+        !isAllocatedToLine -> "No style is allocated to Line ${selectedLine.code}. Allocate a style in Line Loading first."
+        lineSewingOutput <= 0 -> "No sewing output logged yet for ${selectedOrder?.styleId} on Line ${selectedLine.code}. Record Floor Entry output first."
+        checked <= 0 -> "Enter at least 1 inspected piece."
+        checked > availableToInspect -> "Checked ($checked pcs) exceeds uninspected sewing output ($availableToInspect pcs available; Sewing $lineSewingOutput − Checked $alreadyCheckedExclSelf)."
+        else -> null
+    }
 
     // Aggregate top 5 defects across saved QC records for Pareto chart
     val paretoData = remember(state.qcInspections) {
@@ -145,9 +193,29 @@ fun QualityScreen(
                             FilterChip(selected = selectedLine?.id == l.id, onClick = { selectedLineId = l.id }, label = { Text("Line ${l.code}") })
                         }
                     }
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.orders.forEach { o ->
-                            FilterChip(selected = selectedOrder?.id == o.id, onClick = { selectedOrderId = o.id }, label = { Text(o.styleId) })
+                    if (allocatedOrders.isEmpty()) {
+                        ErpAlertBanner(
+                            title = "QC Blocked: No Style Allocated to Line ${selectedLine?.code ?: "-"}",
+                            message = "Allocate a style to this sewing line in Line Loading and record sewing output before inspecting.",
+                            tone = PillTone.DANGER,
+                        )
+                    } else {
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            allocatedOrders.forEach { o ->
+                                FilterChip(selected = selectedOrder?.id == o.id, onClick = { selectedOrderId = o.id }, label = { Text(o.styleId) })
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SurfaceSubtle,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Sewing: ${FormatUtils.intComma(lineSewingOutput)} pcs · Inspected: ${FormatUtils.intComma(alreadyCheckedExclSelf)} pcs · Available: ${FormatUtils.intComma(availableToInspect)} pcs",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = if (availableToInspect <= 0) StatusDanger else InkSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
                         }
                     }
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -213,10 +281,18 @@ fun QualityScreen(
                         }
                     }
 
+                    if (qcBlockReason != null && allocatedOrders.isNotEmpty()) {
+                        ErpAlertBanner(
+                            title = "QC Inspection Blocked",
+                            message = qcBlockReason,
+                            tone = PillTone.DANGER,
+                        )
+                    }
+
                     PrimaryActionButton(
                         text = "Save QC Inspection",
                         icon = Icons.Filled.CheckCircle,
-                        enabled = canWrite && selectedLine != null && selectedOrder != null && checked > 0,
+                        enabled = canWrite && qcBlockReason == null,
                         onClick = {
                             val l = selectedLine ?: return@PrimaryActionButton
                             val o = selectedOrder ?: return@PrimaryActionButton

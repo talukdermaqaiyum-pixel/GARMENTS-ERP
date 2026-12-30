@@ -173,6 +173,17 @@ fun FloorEntryScreen(
     val achPct = cumRes?.achievementPct
     val achLevel = achPct?.let { IeFormulaEngine.achievementLevel(it) }
 
+    val sameDayConflictCount = remember(state.production, selectedLine?.id, selectedOrder?.id, state.selectedDateIso, isFullDayMode) {
+        if (selectedLine == null || selectedOrder == null) 0
+        else state.production.count { p ->
+            p.lineId == selectedLine.id &&
+                p.orderStyleId == selectedOrder.id &&
+                p.dateIso == state.selectedDateIso &&
+                p.hourSlot != "DAY-TOTAL" &&
+                (if (isFullDayMode) p.hourSlot != IeFormulaEngine.FULL_DAY_SLOT else p.hourSlot == IeFormulaEngine.FULL_DAY_SLOT)
+        }
+    }
+
     val recentLogs = remember(state.production, selectedLine?.id, state.selectedDateIso) {
         state.production
             .filter { it.lineId == selectedLine?.id && it.dateIso == state.selectedDateIso && it.hourSlot != "DAY-TOTAL" }
@@ -415,6 +426,18 @@ fun FloorEntryScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
+                    if (sameDayConflictCount > 0) {
+                        ErpAlertBanner(
+                            title = "Entry Blocked: Double-Count Prevention",
+                            message = if (isFullDayMode) {
+                                "$sameDayConflictCount hourly entry(s) already exist for Line ${selectedLine?.code ?: "-"} · ${selectedOrder?.styleId ?: ""} on ${state.selectedDateIso}. Delete them before saving a FULL_DAY total."
+                            } else {
+                                "A FULL_DAY entry already exists for Line ${selectedLine?.code ?: "-"} · ${selectedOrder?.styleId ?: ""} on ${state.selectedDateIso}. Delete the FULL_DAY row before logging hourly slots."
+                            },
+                            tone = PillTone.DANGER,
+                        )
+                    }
+
                     PrimaryActionButton(
                         text = if (state.isOnline) {
                             if (isFullDayMode) "Save Daily Total (Queue Sync)" else "Save Hourly Entry (Queue Sync)"
@@ -422,7 +445,7 @@ fun FloorEntryScreen(
                             "Save Offline to Room Queue"
                         },
                         icon = Icons.Filled.Save,
-                        enabled = canWrite && selectedLine != null && selectedOrder != null && isAllocatedToLine,
+                        enabled = canWrite && selectedLine != null && selectedOrder != null && isAllocatedToLine && sameDayConflictCount == 0,
                         onClick = {
                             val l = selectedLine ?: return@PrimaryActionButton
                             val o = selectedOrder ?: return@PrimaryActionButton

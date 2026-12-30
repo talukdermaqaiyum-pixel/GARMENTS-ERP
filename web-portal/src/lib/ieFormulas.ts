@@ -852,6 +852,7 @@ export function evaluateOrderExFactoryRisk(params: {
   orderQty: number;
   allocatedQty: number;
   producedQty: number;
+  shippedQty?: number;
   status: string;
   exFactoryIso: string;
   asOfIso: string;
@@ -863,6 +864,7 @@ export function evaluateOrderExFactoryRisk(params: {
     orderQty,
     allocatedQty,
     producedQty,
+    shippedQty,
     status,
     exFactoryIso,
     asOfIso,
@@ -872,7 +874,8 @@ export function evaluateOrderExFactoryRisk(params: {
   } = params;
 
   const unallocatedQty = Math.max(0, orderQty - Math.max(0, allocatedQty));
-  const isCompleted = status === 'Completed' || (orderQty > 0 && producedQty >= orderQty);
+  const isCompleted =
+    status === 'Completed' || (shippedQty !== undefined && orderQty > 0 && shippedQty >= orderQty);
 
   const isOverdue = exFactoryIso < asOfIso;
   const workingDaysLeft = isOverdue

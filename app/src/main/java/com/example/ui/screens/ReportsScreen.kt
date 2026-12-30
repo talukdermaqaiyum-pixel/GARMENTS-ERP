@@ -257,6 +257,7 @@ fun ReportsScreen(
                         val ordPlans = state.plans.filter { it.orderStyleId == o.id }
                         val allocatedQty = ordPlans.sumOf { it.qty }
                         val maxProjectedEnd = ordPlans.maxOfOrNull { it.projectedEndIso }
+                        val shippedQty = state.wipLogs.filter { it.orderStyleId == o.id && it.stage == "SHIPMENT" }.sumOf { it.qty }
                         val risk = IeFormulaEngine.evaluateOrderExFactoryRisk(
                             orderQty = o.qty,
                             allocatedQty = allocatedQty,
@@ -266,6 +267,7 @@ fun ReportsScreen(
                             asOfIso = state.selectedDateIso,
                             maxProjectedEndIso = maxProjectedEnd,
                             holidays = state.holidayDates,
+                            shippedQty = shippedQty,
                         )
                         val remDays = risk.workingDaysLeft
                         val catchUp = IeFormulaEngine.catchUpTarget(remaining, remDays.coerceAtLeast(0))

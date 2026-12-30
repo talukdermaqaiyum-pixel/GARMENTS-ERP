@@ -54,6 +54,7 @@ import {
 import { isSupabaseConfigured, supabaseConfigDiagnostic } from '../lib/supabaseClient';
 import { TODAY_ISO } from '../data/seedData';
 import { PastelKpiCard } from '../components/PastelKpiCard';
+import { sumOrderShippedQty } from '../lib/orderLifecycle';
 
 interface Props {
   data: ErpDataset;
@@ -261,12 +262,14 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         (max, p) => (!max || p.projected_end > max ? p.projected_end : max),
         null,
       );
+      const shippedQty = sumOrderShippedQty(ord.id, data.wipLogs);
       map.set(
         ord.id,
         evaluateOrderExFactoryRisk({
           orderQty: ord.qty,
           allocatedQty,
           producedQty,
+          shippedQty,
           status: ord.status,
           exFactoryIso: ord.ex_factory,
           asOfIso: TODAY_ISO,
@@ -276,7 +279,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
       );
     });
     return map;
-  }, [floorOrders, data.plans, data.production, holidaySet]);
+  }, [floorOrders, data.plans, data.production, data.wipLogs, holidaySet]);
 
   const exFactoryRedAlerts = useMemo(
     () =>
