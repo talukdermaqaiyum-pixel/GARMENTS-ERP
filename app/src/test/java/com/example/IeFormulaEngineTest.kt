@@ -452,4 +452,67 @@ class IeFormulaEngineTest {
         assertFalse(shippedFull.isRedAlert)
         assertEquals(IeFormulaEngine.OrderDeliveryRiskCode.COMPLETED, shippedFull.code)
     }
+
+    @Test
+    fun testGap1_lineInputToSewingGate() {
+        // 1. Sewing blocked when Line Input = 0
+        val noInput = IeFormulaEngine.validateProductionLineInput(
+            goodQty = 80,
+            inputTotal = 0,
+            otherSewingTotal = 0,
+        )
+        assertFalse(noInput.valid)
+        assertEquals(0, noInput.availableLineWip)
+
+        // 2. Sewing blocked when cumulative sewing exceeds Line Input
+        val overInput = IeFormulaEngine.validateProductionLineInput(
+            goodQty = 150,
+            inputTotal = 500,
+            otherSewingTotal = 400,
+        )
+        assertFalse(overInput.valid)
+        assertEquals(100, overInput.availableLineWip)
+
+        // 3. Sewing allowed up to available Line Input
+        val validSew = IeFormulaEngine.validateProductionLineInput(
+            goodQty = 100,
+            inputTotal = 500,
+            otherSewingTotal = 400,
+        )
+        assertTrue(validSew.valid)
+        assertEquals(500, validSew.projectedSewingTotal)
+
+        // 4. Updating sewing downward below logged Finishing is blocked
+        val belowFinish = IeFormulaEngine.validateProductionLineInput(
+            goodQty = 50,
+            inputTotal = 500,
+            otherSewingTotal = 200,
+            finishingTotal = 300,
+            isUpdate = true,
+        )
+        assertFalse(belowFinish.valid)
+
+        // 5. Deleting Line Input below Sewing Output is blocked
+        val delInputBlocked = IeFormulaEngine.validateWipStageDelete(
+            cutAfter = 1000,
+            inputAfter = 300,
+            sewingTotal = 400,
+            finishingAfter = 200,
+            packingAfter = 100,
+            shipmentAfter = 0,
+            deletedStage = "INPUT",
+        )
+        assertTrue(delInputBlocked != null)
+
+        val delInputOk = IeFormulaEngine.validateWipStageDelete(
+            cutAfter = 1000,
+            inputAfter = 450,
+            sewingTotal = 400,
+            finishingAfter = 200,
+            packingAfter = 100,
+            shipmentAfter = 0,
+            deletedStage = "INPUT",
+        )
+        assertEquals(null, delInputOk)
+    }
 }

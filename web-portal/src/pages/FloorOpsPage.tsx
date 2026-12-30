@@ -38,7 +38,13 @@ import {
 import { NPT_REASON_CATALOG, TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
 import { DailyBulkSheet, type PlanTargetInfo } from '../components/DailyBulkSheet';
-import { canOrderBeCompleted, isSewingDonePendingShipment, sumOrderShippedQty } from '../lib/orderLifecycle';
+import {
+  canOrderBeCompleted,
+  isSewingDonePendingShipment,
+  sumOrderShippedQty,
+  sumOrderWipStageQty,
+  validateProductionLineInput,
+} from '../lib/orderLifecycle';
 
 interface Props {
   data: ErpDataset;
@@ -239,6 +245,26 @@ export const FloorOpsPage: React.FC<Props> = ({
     [orderId, data.wipLogs],
   );
 
+  const orderInputTotal = useMemo(
+    () => (orderId ? sumOrderWipStageQty(orderId, 'INPUT', data.wipLogs) : 0),
+    [orderId, data.wipLogs],
+  );
+  const orderFinishingTotal = useMemo(
+    () => (orderId ? sumOrderWipStageQty(orderId, 'FINISHING', data.wipLogs) : 0),
+    [orderId, data.wipLogs],
+  );
+  const lineInputCheck = useMemo(
+    () =>
+      validateProductionLineInput({
+        goodQty,
+        inputTotal: orderInputTotal,
+        otherSewingTotal: priorGoodQty,
+        finishingTotal: orderFinishingTotal,
+        isUpdate: Boolean(editingId || existingSlot),
+      }),
+    [goodQty, orderInputTotal, priorGoodQty, orderFinishingTotal, editingId, existingSlot],
+  );
+
   const projectedGoodTotal = priorGoodQty + Math.max(0, goodQty);
   const projectedStatus =
     selectedOrder && canOrderBeCompleted(selectedOrder.qty, orderShippedQty)
@@ -384,7 +410,7 @@ export const FloorOpsPage: React.FC<Props> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWrite || nptExceedsGross || !isAssignedToLine || !orderId || sameDayConflictCount > 0) return;
+    if (!canWrite || nptExceedsGross || !isAssignedToLine || !orderId || sameDayConflictCount > 0 || !lineInputCheck.valid) return;
     const syncId =
       typeof crypto !== 'undefined' && 'randomUUID' in crypto
         ? crypto.randomUUID()
@@ -758,6 +784,15 @@ export const FloorOpsPage: React.FC<Props> = ({
             </div>
           )}
 
+          {isAssignedToLine && !lineInputCheck.valid && lineInputCheck.error && (
+            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-[11px] font-semibold text-red-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                <strong>Line Input Gate:</strong> {lineInputCheck.error}
+              </span>
+            </div>
+          )}
+
           {nptExceedsGross && (
             <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-[11px] font-semibold text-red-900">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -767,7 +802,7 @@ export const FloorOpsPage: React.FC<Props> = ({
             </div>
           )}
 
-          {existingSlot && !editingEntry && !nptExceedsGross && (
+          {existingSlot && !editingEntry && !nptExceedsGross && lineInputCheck.valid && (
             <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-[11px] text-blue-900">
               <strong>Slot Already Logged:</strong> Saving will <strong>update</strong> the existing{' '}
               {formatSlotLabel(activeSlot)} entry on {selectedDate} (prev: {existingSlot.good_qty} pcs, NPT: {existingSlot.npt_min}m).
@@ -794,7 +829,7 @@ export const FloorOpsPage: React.FC<Props> = ({
           {canWrite && (
             <button
               type="submit"
-              disabled={nptExceedsGross || !isAssignedToLine || !orderId || sameDayConflictCount > 0}
+              disabled={nptExceedsGross || !isAssignedToLine || !orderId || sameDayConflictCount > 0 || !lineInputCheck.valid}
               className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#087F8C] text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
@@ -891,10 +926,18 @@ export const FloorOpsPage: React.FC<Props> = ({
               )}
               {selectedOrder && (
                 <div className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-                  Order Balance After Save:{' '}
-                  <strong className="tnum text-slate-900">
-                    {fmtInt(Math.max(0, orderBalanceAfter))} / {fmtInt(selectedOrder.qty)} pcs
-                  </strong>
+                  <div className="flex items-center justify-between">
+                    <span>Line Input / Available WIP:</span>
+                    <strong className={`tnum ${lineInputCheck.valid ? 'text-teal-700' : 'text-red-700'}`}>
+                      {fmtInt(lineInputCheck.inputTotal)} in · {fmtInt(lineInputCheck.availableLineWip)} avail
+                    </strong>
+                  </div>
+                  <div className="mt-1">
+                    Order Balance After Save:{' '}
+                    <strong className="tnum text-slate-900">
+                      {fmtInt(Math.max(0, orderBalanceAfter))} / {fmtInt(selectedOrder.qty)} pcs
+                    </strong>
+                  </div>
                   <div className="mt-1">
                     Auto Status → <strong className="text-emerald-700">{projectedStatus}</strong>
                     {sewingDonePendingShip && (

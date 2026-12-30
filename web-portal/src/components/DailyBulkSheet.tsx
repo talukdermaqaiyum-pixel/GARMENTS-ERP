@@ -13,6 +13,7 @@ import {
   netEfficiencyPct,
 } from '../lib/ieFormulas';
 import { NPT_REASON_CATALOG } from '../data/seedData';
+import { sumOrderWipStageQty, validateProductionLineInput } from '../lib/orderLifecycle';
 
 interface BulkRowDraft {
   orderId: string;
@@ -135,6 +136,21 @@ export const DailyBulkSheet: React.FC<Props> = ({
         !isFullDaySlot(p.hour_slot),
     ).length;
 
+  const checkRowLineInput = (orderId: string, qtyNum: number, existingId?: string) => {
+    const inputTotal = sumOrderWipStageQty(orderId, 'INPUT', data.wipLogs);
+    const finishingTotal = sumOrderWipStageQty(orderId, 'FINISHING', data.wipLogs);
+    const otherSewingTotal = data.production
+      .filter((p) => p.order_style_id === orderId && p.id !== existingId)
+      .reduce((sum, p) => sum + p.good_qty, 0);
+    return validateProductionLineInput({
+      goodQty: qtyNum,
+      inputTotal,
+      otherSewingTotal,
+      finishingTotal,
+      isUpdate: Boolean(existingId),
+    });
+  };
+
   const saveSingleRow = async (
     lineId: string,
     options?: { skipReload?: boolean },
@@ -153,6 +169,8 @@ export const DailyBulkSheet: React.FC<Props> = ({
     if (row.nptMin > gross) return 'invalid';
 
     const existing = findExistingDaily(lineId, row.orderId);
+    const inputCheck = checkRowLineInput(row.orderId, qtyNum, existing?.id);
+    if (!inputCheck.valid) return 'invalid';
     const ok = await onSaveEntry(
       {
         client_sync_id: makeSyncId(),
@@ -206,7 +224,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
         setNotice(`Failed to save ${failed} row(s). Check allocation or connection.`);
       } else if (skippedInvalid > 0) {
         setNotice(
-          `No entries saved — ${skippedInvalid} row(s) blocked (hourly rows already exist, NPT > gross minutes, or invalid qty).`,
+          `No entries saved — ${skippedInvalid} row(s) blocked (insufficient Line Input WIP, hourly rows exist, NPT > gross minutes, or invalid qty).`,
         );
       } else {
         setNotice('Enter Good Qty on at least one line (or modify an existing row) before saving all.');
@@ -316,6 +334,13 @@ export const DailyBulkSheet: React.FC<Props> = ({
               );
               const assignedOrders = data.orders.filter((o) => assignedIds.has(o.id));
               const isAllocated = Boolean(row.orderId && assignedIds.has(row.orderId));
+              const inputCheck =
+                isAllocated && row.orderId
+                  ? checkRowLineInput(row.orderId, hasQty ? qtyNum : 0, existing?.id)
+                  : null;
+              const lineInputBlocked = Boolean(
+                isAllocated && inputCheck && ((hasQty && !inputCheck.valid) || inputCheck.inputTotal <= 0),
+              );
 
               return (
                 <tr key={line.id} className={existing ? 'bg-blue-50/30' : 'hover:bg-slate-50'}>
@@ -346,6 +371,20 @@ export const DailyBulkSheet: React.FC<Props> = ({
                       <div className="mt-1 flex items-center gap-1 text-[10px] font-bold text-red-700">
                         <AlertTriangle className="h-3 w-3 shrink-0" />
                         Blocked: {hourlyConflict} hourly row{hourlyConflict > 1 ? 's' : ''} exist (delete hourly first)
+                      </div>
+                    )}
+                    {isAllocated && inputCheck && (
+                      <div
+                        className={`mt-1 flex items-center gap-1 text-[10px] font-semibold ${
+                          lineInputBlocked ? 'text-red-700' : 'text-slate-500'
+                        }`}
+                      >
+                        {lineInputBlocked && <AlertTriangle className="h-3 w-3 shrink-0" />}
+                        {inputCheck.inputTotal <= 0
+                          ? 'No Line Input logged (log Cutting → Input in WIP)'
+                          : !inputCheck.valid
+                            ? `Exceeds Line Input (${fmtInt(inputCheck.availableLineWip)} pcs avail)`
+                            : `Line WIP avail: ${fmtInt(inputCheck.availableLineWip)} pcs`}
                       </div>
                     )}
                   </td>
@@ -423,7 +462,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
                     {canWrite ? (
                       <button
                         type="button"
-                        disabled={saving || !isAllocated || !hasQty || nptBad || !row.orderId || hourlyConflict > 0}
+                        disabled={saving || !isAllocated || !hasQty || nptBad || !row.orderId || hourlyConflict > 0 || Boolean(inputCheck && !inputCheck.valid)}
                         onClick={async () => {
                           setSaving(true);
                           try {

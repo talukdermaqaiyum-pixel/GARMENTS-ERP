@@ -184,6 +184,39 @@ fun FloorEntryScreen(
         }
     }
 
+    val existingForSlot = remember(state.production, selectedLine?.id, selectedOrder?.id, state.selectedDateIso, effectiveSlot) {
+        if (selectedLine == null || selectedOrder == null) null
+        else state.production.firstOrNull { p ->
+            p.lineId == selectedLine.id &&
+                p.orderStyleId == selectedOrder.id &&
+                p.dateIso == state.selectedDateIso &&
+                p.hourSlot == effectiveSlot
+        }
+    }
+
+    val lineInputCheck = remember(state.wipLogs, state.production, selectedOrder?.id, existingForSlot?.id, goodQty) {
+        if (selectedOrder == null) {
+            IeFormulaEngine.ProductionLineInputValidation(true, null, 0, 0, 0, 0)
+        } else {
+            val inputTotal = state.wipLogs
+                .filter { it.orderStyleId == selectedOrder.id && it.stage == "INPUT" }
+                .sumOf { it.qty }
+            val finishingTotal = state.wipLogs
+                .filter { it.orderStyleId == selectedOrder.id && it.stage == "FINISHING" }
+                .sumOf { it.qty }
+            val otherSewing = state.production
+                .filter { it.orderStyleId == selectedOrder.id && it.id != existingForSlot?.id && it.hourSlot != "DAY-TOTAL" }
+                .sumOf { it.goodQty }
+            IeFormulaEngine.validateProductionLineInput(
+                goodQty = goodQty,
+                inputTotal = inputTotal,
+                otherSewingTotal = otherSewing,
+                finishingTotal = finishingTotal,
+                isUpdate = existingForSlot != null,
+            )
+        }
+    }
+
     val recentLogs = remember(state.production, selectedLine?.id, state.selectedDateIso) {
         state.production
             .filter { it.lineId == selectedLine?.id && it.dateIso == state.selectedDateIso && it.hourSlot != "DAY-TOTAL" }
@@ -426,6 +459,30 @@ fun FloorEntryScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
+                    if (selectedOrder != null && isAllocatedToLine) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (lineInputCheck.valid) SurfaceSubtle else StatusDangerBg)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = "Line Input: ${FormatUtils.intComma(lineInputCheck.inputTotal)} pcs · Prior Sewn: ${FormatUtils.intComma(lineInputCheck.otherSewingTotal)} pcs · Avail WIP: ${FormatUtils.intComma(lineInputCheck.availableLineWip)} pcs",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = if (lineInputCheck.valid) InkSecondary else StatusDangerText,
+                            )
+                        }
+                    }
+
+                    if (isAllocatedToLine && !lineInputCheck.valid && lineInputCheck.error != null) {
+                        ErpAlertBanner(
+                            title = "Line Input Gate Blocked",
+                            message = lineInputCheck.error,
+                            tone = PillTone.DANGER,
+                        )
+                    }
+
                     if (sameDayConflictCount > 0) {
                         ErpAlertBanner(
                             title = "Entry Blocked: Double-Count Prevention",
@@ -445,7 +502,7 @@ fun FloorEntryScreen(
                             "Save Offline to Room Queue"
                         },
                         icon = Icons.Filled.Save,
-                        enabled = canWrite && selectedLine != null && selectedOrder != null && isAllocatedToLine && sameDayConflictCount == 0,
+                        enabled = canWrite && selectedLine != null && selectedOrder != null && isAllocatedToLine && sameDayConflictCount == 0 && lineInputCheck.valid,
                         onClick = {
                             val l = selectedLine ?: return@PrimaryActionButton
                             val o = selectedOrder ?: return@PrimaryActionButton

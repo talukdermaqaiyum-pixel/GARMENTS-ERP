@@ -28,6 +28,8 @@ import {
   getOrderPreProductionBlockers,
   isMissingColumnError,
   sumOrderShippedQty,
+  sumOrderWipStageQty,
+  validateProductionLineInput,
   validateWipStageDelete,
   validateWipStageSave,
 } from './lib/orderLifecycle';
@@ -1307,6 +1309,19 @@ export default function App() {
     const prevGoodQtyWithoutSlot = data.production
       .filter((p) => p.order_style_id === entry.order_style_id && p.id !== existingSlot?.id)
       .reduce((sum, p) => sum + p.good_qty, 0);
+    const inputTotal = sumOrderWipStageQty(entry.order_style_id, 'INPUT', data.wipLogs);
+    const finishingTotal = sumOrderWipStageQty(entry.order_style_id, 'FINISHING', data.wipLogs);
+    const lineInputCheck = validateProductionLineInput({
+      goodQty: entry.good_qty,
+      inputTotal,
+      otherSewingTotal: prevGoodQtyWithoutSlot,
+      finishingTotal,
+      isUpdate: Boolean(existingSlot),
+    });
+    if (!lineInputCheck.valid) {
+      alert(lineInputCheck.error ?? 'Sewing output exceeds available Line Input.');
+      return false;
+    }
     const totalGoodQty = prevGoodQtyWithoutSlot + entry.good_qty;
     const totalShippedQty = targetOrder ? sumOrderShippedQty(targetOrder.id, data.wipLogs) : 0;
     const nextStatus: OrderStyle['status'] | null = targetOrder
@@ -1428,6 +1443,13 @@ export default function App() {
     const remainingGoodQty = data.production
       .filter((p) => p.order_style_id === target.order_style_id && p.id !== entryId)
       .reduce((sum, p) => sum + p.good_qty, 0);
+    const finishingTotal = sumOrderWipStageQty(target.order_style_id, 'FINISHING', data.wipLogs);
+    if (finishingTotal > 0 && remainingGoodQty < finishingTotal) {
+      alert(
+        `Cannot delete sewing entry: remaining Sewing Output (${remainingGoodQty.toLocaleString()} pcs) would fall below logged Finishing (${finishingTotal.toLocaleString()} pcs).`,
+      );
+      return;
+    }
     const nextStatus: OrderStyle['status'] | null = targetOrder
       ? deriveOrderStatus({
           orderQty: targetOrder.qty,
@@ -1732,11 +1754,13 @@ export default function App() {
       .filter((p) => p.order_style_id === entry.order_style_id)
       .reduce((s, p) => s + p.good_qty, 0);
 
+    const prevInputTotal = sumOrderWipStageQty(entry.order_style_id, 'INPUT', data.wipLogs);
     const wipCheck = validateWipStageSave({
       stage: entry.stage,
       qty: entry.qty,
       cutExclSelf: sumStageExclSelf(entry.order_style_id, 'CUTTING'),
       inputExclSelf: sumStageExclSelf(entry.order_style_id, 'INPUT'),
+      prevInputTotal,
       sewingTotal,
       finishingExclSelf: sumStageExclSelf(entry.order_style_id, 'FINISHING'),
       packingExclSelf: sumStageExclSelf(entry.order_style_id, 'PACKING'),
@@ -1861,6 +1885,7 @@ export default function App() {
       finishingAfterDelete: sumRemaining('FINISHING'),
       packingAfterDelete: sumRemaining('PACKING'),
       shipmentAfterDelete: sumRemaining('SHIPMENT'),
+      deletedStage: old.stage,
     });
     if (delError) {
       alert(delError);

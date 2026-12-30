@@ -536,6 +536,48 @@ object IeFormulaEngine {
         return WipStageValidation(error == null, error, upLabel, upTotal, curTotal, maxAllowed)
     }
 
+    data class ProductionLineInputValidation(
+        val valid: Boolean,
+        val error: String?,
+        val inputTotal: Int,
+        val otherSewingTotal: Int,
+        val availableLineWip: Int,
+        val projectedSewingTotal: Int,
+    )
+
+    fun validateProductionLineInput(
+        goodQty: Int,
+        inputTotal: Int,
+        otherSewingTotal: Int,
+        finishingTotal: Int = 0,
+        isUpdate: Boolean = false,
+    ): ProductionLineInputValidation {
+        val cleanQty = goodQty.coerceAtLeast(0)
+        val cleanInput = inputTotal.coerceAtLeast(0)
+        val cleanOtherSew = otherSewingTotal.coerceAtLeast(0)
+        val cleanFinish = finishingTotal.coerceAtLeast(0)
+        val avail = (cleanInput - cleanOtherSew).coerceAtLeast(0)
+        val projected = cleanOtherSew + cleanQty
+
+        val error = when {
+            cleanQty > 0 && cleanInput <= 0 ->
+                "Sewing output blocked: no Line Input has been logged for this style yet. Log Cutting → Line Input in WIP Pipeline first."
+            cleanQty > 0 && projected > cleanInput ->
+                "Sewing output blocked: cumulative sewing ($projected pcs) exceeds Line Input ($cleanInput pcs). Available Line WIP: $avail pcs."
+            isUpdate && cleanFinish > 0 && projected < cleanFinish ->
+                "Sewing update blocked: total sewing output ($projected pcs) cannot fall below logged Finishing ($cleanFinish pcs)."
+            else -> null
+        }
+        return ProductionLineInputValidation(
+            valid = error == null,
+            error = error,
+            inputTotal = cleanInput,
+            otherSewingTotal = cleanOtherSew,
+            availableLineWip = avail,
+            projectedSewingTotal = projected,
+        )
+    }
+
     fun validateWipStageDelete(
         cutAfter: Int,
         inputAfter: Int,
@@ -543,8 +585,11 @@ object IeFormulaEngine {
         finishingAfter: Int,
         packingAfter: Int,
         shipmentAfter: Int,
+        deletedStage: String? = null,
     ): String? = when {
         inputAfter > cutAfter -> "Cannot delete Cutting log: remaining Cutting ($cutAfter pcs) < Line Input ($inputAfter pcs)."
+        (deletedStage == null || deletedStage == "INPUT") && inputAfter < sewingTotal ->
+            "Cannot delete Line Input log: remaining Line Input ($inputAfter pcs) < Sewing Output ($sewingTotal pcs)."
         packingAfter > finishingAfter -> "Cannot delete Finishing log: remaining Finishing ($finishingAfter pcs) < Packing ($packingAfter pcs)."
         shipmentAfter > packingAfter -> "Cannot delete Packing log: remaining Packing ($packingAfter pcs) < Shipment ($shipmentAfter pcs)."
         finishingAfter > sewingTotal -> "WIP sequence violation: Finishing ($finishingAfter pcs) > Sewing Output ($sewingTotal pcs)."

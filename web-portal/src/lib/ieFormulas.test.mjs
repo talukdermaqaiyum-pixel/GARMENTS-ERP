@@ -408,5 +408,40 @@ test('Phase 6 Hard Gates: QC output cap, WIP sequence, Shipment-based Completed,
   assert.equal(isPreProdBlocked(['OK', 'WATCH'], ['DONE', 'IN_PROGRESS']), false);
 });
 
+test('Gap 1 Hard Gate: Line Input -> Sewing Output link (CUTTING >= INPUT >= SEWING >= FINISHING)', () => {
+  const validateSewingAgainstInput = ({ goodQty, inputTotal, otherSewingTotal, finishingTotal = 0, isUpdate = false }) => {
+    const proj = otherSewingTotal + goodQty;
+    if (goodQty > 0 && inputTotal <= 0) return 'NO_INPUT';
+    if (goodQty > 0 && proj > inputTotal) return 'EXCEEDS_INPUT';
+    if (isUpdate && finishingTotal > 0 && proj < finishingTotal) return 'BELOW_FINISHING';
+    return 'OK';
+  };
+
+  // 1. Sewing blocked when Line Input = 0
+  assert.equal(validateSewingAgainstInput({ goodQty: 80, inputTotal: 0, otherSewingTotal: 0 }), 'NO_INPUT');
+  // 2. Sewing blocked when cumulative sewing exceeds Line Input
+  assert.equal(validateSewingAgainstInput({ goodQty: 150, inputTotal: 500, otherSewingTotal: 400 }), 'EXCEEDS_INPUT');
+  // 3. Sewing allowed up to exact available Line Input
+  assert.equal(validateSewingAgainstInput({ goodQty: 100, inputTotal: 500, otherSewingTotal: 400 }), 'OK');
+  // 4. Updating sewing downward below logged Finishing is blocked
+  assert.equal(
+    validateSewingAgainstInput({ goodQty: 50, inputTotal: 500, otherSewingTotal: 200, finishingTotal: 300, isUpdate: true }),
+    'BELOW_FINISHING',
+  );
+
+  // 5. Reducing or deleting Line Input below Sewing Output is blocked, while adding Input batches on legacy data is allowed
+  const validateInputEdit = ({ nextInput, prevInput, cut, sew }) => {
+    if (nextInput > cut) return 'EXCEEDS_CUT';
+    if (nextInput < sew && nextInput < prevInput) return 'BELOW_SEWING';
+    return 'OK';
+  };
+  assert.equal(validateInputEdit({ nextInput: 300, prevInput: 600, cut: 1000, sew: 400 }), 'BELOW_SEWING');
+  assert.equal(validateInputEdit({ nextInput: 0, prevInput: 600, cut: 1000, sew: 400 }), 'BELOW_SEWING');
+  // Legacy recovery: existing sew=500, prevInput=0 -> adding input batch of 300 (cut=1000) must NOT deadlock
+  assert.equal(validateInputEdit({ nextInput: 300, prevInput: 0, cut: 1000, sew: 500 }), 'OK');
+  assert.equal(validateInputEdit({ nextInput: 600, prevInput: 300, cut: 1000, sew: 500 }), 'OK');
+});
+
+
 
 

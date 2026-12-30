@@ -567,6 +567,26 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val clampedQty = goodQty.coerceAtLeast(0)
+        val priorOrderSewing = state.production
+            .filter { it.orderStyleId == order.id && it.id != existing?.id && it.hourSlot != "DAY-TOTAL" }
+            .sumOf { it.goodQty }
+        val orderInputTotal = state.wipLogs
+            .filter { it.orderStyleId == order.id && it.stage == "INPUT" }
+            .sumOf { it.qty }
+        val orderFinishingTotal = state.wipLogs
+            .filter { it.orderStyleId == order.id && it.stage == "FINISHING" }
+            .sumOf { it.qty }
+        val lineInputCheck = IeFormulaEngine.validateProductionLineInput(
+            goodQty = clampedQty,
+            inputTotal = orderInputTotal,
+            otherSewingTotal = priorOrderSewing,
+            finishingTotal = orderFinishingTotal,
+            isUpdate = existing != null,
+        )
+        if (!lineInputCheck.valid) {
+            showToast(lineInputCheck.error ?: "Sewing output exceeds available Line Input.")
+            return
+        }
         val entry = HourlyProductionEntity(
             id = existing?.id ?: UUID.randomUUID().toString(),
             clientSyncId = UUID.randomUUID().toString(),
@@ -685,6 +705,16 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Only Supervisors and Admins can delete production entries.")
             return
         }
+        val remainingOrderSewing = state.production
+            .filter { it.orderStyleId == entry.orderStyleId && it.id != entry.id && it.hourSlot != "DAY-TOTAL" }
+            .sumOf { it.goodQty }
+        val finishingTotal = state.wipLogs
+            .filter { it.orderStyleId == entry.orderStyleId && it.stage == "FINISHING" }
+            .sumOf { it.qty }
+        if (finishingTotal > 0 && remainingOrderSewing < finishingTotal) {
+            showToast("Cannot delete sewing entry: remaining Sewing ($remainingOrderSewing pcs) < Finishing ($finishingTotal pcs).")
+            return
+        }
         val actor = state.currentUser?.email ?: "supervisor"
         viewModelScope.launch {
             repo.deleteHourlyProduction(entry, actor, supabaseAccessToken)
@@ -799,6 +829,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             finishingAfter = remainingLogs.filter { it.stage == "FINISHING" }.sumOf { it.qty },
             packingAfter = remainingLogs.filter { it.stage == "PACKING" }.sumOf { it.qty },
             shipmentAfter = remainingLogs.filter { it.stage == "SHIPMENT" }.sumOf { it.qty },
+            deletedStage = entry.stage,
         )
         if (delError != null) {
             showToast(delError)

@@ -50,6 +50,73 @@ export function sumOrderShippedQty(orderId: string, wipLogs: Pick<WipStageLog, '
     .reduce((sum, w) => sum + w.qty, 0);
 }
 
+export function sumOrderWipStageQty(
+  orderId: string,
+  stage: ManualWipStage,
+  wipLogs: Pick<WipStageLog, 'order_style_id' | 'stage' | 'qty'>[],
+): number {
+  return wipLogs
+    .filter((w) => w.order_style_id === orderId && w.stage === stage)
+    .reduce((sum, w) => sum + w.qty, 0);
+}
+
+export interface ProductionLineInputValidation {
+  valid: boolean;
+  error: string | null;
+  inputTotal: number;
+  otherSewingTotal: number;
+  availableLineWip: number;
+  projectedSewingTotal: number;
+}
+
+/**
+ * Enforces Line Input -> Sewing Output hard gate:
+ * - Cannot log sewing good_qty > 0 when order Line Input = 0.
+ * - Cumulative sewing output cannot exceed cumulative Line Input.
+ * - Updating an existing sewing row cannot drop order sewing below logged Finishing.
+ */
+export function validateProductionLineInput(params: {
+  goodQty: number;
+  inputTotal: number;
+  otherSewingTotal: number;
+  finishingTotal?: number;
+  isUpdate?: boolean;
+}): ProductionLineInputValidation {
+  const {
+    goodQty,
+    inputTotal,
+    otherSewingTotal,
+    finishingTotal = 0,
+    isUpdate = false,
+  } = params;
+
+  const cleanQty = Math.max(0, Math.round(goodQty));
+  const cleanInput = Math.max(0, Math.round(inputTotal));
+  const cleanOtherSew = Math.max(0, Math.round(otherSewingTotal));
+  const cleanFinish = Math.max(0, Math.round(finishingTotal));
+  const availableLineWip = Math.max(0, cleanInput - cleanOtherSew);
+  const projectedSewingTotal = cleanOtherSew + cleanQty;
+
+  let error: string | null = null;
+  if (cleanQty > 0 && cleanInput <= 0) {
+    error =
+      'Sewing output blocked: no Line Input has been logged for this style yet. Log Cutting → Line Input in WIP Pipeline first.';
+  } else if (cleanQty > 0 && projectedSewingTotal > cleanInput) {
+    error = `Sewing output blocked: cumulative sewing (${projectedSewingTotal.toLocaleString()} pcs) exceeds Line Input (${cleanInput.toLocaleString()} pcs). Available Line WIP: ${availableLineWip.toLocaleString()} pcs.`;
+  } else if (isUpdate && cleanFinish > 0 && projectedSewingTotal < cleanFinish) {
+    error = `Sewing update blocked: total sewing output (${projectedSewingTotal.toLocaleString()} pcs) cannot fall below logged Finishing (${cleanFinish.toLocaleString()} pcs).`;
+  }
+
+  return {
+    valid: error === null,
+    error,
+    inputTotal: cleanInput,
+    otherSewingTotal: cleanOtherSew,
+    availableLineWip,
+    projectedSewingTotal,
+  };
+}
+
 /**
  * Pure end-to-end lifecycle transition rule:
  * - Completed ONLY when totalShippedQty >= orderQty (actual shipment meets PO qty)
@@ -102,15 +169,17 @@ export interface WipStageValidationResult {
 }
 
 /**
- * Strictly enforces the garments material-flow chain per order:
- *   CUTTING >= INPUT
- *   SEWING (auto) >= FINISHING >= PACKING >= SHIPMENT
+ * Strictly enforces the 6-stage garments material-flow chain per order:
+ *   CUTTING >= INPUT >= SEWING (auto) >= FINISHING >= PACKING >= SHIPMENT
+ * Deadlock-free: allows adding Cutting / Input batches to recover legacy orders
+ * where Input < Sewing, while blocking any edit that reduces Input below Sewing.
  */
 export function validateWipStageSave(params: {
   stage: ManualWipStage;
   qty: number;
   cutExclSelf: number;
   inputExclSelf: number;
+  prevInputTotal?: number;
   sewingTotal: number;
   finishingExclSelf: number;
   packingExclSelf: number;
@@ -121,6 +190,7 @@ export function validateWipStageSave(params: {
     qty,
     cutExclSelf,
     inputExclSelf,
+    prevInputTotal,
     sewingTotal,
     finishingExclSelf,
     packingExclSelf,
@@ -140,6 +210,7 @@ export function validateWipStageSave(params: {
     };
   }
 
+  const baselineInput = prevInputTotal ?? inputExclSelf;
   const totals = {
     CUTTING: cutExclSelf + (stage === 'CUTTING' ? cleanQty : 0),
     INPUT: inputExclSelf + (stage === 'INPUT' ? cleanQty : 0),
@@ -163,6 +234,7 @@ export function validateWipStageSave(params: {
     upstreamTotal = cutExclSelf;
     currentStageTotalExclSelf = inputExclSelf;
     maxAllowedQty = Math.max(0, cutExclSelf - inputExclSelf);
+    minAllowedQty = Math.max(0, sewingTotal - inputExclSelf);
   } else if (stage === 'FINISHING') {
     upstreamStageLabel = 'Sewing Output';
     upstreamTotal = sewingTotal;
@@ -185,6 +257,8 @@ export function validateWipStageSave(params: {
   let error: string | null = null;
   if (totals.INPUT > totals.CUTTING) {
     error = `WIP sequence blocked: Line Input (${totals.INPUT.toLocaleString()} pcs) cannot exceed Cutting (${totals.CUTTING.toLocaleString()} pcs).`;
+  } else if (totals.INPUT < totals.SEWING && totals.INPUT < baselineInput) {
+    error = `WIP sequence blocked: Line Input (${totals.INPUT.toLocaleString()} pcs) cannot fall below Sewing Output (${totals.SEWING.toLocaleString()} pcs).`;
   } else if (totals.FINISHING > totals.SEWING) {
     error = `WIP sequence blocked: Finishing (${totals.FINISHING.toLocaleString()} pcs) cannot exceed Sewing Output (${totals.SEWING.toLocaleString()} pcs).`;
   } else if (totals.PACKING > totals.FINISHING) {
@@ -211,9 +285,16 @@ export function validateWipStageDelete(params: {
   finishingAfterDelete: number;
   packingAfterDelete: number;
   shipmentAfterDelete: number;
+  deletedStage?: ManualWipStage;
 }): string | null {
   if (params.inputAfterDelete > params.cutAfterDelete) {
     return `Cannot delete Cutting entry: remaining Cutting (${params.cutAfterDelete.toLocaleString()} pcs) would fall below Line Input (${params.inputAfterDelete.toLocaleString()} pcs).`;
+  }
+  if (
+    (params.deletedStage === 'INPUT' || params.deletedStage === undefined) &&
+    params.inputAfterDelete < params.sewingTotal
+  ) {
+    return `Cannot delete Line Input entry: remaining Line Input (${params.inputAfterDelete.toLocaleString()} pcs) would fall below Sewing Output (${params.sewingTotal.toLocaleString()} pcs).`;
   }
   if (params.packingAfterDelete > params.finishingAfterDelete) {
     return `Cannot delete Finishing entry: remaining Finishing (${params.finishingAfterDelete.toLocaleString()} pcs) would fall below Packing (${params.packingAfterDelete.toLocaleString()} pcs).`;

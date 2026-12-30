@@ -224,6 +224,9 @@ export const WipPipelinePage: React.FC<Props> = ({
     );
     const sumStage = (st: ManualWipStage) =>
       orderLogsExclSelf.filter((l) => l.stage === st).reduce((s, l) => s + l.qty, 0);
+    const prevInputTotal = data.wipLogs
+      .filter((l) => l.order_style_id === safeOrderId && l.stage === 'INPUT')
+      .reduce((s, l) => s + l.qty, 0);
     const sewingTotal = data.production
       .filter((p) => p.order_style_id === safeOrderId)
       .reduce((s, p) => s + p.good_qty, 0);
@@ -232,6 +235,7 @@ export const WipPipelinePage: React.FC<Props> = ({
       qty,
       cutExclSelf: sumStage('CUTTING'),
       inputExclSelf: sumStage('INPUT'),
+      prevInputTotal,
       sewingTotal,
       finishingExclSelf: sumStage('FINISHING'),
       packingExclSelf: sumStage('PACKING'),
