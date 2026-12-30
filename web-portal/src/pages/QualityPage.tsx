@@ -8,6 +8,7 @@ import {
   Pencil,
   Plus,
   Save,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import type { ErpDataset, QcInspection, UserRole } from '../types/erp';
 import { addDaysIso, alterPct, dhuPct, fmtInt, fmtPct, rejectPct, rftPct } from '../lib/ieFormulas';
 import { DEFECT_CATALOG, TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
+import { PastelKpiCard } from '../components/PastelKpiCard';
 
 interface Props {
   data: ErpDataset;
@@ -236,6 +238,40 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
         <div className="text-xs text-slate-500">
           Logging for <strong className="text-slate-800">{selectedDate}</strong>
         </div>
+      </div>
+
+      {/* Pastel QC Summary Strip */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <PastelKpiCard
+          title="Garments Checked"
+          value={`${fmtInt(tableStats.tChecked)} pcs`}
+          subtitle={`${filteredQc.length} inspection log(s)`}
+          icon={<CheckCircle2 className="h-5 w-5" />}
+          tone="teal"
+          graphic="bars"
+        />
+        <PastelKpiCard
+          title="Average RFT %"
+          value={fmtPct(tableStats.avgRft)}
+          badge={{
+            label: tableStats.avgRft >= 92 || tableStats.tChecked === 0 ? '● On Target' : '▲ Review',
+            tone: tableStats.avgRft >= 92 || tableStats.tChecked === 0 ? 'success' : 'warning',
+          }}
+          icon={<ShieldCheck className="h-5 w-5" />}
+          tone="emerald"
+          graphic="wave"
+        />
+        <PastelKpiCard
+          title="Average DHU %"
+          value={fmtPct(tableStats.avgDhu, 2)}
+          badge={{
+            label: tableStats.avgDhu <= 5 ? '● Good' : '▲ High DHU',
+            tone: tableStats.avgDhu <= 5 ? 'success' : 'danger',
+          }}
+          icon={<AlertCircle className="h-5 w-5" />}
+          tone="amber"
+          graphic="wave"
+        />
       </div>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">

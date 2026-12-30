@@ -33,6 +33,7 @@ import {
 import { downloadCsv } from '../lib/exportCsv';
 import { TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
+import { PastelKpiCard } from '../components/PastelKpiCard';
 import {
   PlanDrilldownPanel,
   type DrilldownDayRow,
@@ -414,76 +415,63 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Cum. Planned (to date)</span>
-            <Target className="h-4 w-4 text-amber-600" />
-          </div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
-            {fmtInt(kpis.plannedCum)} pcs
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">{filteredRows.length} loaded line plan(s)</div>
-        </div>
+        <PastelKpiCard
+          title="Cum. Planned (to date)"
+          value={`${fmtInt(kpis.plannedCum)} pcs`}
+          subtitle={`${filteredRows.length} loaded line plan(s)`}
+          icon={<Target className="h-5 w-5" />}
+          tone="amber"
+          graphic="bars"
+        />
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Cum. Actual Output</span>
-            <Factory className="h-4 w-4 text-teal-600" />
-          </div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
-            {fmtInt(kpis.actualCum)} pcs
-          </div>
-          <div className="mt-1.5 flex items-center gap-2 text-[11px]">
-            <StatusBadge
-              label={kpis.plannedCum > 0 ? fmtPct(kpis.achPct) : '—'}
-              tone={
-                kpis.plannedCum <= 0
-                  ? 'neutral'
-                  : achievementTone(kpis.achPct) === 'green'
-                    ? 'success'
-                    : achievementTone(kpis.achPct) === 'amber'
-                      ? 'warning'
-                      : 'danger'
-              }
-            />
-            <span className="text-slate-500">achievement rate</span>
-          </div>
-        </div>
+        <PastelKpiCard
+          title="Cum. Actual Output"
+          value={`${fmtInt(kpis.actualCum)} pcs`}
+          badge={{
+            label: kpis.plannedCum > 0 ? fmtPct(kpis.achPct) : '—',
+            tone:
+              kpis.plannedCum <= 0
+                ? 'neutral'
+                : achievementTone(kpis.achPct) === 'green'
+                  ? 'success'
+                  : achievementTone(kpis.achPct) === 'amber'
+                    ? 'warning'
+                    : 'danger',
+          }}
+          subtitle="achievement rate"
+          icon={<Factory className="h-5 w-5" />}
+          tone="teal"
+          graphic="wave"
+        />
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Net Variance</span>
-            {kpis.variance >= 0 ? (
-              <TrendingUp className="h-4 w-4 text-emerald-600" />
+        <PastelKpiCard
+          title="Net Variance"
+          value={`${kpis.variance >= 0 ? '+' : ''}${fmtInt(kpis.variance)} pcs`}
+          subtitle={kpis.variance >= 0 ? 'Ahead of cumulative plan' : 'Cumulative backlog to recover'}
+          icon={
+            kpis.variance >= 0 ? (
+              <TrendingUp className="h-5 w-5" />
             ) : (
-              <TrendingDown className="h-4 w-4 text-red-600" />
-            )}
-          </div>
-          <div
-            className={`tnum mt-2 text-2xl font-extrabold ${
-              kpis.variance >= 0 ? 'text-emerald-700' : 'text-red-600'
-            }`}
-          >
-            {kpis.variance >= 0 ? '+' : ''}
-            {fmtInt(kpis.variance)} pcs
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            {kpis.variance >= 0 ? 'Ahead of cumulative plan' : 'Cumulative backlog to recover'}
-          </div>
-        </div>
+              <TrendingDown className="h-5 w-5" />
+            )
+          }
+          tone="emerald"
+          graphic="wave"
+        />
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">Catch-Up Alerts</span>
-            <AlertTriangle className={`h-4 w-4 ${kpis.atRiskCount > 0 ? 'text-red-600' : 'text-slate-400'}`} />
-          </div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
-            {kpis.atRiskCount} <span className="text-sm font-semibold text-slate-500">at risk</span>
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            {kpis.behindCount} additional plan(s) behind but recoverable
-          </div>
-        </div>
+        <PastelKpiCard
+          title="Catch-Up Alerts"
+          value={`${kpis.atRiskCount} at risk`}
+          subtitle={`${kpis.behindCount} additional plan(s) behind`}
+          badge={
+            kpis.atRiskCount > 0
+              ? { label: '▲ Action', tone: 'danger' }
+              : { label: '● On Track', tone: 'success' }
+          }
+          icon={<AlertTriangle className="h-5 w-5" />}
+          tone="indigo"
+          graphic="bars"
+        />
       </div>
 
       {/* Main Table */}

@@ -19,6 +19,7 @@ import {
   standardPlanningLadder,
 } from '../lib/ieFormulas';
 import { StatusBadge } from '../components/StatusBadge';
+import { PastelKpiCard } from '../components/PastelKpiCard';
 import { TODAY_ISO } from '../data/seedData';
 
 export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
@@ -123,52 +124,54 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
 
       {/* Top KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Gross MO Hours ({horizonMonths}M)</span>
-            <Clock className="h-4 w-4 text-teal-600" />
-          </div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">{fmtInt(totalMoHours)} hrs</div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            {totalCadreMo} Cadre M × {workingDays}d × {hoursPerDay}h × {horizonMonths}m
-          </div>
-        </div>
+        <PastelKpiCard
+          title={`Gross MO Hours (${horizonMonths}M)`}
+          value={`${fmtInt(totalMoHours)} hrs`}
+          subtitle={`${totalCadreMo} Cadre M × ${workingDays}d × ${hoursPerDay}h`}
+          icon={<Clock className="h-5 w-5" />}
+          tone="teal"
+          graphic="bars"
+        />
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Net Budget Capacity</span>
-            <Layers className="h-4 w-4 text-emerald-600" />
-          </div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-emerald-700">{fmtInt(budgetNetCapHours)} hrs</div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            After {absenteeismPct}% Ab% &amp; {budgetEffPct}% Budget Eff
-          </div>
-        </div>
+        <PastelKpiCard
+          title="Net Budget Capacity"
+          value={`${fmtInt(budgetNetCapHours)} hrs`}
+          subtitle={`After ${absenteeismPct}% Ab% & ${budgetEffPct}% Eff`}
+          icon={<Layers className="h-5 w-5" />}
+          tone="emerald"
+          graphic="wave"
+        />
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Booked / Filled Hours</span>
-            <TrendingUp className="h-4 w-4 text-blue-600" />
-          </div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">{fmtInt(totalFilledHrs)} hrs</div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            Open: {fmtInt(Math.max(0, budgetNetCapHours - totalFilledHrs))} hrs
-          </div>
-        </div>
+        <PastelKpiCard
+          title="Booked / Filled Hours"
+          value={`${fmtInt(totalFilledHrs)} hrs`}
+          subtitle={`Open: ${fmtInt(Math.max(0, budgetNetCapHours - totalFilledHrs))} hrs`}
+          icon={<TrendingUp className="h-5 w-5" />}
+          tone="indigo"
+          graphic="bars"
+        />
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Booking Utilization</span>
-            <Gauge className="h-4 w-4 text-amber-600" />
-          </div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">{fmtPct(overallUtil)}</div>
-          <div className="mt-1.5">
-            <StatusBadge
-              label={overallCapStatus === 'OVERBOOKED' ? 'Overbooked (>100%)' : overallCapStatus === 'HIGH' ? 'High Load (85-100%)' : 'Open Capacity (<85%)'}
-              tone={overallCapStatus === 'OVERBOOKED' ? 'danger' : overallCapStatus === 'HIGH' ? 'warning' : 'success'}
-            />
-          </div>
-        </div>
+        <PastelKpiCard
+          title="Booking Utilization"
+          value={fmtPct(overallUtil)}
+          badge={{
+            label:
+              overallCapStatus === 'OVERBOOKED'
+                ? '▲ Overbooked'
+                : overallCapStatus === 'HIGH'
+                  ? '● High Load'
+                  : '● Open',
+            tone:
+              overallCapStatus === 'OVERBOOKED'
+                ? 'danger'
+                : overallCapStatus === 'HIGH'
+                  ? 'warning'
+                  : 'success',
+          }}
+          icon={<Gauge className="h-5 w-5" />}
+          tone="amber"
+          graphic="wave"
+        />
       </div>
 
       {/* Monthly Capacity Budget Controls & Product-Mix Matrix */}

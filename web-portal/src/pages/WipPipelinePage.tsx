@@ -32,6 +32,7 @@ import { computeWipBalances, fmtInt, fmtPct } from '../lib/ieFormulas';
 import { downloadCsv } from '../lib/exportCsv';
 import { TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
+import { PastelKpiCard } from '../components/PastelKpiCard';
 import { PoColorSizePanel } from '../components/PoColorSizePanel';
 
 interface Props {
@@ -359,57 +360,41 @@ export const WipPipelinePage: React.FC<Props> = ({
         <>
           {/* KPI Strip */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500">Total Cut / Cut WIP</span>
-                <Scissors className="h-4 w-4 text-teal-600" />
-              </div>
-              <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
-                {fmtInt(totals.cut)} pcs
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                Waiting for line input: <strong className="tnum">{fmtInt(totals.cuttingWip)} pcs</strong>
-              </div>
-            </div>
+            <PastelKpiCard
+              title="Total Cut / Cut WIP"
+              value={`${fmtInt(totals.cut)} pcs`}
+              subtitle={`Waiting for line input: ${fmtInt(totals.cuttingWip)} pcs`}
+              icon={<Scissors className="h-5 w-5" />}
+              tone="teal"
+              graphic="bars"
+            />
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500">Sewing Line WIP</span>
-                <Package className="h-4 w-4 text-amber-600" />
-              </div>
-              <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
-                {fmtInt(totals.sewingWip)} pcs
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                Input {fmtInt(totals.input)} · Sewn {fmtInt(totals.sewing)} (auto)
-              </div>
-            </div>
+            <PastelKpiCard
+              title="Sewing Line WIP"
+              value={`${fmtInt(totals.sewingWip)} pcs`}
+              subtitle={`Input ${fmtInt(totals.input)} · Sewn ${fmtInt(totals.sewing)} (auto)`}
+              icon={<Package className="h-5 w-5" />}
+              tone="amber"
+              graphic="wave"
+            />
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500">Fin + Packing WIP</span>
-                <Package className="h-4 w-4 text-blue-600" />
-              </div>
-              <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
-                {fmtInt(totals.finPackWip)} pcs
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                Finished {fmtInt(totals.finishing)} · Packed {fmtInt(totals.packing)}
-              </div>
-            </div>
+            <PastelKpiCard
+              title="Fin + Packing WIP"
+              value={`${fmtInt(totals.finPackWip)} pcs`}
+              subtitle={`Finished ${fmtInt(totals.finishing)} · Packed ${fmtInt(totals.packing)}`}
+              icon={<Package className="h-5 w-5" />}
+              tone="indigo"
+              graphic="bars"
+            />
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500">Shipped / Ready Stock</span>
-                <Truck className="h-4 w-4 text-emerald-600" />
-              </div>
-              <div className="tnum mt-2 text-2xl font-extrabold text-emerald-700">
-                {fmtInt(totals.shipment)} pcs
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                Ready to ship: <strong className="tnum text-slate-800">{fmtInt(totals.ready)} pcs</strong>
-              </div>
-            </div>
+            <PastelKpiCard
+              title="Shipped / Ready Stock"
+              value={`${fmtInt(totals.shipment)} pcs`}
+              subtitle={`Ready to ship: ${fmtInt(totals.ready)} pcs`}
+              icon={<Truck className="h-5 w-5" />}
+              tone="emerald"
+              graphic="wave"
+            />
           </div>
 
           {/* Full-width Stage Flow Chart */}

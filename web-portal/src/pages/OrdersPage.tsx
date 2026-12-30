@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
+  Clock,
   Download,
   Layers,
   Pencil,
@@ -25,6 +26,7 @@ import {
   getOrderAllocationSummary,
 } from '../lib/orderLifecycle';
 import { StatusBadge } from '../components/StatusBadge';
+import { PastelKpiCard } from '../components/PastelKpiCard';
 import { downloadCsv } from '../lib/exportCsv';
 import { TODAY_ISO } from '../data/seedData';
 
@@ -265,33 +267,32 @@ export const OrdersPage: React.FC<Props> = ({
 
       {/* Summary Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Active Orders</span>
-            <Shirt className="h-4 w-4 text-teal-600" />
-          </div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">{filtered.length}</div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            {filtered.filter((o) => o.commodity === 'KNIT').length} Knit · {filtered.filter((o) => o.commodity === 'WOVEN').length} Woven
-          </div>
-        </div>
+        <PastelKpiCard
+          title="Active Orders"
+          value={filtered.length}
+          subtitle={`${filtered.filter((o) => o.commodity === 'KNIT').length} Knit · ${filtered.filter((o) => o.commodity === 'WOVEN').length} Woven`}
+          icon={<Shirt className="h-5 w-5" />}
+          tone="teal"
+          graphic="bars"
+        />
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Total Order Quantity</span>
-            <Layers className="h-4 w-4 text-blue-600" />
-          </div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">{fmtInt(totalPcs)} pcs</div>
-          <div className="mt-1 text-[11px] text-slate-500">Across filtered buyer POs</div>
-        </div>
+        <PastelKpiCard
+          title="Total Order Quantity"
+          value={`${fmtInt(totalPcs)} pcs`}
+          subtitle="Across filtered buyer POs"
+          icon={<Layers className="h-5 w-5" />}
+          tone="indigo"
+          graphic="wave"
+        />
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-xs font-semibold text-slate-500">Total Required Earned Minutes</div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">{fmtInt(totalReqMin)} min</div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            ≈ {fmtNum(totalReqMin / 60, 0)} standard sewing hours
-          </div>
-        </div>
+        <PastelKpiCard
+          title="Required Earned Minutes"
+          value={`${fmtInt(totalReqMin)} min`}
+          subtitle={`≈ ${fmtNum(totalReqMin / 60, 0)} standard sewing hours`}
+          icon={<Clock className="h-5 w-5" />}
+          tone="emerald"
+          graphic="bars"
+        />
       </div>
 
       {/* Filters */}

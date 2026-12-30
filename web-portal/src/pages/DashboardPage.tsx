@@ -15,6 +15,7 @@ import {
   BarChart2,
   Calendar,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Factory,
   Layers,
@@ -51,6 +52,7 @@ import {
 } from '../lib/ieFormulas';
 import { isSupabaseConfigured, supabaseConfigDiagnostic } from '../lib/supabaseClient';
 import { TODAY_ISO } from '../data/seedData';
+import { PastelKpiCard } from '../components/PastelKpiCard';
 
 interface Props {
   data: ErpDataset;
@@ -58,62 +60,6 @@ interface Props {
   onNavigate?: (route: WebRoute) => void;
   onOpenImport?: () => void;
 }
-
-/** Decorative translucent industrial sewing machine + thread spool banner art for top-right hero header */
-const HeroSewingArt: React.FC = () => (
-  <svg
-    viewBox="0 0 380 120"
-    fill="none"
-    className="pointer-events-none absolute right-0 top-0 hidden h-full w-[380px] select-none md:block"
-    aria-hidden="true"
-  >
-    <defs>
-      <linearGradient id="heroWaveGrad" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stopColor="#14B8A6" stopOpacity="0.22" />
-        <stop offset="55%" stopColor="#38BDF8" stopOpacity="0.16" />
-        <stop offset="100%" stopColor="#6366F1" stopOpacity="0.08" />
-      </linearGradient>
-      <linearGradient id="heroMachineGrad" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stopColor="#0D8A8C" stopOpacity="0.28" />
-        <stop offset="100%" stopColor="#1E3A5F" stopOpacity="0.22" />
-      </linearGradient>
-    </defs>
-    {/* Soft sweeping translucent ribbon backdrop */}
-    <path
-      d="M55 120C82 62 126 20 198 12C258 5 322 14 380 0V120H55Z"
-      fill="url(#heroWaveGrad)"
-    />
-    <path
-      d="M110 120C140 72 195 36 270 30C315 26 352 34 380 24V120H110Z"
-      fill="#0D8A8C"
-      fillOpacity="0.07"
-    />
-    {/* Thread spools */}
-    <g opacity="0.55">
-      <rect x="206" y="42" width="16" height="44" rx="4" fill="#38BDF8" fillOpacity="0.35" stroke="#0D8A8C" strokeOpacity="0.4" />
-      <rect x="202" y="38" width="24" height="5" rx="2" fill="#0D8A8C" fillOpacity="0.35" />
-      <rect x="202" y="85" width="24" height="5" rx="2" fill="#0D8A8C" fillOpacity="0.35" />
-      <rect x="234" y="54" width="14" height="34" rx="3" fill="#0D8A8C" fillOpacity="0.28" stroke="#0D8A8C" strokeOpacity="0.35" />
-      <rect x="231" y="51" width="20" height="4" rx="2" fill="#0E7490" fillOpacity="0.35" />
-      <rect x="231" y="87" width="20" height="4" rx="2" fill="#0E7490" fillOpacity="0.35" />
-    </g>
-    {/* Industrial Sewing Machine silhouette */}
-    <g opacity="0.72">
-      <rect x="256" y="96" width="114" height="14" rx="5" fill="url(#heroMachineGrad)" />
-      <path
-        d="M276 96V64C276 58 281 54 287 54H324V44C324 36 330 30 338 30H352C360 30 366 36 366 44V96H342V68H298V96H276Z"
-        fill="url(#heroMachineGrad)"
-        stroke="#0D8A8C"
-        strokeOpacity="0.35"
-        strokeWidth="1.5"
-      />
-      <rect x="285" y="68" width="4" height="18" rx="2" fill="#0F4C5C" fillOpacity="0.45" />
-      <circle cx="348" cy="48" r="7" fill="#FFFFFF" fillOpacity="0.6" stroke="#0D8A8C" strokeOpacity="0.45" strokeWidth="2" />
-      <circle cx="348" cy="48" r="2.5" fill="#0D8A8C" fillOpacity="0.55" />
-      <path d="M214 38C234 22 266 26 287 52" stroke="#0D8A8C" strokeOpacity="0.35" strokeWidth="1.3" strokeDasharray="3 3" />
-    </g>
-  </svg>
-);
 
 export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOpenImport }) => {
   const [floorFilter, setFloorFilter] = useState('ALL');
@@ -350,9 +296,21 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
 
   return (
     <div className="space-y-5">
-      {/* Hero Header Band with Decorative Sewing Banner & Action Controls */}
-      <div className="relative overflow-hidden rounded-2xl px-1 pb-1 pt-1">
-        <HeroSewingArt />
+      {/* Hero Header Band with Photorealistic Industrial Sewing Banner */}
+      <div className="relative overflow-hidden rounded-2xl px-1 pb-2 pt-1">
+        {/* Photorealistic Sewing Machine Banner blended seamlessly on the right */}
+        <div
+          className="pointer-events-none absolute inset-y-0 right-0 hidden w-[460px] overflow-hidden rounded-r-2xl md:block"
+          aria-hidden="true"
+        >
+          <img
+            src="/hero-sewing-banner.jpg"
+            alt=""
+            className="h-full w-full object-cover object-right opacity-80 mix-blend-multiply"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#ebf3fb] via-[#ebf3fb]/70 to-teal-500/10" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#eff6fc]/65 via-transparent to-[#ebf3fb]/40" />
+        </div>
 
         {/* Top Row: Eyebrow + Title + Subtitle on Left; Import + Live + Role pills on Right */}
         <div className="relative z-10 flex flex-wrap items-start justify-between gap-4">
@@ -373,7 +331,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
               <button
                 type="button"
                 onClick={onOpenImport}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-teal-200/90 bg-white/95 px-3.5 text-xs font-bold text-teal-800 shadow-xs transition hover:bg-teal-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-teal-200/90 bg-white/95 px-3.5 text-xs font-bold text-teal-800 shadow-xs backdrop-blur-xs transition hover:bg-teal-50"
               >
                 <Upload className="h-3.5 w-3.5 text-[#0D8A8C]" />
                 Import Excel/CSV
@@ -382,7 +340,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
 
             <div
               title={isSupabaseConfigured ? 'Connected to live Supabase PostgreSQL' : (supabaseConfigDiagnostic ?? 'Demo Mode')}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-bold shadow-xs ${
+              className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-bold shadow-xs backdrop-blur-xs ${
                 isSupabaseConfigured
                   ? 'border-emerald-200 bg-emerald-50/95 text-emerald-700'
                   : 'border-amber-200 bg-amber-50/95 text-amber-800'
@@ -397,9 +355,10 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
             <button
               type="button"
               onClick={() => onNavigate?.('master')}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-indigo-200/90 bg-[#EEF3FF]/95 px-3.5 text-xs font-bold text-[#3555C8] shadow-xs transition hover:bg-indigo-100/80"
+              className="inline-flex h-9 items-center gap-1 rounded-full border border-indigo-200/90 bg-[#EEF3FF]/95 px-3.5 text-xs font-bold text-[#3555C8] shadow-xs backdrop-blur-xs transition hover:bg-indigo-100/80"
             >
-              Role: {profile.role.toUpperCase()}
+              <span>Role: {profile.role.toUpperCase()}</span>
+              <ChevronDown className="h-3.5 w-3.5 opacity-80" />
             </button>
           </div>
         </div>
@@ -410,7 +369,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
             value={floorFilter}
             onChange={(e) => setFloorFilter(e.target.value)}
             aria-label="Filter by floor"
-            className="h-10 rounded-xl border border-slate-200/90 bg-white px-3.5 pr-8 text-xs font-semibold text-slate-800 shadow-xs focus:border-teal-600 focus:outline-none"
+            className="h-10 rounded-xl border border-slate-200/90 bg-white/95 px-3.5 pr-8 text-xs font-semibold text-slate-800 shadow-xs focus:border-teal-600 focus:outline-none"
           >
             <option value="ALL">All Floors</option>
             {data.floors.map((f) => (
@@ -426,7 +385,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
               value={daysWindow}
               onChange={(e) => setDaysWindow(Number(e.target.value) as 6 | 10 | 14)}
               aria-label="Working days window"
-              className="h-10 rounded-xl border border-slate-200/90 bg-white pl-8 pr-7 text-xs font-semibold text-slate-800 shadow-xs focus:border-teal-600 focus:outline-none"
+              className="h-10 rounded-xl border border-slate-200/90 bg-white/95 pl-8 pr-7 text-xs font-semibold text-slate-800 shadow-xs focus:border-teal-600 focus:outline-none"
             >
               <option value={6}>Last 6 Working Days</option>
               <option value={10}>Last 10 Working Days</option>
@@ -447,7 +406,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
               <button
                 type="button"
                 onClick={() => onNavigate('loading')}
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-4 text-xs font-semibold text-slate-800 shadow-xs transition hover:bg-slate-50"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/95 px-4 text-xs font-semibold text-slate-800 shadow-xs transition hover:bg-slate-50"
               >
                 <Calendar className="h-3.5 w-3.5 text-slate-600" /> Line Gantt
               </button>
@@ -455,7 +414,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
               <button
                 type="button"
                 onClick={() => onNavigate('reports')}
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-4 text-xs font-semibold text-slate-800 shadow-xs transition hover:bg-slate-50"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/95 px-4 text-xs font-semibold text-slate-800 shadow-xs transition hover:bg-slate-50"
               >
                 <BarChart2 className="h-3.5 w-3.5 text-slate-600" /> Reports
               </button>
@@ -464,206 +423,73 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         </div>
       </div>
 
-      {/* 4 Pastel Gradient KPI Cards with Decorative Mini Sparklines */}
+      {/* 4 Pastel Gradient KPI Cards using shared PastelKpiCard */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {/* KPI 1: Good Output Today */}
-        <button
-          type="button"
+        <PastelKpiCard
+          title="Good Output Today"
+          value={`${fmtInt(totals.good)} pcs`}
+          subtitle={
+            totals.dailyCount > 0
+              ? `${totals.dailyCount} daily · ${totals.hourlyCount} hourly slots`
+              : `${todayProd.length} logged hour slots`
+          }
+          icon={<Factory className="h-5 w-5" />}
+          tone="teal"
+          graphic="bars"
           onClick={() => onNavigate?.('floor')}
-          className="mes-card group relative overflow-hidden rounded-2xl border border-teal-100/90 bg-gradient-to-br from-[#E2F6F6] via-[#F2FBFB] to-white p-5 text-left transition hover:-translate-y-0.5 hover:border-teal-300"
-        >
-          {/* Decorative ascending mini bars */}
-          <svg
-            viewBox="0 0 64 46"
-            className="pointer-events-none absolute bottom-3 right-3.5 h-11 w-16 opacity-60"
-            aria-hidden="true"
-          >
-            <rect x="4" y="28" width="9" height="16" rx="2.5" fill="#99DFDD" />
-            <rect x="18" y="20" width="9" height="24" rx="2.5" fill="#81D4D2" />
-            <rect x="32" y="12" width="9" height="32" rx="2.5" fill="#63C7C5" />
-            <rect x="46" y="4" width="9" height="40" rx="2.5" fill="#3FB8B5" />
-          </svg>
+        />
 
-          <div className="relative z-10 flex items-start gap-3.5">
-            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#C3EFEF] text-[#0D8A8C]">
-              <Factory className="h-5 w-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-slate-700">Good Output Today</div>
-              <div className="tnum mt-1 text-[28px] font-extrabold leading-tight text-slate-900">
-                {fmtInt(totals.good)} pcs
-              </div>
-              <div className="mt-1.5 text-[11px] font-medium text-slate-500">
-                {totals.dailyCount > 0
-                  ? `${totals.dailyCount} daily · ${totals.hourlyCount} hourly slots`
-                  : `${todayProd.length} logged hour slots`}
-              </div>
-            </div>
-          </div>
-        </button>
-
-        {/* KPI 2: Net / Gross Efficiency */}
-        <button
-          type="button"
+        <PastelKpiCard
+          title="Net / Gross Efficiency"
+          value={fmtPct(totals.netEff)}
+          badge={{
+            label: totals.netEff >= 65 ? '● On Target' : '▲ Watch',
+            tone: totals.netEff >= 65 ? 'success' : 'warning',
+          }}
+          subtitle={`Gross ${fmtPct(totals.grossEff)} · NPT ${fmtPct(totals.nptPctVal)}`}
+          icon={<Target className="h-5 w-5" />}
+          tone="amber"
+          graphic="wave"
           onClick={() => onNavigate?.('floor')}
-          className="mes-card group relative overflow-hidden rounded-2xl border border-amber-100/90 bg-gradient-to-br from-[#FEF5E2] via-[#FFFBF0] to-white p-5 text-left transition hover:-translate-y-0.5 hover:border-amber-300"
-        >
-          {/* Decorative warm amber wave sparkline */}
-          <svg
-            viewBox="0 0 80 44"
-            className="pointer-events-none absolute bottom-3 right-3 h-11 w-20 opacity-65"
-            aria-hidden="true"
-          >
-            <defs>
-              <linearGradient id="kpiAmberFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.45" />
-                <stop offset="100%" stopColor="#F59E0B" stopOpacity="0.02" />
-              </linearGradient>
-            </defs>
-            <path
-              d="M2 34 C16 28, 22 18, 34 22 C46 26, 56 10, 76 12 L76 42 L2 42 Z"
-              fill="url(#kpiAmberFill)"
-            />
-            <path
-              d="M2 34 C16 28, 22 18, 34 22 C46 26, 56 10, 76 12"
-              fill="none"
-              stroke="#F59E0B"
-              strokeWidth="2"
-              strokeLinecap="round"
-            />
-          </svg>
+        />
 
-          <div className="relative z-10 flex items-start gap-3.5">
-            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#FCE6B9] text-[#B45309]">
-              <Target className="h-5 w-5" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold text-slate-700">Net / Gross Efficiency</div>
-              <div className="tnum mt-1 text-[28px] font-extrabold leading-tight text-slate-900">
-                {fmtPct(totals.netEff)}
-              </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                    totals.netEff >= 65
-                      ? 'bg-emerald-100 text-emerald-700'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  {totals.netEff >= 65 ? '● On Target' : '▲ Watch'}
-                </span>
-                <span className="tnum text-[11px] font-medium text-slate-500">
-                  Gross {fmtPct(totals.grossEff)} · NPT {fmtPct(totals.nptPctVal)}
-                </span>
-              </div>
-            </div>
-          </div>
-        </button>
-
-        {/* KPI 3: Quality (DHU %) */}
-        <button
-          type="button"
+        <PastelKpiCard
+          title="Quality (DHU %)"
+          value={fmtPct(totals.dhu, 2)}
+          badge={{
+            label: totals.dhu <= 5 ? '● Good' : '▲ Alert',
+            tone: totals.dhu <= 5 ? 'success' : 'danger',
+          }}
+          subtitle={`${totals.defects} defects / ${totals.checked} checked`}
+          icon={<ShieldCheck className="h-5 w-5" />}
+          tone="emerald"
+          graphic="wave"
           onClick={() => onNavigate?.('quality')}
-          className="mes-card group relative overflow-hidden rounded-2xl border border-emerald-100/90 bg-gradient-to-br from-[#E5F7ED] via-[#F3FCF7] to-white p-5 text-left transition hover:-translate-y-0.5 hover:border-emerald-300"
-        >
-          {/* Decorative green wave sparkline */}
-          <svg
-            viewBox="0 0 80 44"
-            className="pointer-events-none absolute bottom-3 right-3 h-11 w-20 opacity-65"
-            aria-hidden="true"
-          >
-            <defs>
-              <linearGradient id="kpiGreenFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#10B981" stopOpacity="0.4" />
-                <stop offset="100%" stopColor="#10B981" stopOpacity="0.02" />
-              </linearGradient>
-            </defs>
-            <path
-              d="M2 34 C16 32, 28 24, 42 20 C54 17, 64 12, 76 16 L76 42 L2 42 Z"
-              fill="url(#kpiGreenFill)"
-            />
-            <path
-              d="M2 34 C16 32, 28 24, 42 20 C54 17, 64 12, 76 16"
-              fill="none"
-              stroke="#10B981"
-              strokeWidth="2"
-              strokeLinecap="round"
-            />
-          </svg>
+        />
 
-          <div className="relative z-10 flex items-start gap-3.5">
-            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#C6F0D8] text-[#15803D]">
-              <ShieldCheck className="h-5 w-5" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold text-slate-700">Quality (DHU %)</div>
-              <div className="tnum mt-1 text-[28px] font-extrabold leading-tight text-slate-900">
-                {fmtPct(totals.dhu, 2)}
-              </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                    totals.dhu <= 5
-                      ? 'bg-emerald-100 text-emerald-700'
-                      : 'bg-red-100 text-red-700'
-                  }`}
-                >
-                  {totals.dhu <= 5 ? '● Good' : '▲ Alert'}
-                </span>
-                <span className="tnum text-[11px] font-medium text-slate-500">
-                  {totals.defects} defects / {totals.checked} checked
-                </span>
-              </div>
-            </div>
-          </div>
-        </button>
-
-        {/* KPI 4: Capacity Utilization */}
-        <button
-          type="button"
+        <PastelKpiCard
+          title="Capacity Utilization"
+          value={fmtPct(totals.avgUtil)}
+          badge={{
+            label:
+              capLevel === 'OVERBOOKED'
+                ? '▲ Overbooked'
+                : capLevel === 'HIGH'
+                  ? '● High'
+                  : '● Open',
+            tone:
+              capLevel === 'OVERBOOKED'
+                ? 'danger'
+                : capLevel === 'HIGH'
+                  ? 'warning'
+                  : 'success',
+          }}
+          subtitle={`${floorOrders.length} orders · ${activePlans.length} loaded`}
+          icon={<Layers className="h-5 w-5" />}
+          tone="indigo"
+          graphic="bars"
           onClick={() => onNavigate?.('capacity')}
-          className="mes-card group relative overflow-hidden rounded-2xl border border-indigo-100/90 bg-gradient-to-br from-[#EFEAFE] via-[#F7F5FF] to-white p-5 text-left transition hover:-translate-y-0.5 hover:border-indigo-300"
-        >
-          {/* Decorative ascending lavender mini bars */}
-          <svg
-            viewBox="0 0 64 46"
-            className="pointer-events-none absolute bottom-3 right-3.5 h-11 w-16 opacity-65"
-            aria-hidden="true"
-          >
-            <rect x="4" y="30" width="9" height="14" rx="2.5" fill="#DDD6FE" />
-            <rect x="18" y="22" width="9" height="22" rx="2.5" fill="#C4B5FD" />
-            <rect x="32" y="14" width="9" height="30" rx="2.5" fill="#A78BFA" />
-            <rect x="46" y="6" width="9" height="38" rx="2.5" fill="#8B5CF6" />
-          </svg>
-
-          <div className="relative z-10 flex items-start gap-3.5">
-            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#DDD6FE] text-[#5B21B6]">
-              <Layers className="h-5 w-5" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold text-slate-700">Capacity Utilization</div>
-              <div className="tnum mt-1 text-[28px] font-extrabold leading-tight text-slate-900">
-                {fmtPct(totals.avgUtil)}
-              </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                    capLevel === 'OVERBOOKED'
-                      ? 'bg-red-100 text-red-700'
-                      : capLevel === 'HIGH'
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-emerald-100 text-emerald-700'
-                  }`}
-                >
-                  ● {capLevel === 'OVERBOOKED' ? 'Overbooked' : capLevel === 'HIGH' ? 'High' : 'Open'}
-                </span>
-                <span className="tnum text-[11px] font-medium text-slate-500">
-                  {floorOrders.length} orders · {activePlans.length} loaded
-                </span>
-              </div>
-            </div>
-          </div>
-        </button>
+        />
       </div>
 
       {/* Middle Row: Production Output vs Target Chart (8 cols) + Operational Alerts (4 cols) */}

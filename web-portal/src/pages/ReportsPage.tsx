@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts';
-import { Calendar, ChevronLeft, ChevronRight, Download, Printer } from 'lucide-react';
+import { Calendar, ChevronLeft, ChevronRight, Download, Factory, Printer, ShieldCheck, Target, Users } from 'lucide-react';
 import type { ErpDataset } from '../types/erp';
 import {
   achievementTone,
@@ -30,6 +30,7 @@ import {
 import { downloadCsv } from '../lib/exportCsv';
 import { TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
+import { PastelKpiCard } from '../components/PastelKpiCard';
 import { PrintableReportModal } from '../components/PrintableReportModal';
 
 export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
@@ -116,6 +117,26 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
     () => lineSummary.some((r) => Boolean(r.dailyRow)),
     [lineSummary],
   );
+
+  const reportKpis = useMemo(() => {
+    const totalGood = lineSummary.reduce((s, r) => s + r.good, 0);
+    const totalM = lineSummary.reduce((s, r) => s + r.m, 0);
+    const activeEffRows = lineSummary.filter((r) => r.netEff > 0);
+    const avgNetEff =
+      activeEffRows.length > 0
+        ? activeEffRows.reduce((s, r) => s + r.netEff, 0) / activeEffRows.length
+        : 0;
+    const totalChecked = lineSummary.reduce((s, r) => s + r.checked, 0);
+    const weightedDhu =
+      totalChecked > 0
+        ? lineSummary.reduce((s, r) => s + r.dhu * r.checked, 0) / totalChecked
+        : 0;
+    const weightedRft =
+      totalChecked > 0
+        ? lineSummary.reduce((s, r) => s + r.rft * r.checked, 0) / totalChecked
+        : 0;
+    return { totalGood, totalM, avgNetEff, totalChecked, weightedDhu, weightedRft };
+  }, [lineSummary]);
 
   const paretoData = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -214,6 +235,49 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
         <div className="text-xs text-slate-500">
           Showing logs &amp; QC for <strong className="text-slate-800">{selectedDate}</strong>
         </div>
+      </div>
+
+      {/* Pastel Executive Report KPI Strip */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <PastelKpiCard
+          title="Total Output"
+          value={`${fmtInt(reportKpis.totalGood)} pcs`}
+          subtitle={`${lineSummary.length} active sewing lines`}
+          icon={<Factory className="h-5 w-5" />}
+          tone="teal"
+          graphic="bars"
+        />
+        <PastelKpiCard
+          title="Avg Net Efficiency"
+          value={fmtPct(reportKpis.avgNetEff)}
+          badge={{
+            label: reportKpis.avgNetEff >= 65 ? '● On Target' : '▲ Watch',
+            tone: reportKpis.avgNetEff >= 65 ? 'success' : 'warning',
+          }}
+          icon={<Target className="h-5 w-5" />}
+          tone="amber"
+          graphic="wave"
+        />
+        <PastelKpiCard
+          title="Quality (DHU %)"
+          value={fmtPct(reportKpis.weightedDhu, 2)}
+          badge={{
+            label: reportKpis.weightedDhu <= 5 ? '● Good' : '▲ Alert',
+            tone: reportKpis.weightedDhu <= 5 ? 'success' : 'danger',
+          }}
+          subtitle={`RFT ${fmtPct(reportKpis.weightedRft)} · ${fmtInt(reportKpis.totalChecked)} chk`}
+          icon={<ShieldCheck className="h-5 w-5" />}
+          tone="emerald"
+          graphic="wave"
+        />
+        <PastelKpiCard
+          title="Total Direct Manpower"
+          value={`${fmtInt(reportKpis.totalM)} M`}
+          subtitle="Operators + Helpers combined"
+          icon={<Users className="h-5 w-5" />}
+          tone="indigo"
+          graphic="bars"
+        />
       </div>
 
       {/* Line Efficiency & Quality Table */}

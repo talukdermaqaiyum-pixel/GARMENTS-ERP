@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Cpu,
   Download,
+  Gauge,
   Pencil,
   Plus,
   Search,
@@ -31,6 +32,7 @@ import { computeMachinePoolStatus, fmtInt, fmtPct } from '../lib/ieFormulas';
 import { downloadCsv } from '../lib/exportCsv';
 import { TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
+import { PastelKpiCard } from '../components/PastelKpiCard';
 
 interface Props {
   data: ErpDataset;
@@ -314,73 +316,69 @@ export const MachinePoolPage: React.FC<Props> = ({
 
       {/* KPI Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Sewing Machines Available</span>
-            <Cpu className="h-4 w-4 text-teal-600" />
-          </div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
-            {fmtInt(kpis.availMachines)}{' '}
-            <span className="text-sm font-semibold text-slate-400">/ {fmtInt(kpis.totalMachines)}</span>
-          </div>
-          <div className="mt-1 text-[11px] text-amber-700">
-            {kpis.maintMachines} unit(s) in maintenance
-          </div>
-        </div>
+        <PastelKpiCard
+          title="Sewing Machines Available"
+          value={`${fmtInt(kpis.availMachines)} / ${fmtInt(kpis.totalMachines)}`}
+          subtitle={`${kpis.maintMachines} unit(s) in maintenance`}
+          icon={<Cpu className="h-5 w-5" />}
+          tone="teal"
+          graphic="bars"
+        />
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Folders &amp; Attachments</span>
-            <Wrench className="h-4 w-4 text-indigo-600" />
-          </div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
-            {fmtInt(kpis.availFolders)}{' '}
-            <span className="text-sm font-semibold text-slate-400">/ {fmtInt(kpis.totalFolders)}</span>
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">IE Folder Crib &amp; Line Guides</div>
-        </div>
+        <PastelKpiCard
+          title="Folders & Attachments"
+          value={`${fmtInt(kpis.availFolders)} / ${fmtInt(kpis.totalFolders)}`}
+          subtitle="IE Folder Crib & Line Guides"
+          icon={<Wrench className="h-5 w-5" />}
+          tone="indigo"
+          graphic="bars"
+        />
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Active Shortages</span>
-            {kpis.shortageCount > 0 ? (
-              <AlertTriangle className="h-4 w-4 text-red-600" />
+        <PastelKpiCard
+          title="Active Shortages"
+          value={kpis.shortageCount}
+          badge={
+            kpis.shortageCount > 0
+              ? { label: '▲ Shortage', tone: 'danger' }
+              : { label: '● Covered', tone: 'success' }
+          }
+          subtitle={
+            kpis.shortageCount > 0
+              ? 'Exceeding available stock'
+              : 'All lines fully covered'
+          }
+          icon={
+            kpis.shortageCount > 0 ? (
+              <AlertTriangle className="h-5 w-5" />
             ) : (
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-            )}
-          </div>
-          <div
-            className={`tnum mt-2 text-2xl font-extrabold ${
-              kpis.shortageCount > 0 ? 'text-red-600' : 'text-emerald-700'
-            }`}
-          >
-            {kpis.shortageCount}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            {kpis.shortageCount > 0
-              ? 'Items exceeding available stock'
-              : 'All lines fully covered'}
-          </div>
-        </div>
+              <CheckCircle2 className="h-5 w-5" />
+            )
+          }
+          tone="emerald"
+          graphic="wave"
+        />
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-xs font-semibold text-slate-500">Machine Fleet Utilization</div>
-          <div className="tnum mt-2 text-2xl font-extrabold text-slate-900">
-            {fmtPct(kpis.fleetUtil)}
-          </div>
-          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-            <div
-              className={`h-full rounded-full ${
-                kpis.fleetUtil > 100
-                  ? 'bg-red-500'
-                  : kpis.fleetUtil >= 85
-                    ? 'bg-amber-500'
-                    : 'bg-teal-600'
-              }`}
-              style={{ width: `${Math.min(100, kpis.fleetUtil)}%` }}
-            />
-          </div>
-        </div>
+        <PastelKpiCard
+          title="Machine Fleet Utilization"
+          value={fmtPct(kpis.fleetUtil)}
+          badge={{
+            label:
+              kpis.fleetUtil > 100
+                ? '▲ Over'
+                : kpis.fleetUtil >= 85
+                  ? '● Tight'
+                  : '● Healthy',
+            tone:
+              kpis.fleetUtil > 100
+                ? 'danger'
+                : kpis.fleetUtil >= 85
+                  ? 'warning'
+                  : 'success',
+          }}
+          icon={<Gauge className="h-5 w-5" />}
+          tone="amber"
+          graphic="wave"
+        />
       </div>
 
       {/* Availability vs Demand Chart */}
