@@ -198,6 +198,8 @@ object IeFormulaEngine {
         val plannedPcs: Int,
         val cumulativePcs: Int,
         val netCapacityMin: Double,
+        val feedingUsedMin: Double = 0.0,
+        val availableMin: Double = 0.0,
     )
 
     data class RampUpResult(
@@ -205,6 +207,7 @@ object IeFormulaEngine {
         val projectedEndDateIso: String,
         val effectiveNetCapacityMin: Double,
         val schedule: List<RampUpDay>,
+        val feedingTimeMinDeducted: Double = 0.0,
     )
 
     /** Parses CSV learning curve like "40,60,80,100". Defaults to [40, 60, 80, 100]. */
@@ -219,6 +222,7 @@ object IeFormulaEngine {
      * Projects daily production with learning-curve ramp-up, skipping Fridays & holidays.
      * Supports full TRD vector: order 10,000, M=35, 10h, 70% eff, SMV 18, [40,60,80,100]
      * -> 326, 490, 653, then 816/day -> 14 working days.
+     * Optionally deducts Day-1 line feeding / COT time (spilling over cleanly if > 1 shift).
      */
     fun calculateRampUp(
         orderQty: Int,
@@ -229,12 +233,15 @@ object IeFormulaEngine {
         learningCurve: List<Int> = DEFAULT_LEARNING_CURVE,
         startDateIso: String = ErpDate.today(),
         holidays: Set<String> = emptySet(),
+        feedingTimeMin: Double = 0.0,
     ): RampUpResult {
         if (orderQty <= 0 || manpower <= 0 || workingHours <= 0.0 || targetEffPct <= 0.0 || smvMin <= 0.0) {
-            return RampUpResult(0, startDateIso, 0.0, emptyList())
+            return RampUpResult(0, startDateIso, 0.0, emptyList(), 0.0)
         }
         val curve = if (learningCurve.isNotEmpty()) learningCurve else DEFAULT_LEARNING_CURVE
-        val baseCap = netDailyCapacity(manpower, workingHours, targetEffPct)
+        val dayShiftMin = shiftMinutesFromHours(workingHours)
+        var pendingFeedingMin = feedingTimeMin.coerceAtLeast(0.0)
+        var totalFeedingDeducted = 0.0
 
         val days = mutableListOf<RampUpDay>()
         var cumulative = 0
@@ -247,11 +254,19 @@ object IeFormulaEngine {
             if (ErpDate.isWorkingDay(currentDate, holidays)) {
                 workDay++
                 val curvePct = curve.getOrElse(workDay - 1) { curve.last() }
-                val target = dailyTarget(manpower, workingHours, targetEffPct, curvePct.toDouble(), smvMin)
-                if (target <= 0) break
+                val feedingUsedMin = dayShiftMin.coerceAtMost(pendingFeedingMin)
+                pendingFeedingMin -= feedingUsedMin
+                totalFeedingDeducted += feedingUsedMin
+                val availableMin = (dayShiftMin - feedingUsedMin).coerceAtLeast(0.0)
+                val target = if (availableMin > 0.0) {
+                    dailyTargetFromMinutes(manpower, availableMin, targetEffPct, smvMin, curvePct.toDouble())
+                } else {
+                    0
+                }
+                if (target <= 0 && pendingFeedingMin <= 0.0 && feedingUsedMin <= 0.0) break
                 val dayOutput = target.coerceAtMost(orderQty - cumulative)
                 cumulative += dayOutput
-                val effCap = baseCap * (curvePct / 100.0)
+                val effCap = netDailyCapacityFromMinutes(manpower, availableMin, targetEffPct) * (curvePct / 100.0)
                 totalCapMin += effCap
                 days.add(
                     RampUpDay(
@@ -261,6 +276,8 @@ object IeFormulaEngine {
                         plannedPcs = target,
                         cumulativePcs = cumulative,
                         netCapacityMin = effCap,
+                        feedingUsedMin = feedingUsedMin,
+                        availableMin = availableMin,
                     )
                 )
             }
@@ -276,6 +293,7 @@ object IeFormulaEngine {
             projectedEndDateIso = endDate,
             effectiveNetCapacityMin = totalCapMin,
             schedule = days,
+            feedingTimeMinDeducted = totalFeedingDeducted,
         )
     }
 
@@ -879,6 +897,7 @@ object IeFormulaEngine {
         val targetEffPct: Double,
         val shiftHours: Double,
         val learningCurve: List<Int>,
+        val feedingTimeMin: Double = 0.0,
     )
 
     data class MonthOrderBooking(
@@ -955,6 +974,7 @@ object IeFormulaEngine {
                 learningCurve = plan.learningCurve,
                 startDateIso = plan.startDateIso,
                 holidays = holidays,
+                feedingTimeMin = plan.feedingTimeMin,
             )
 
             data class Agg(var first: String, var last: String, var days: Int, var pcs: Int, var hrs: Double)

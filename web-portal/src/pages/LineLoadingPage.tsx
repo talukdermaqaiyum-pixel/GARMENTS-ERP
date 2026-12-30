@@ -10,6 +10,7 @@ import {
   directManpower,
   findOverlappingPlans,
   fmtInt,
+  fmtNum,
   fmtPct,
   isRepeatStyleWithin6Weeks,
   isWorkingDayIso,
@@ -246,8 +247,9 @@ export const LineLoadingPage: React.FC<Props> = ({
       learningCurve: activeLadder,
       startDate: firstDayInfo.effectiveStartIso,
       holidays: holidaySet,
+      feedingTimeMin: feedingMin,
     });
-  }, [selectedLine, selectedShift, selectedStd, qty, peakEff, activeLadder, firstDayInfo.effectiveStartIso, holidaySet]);
+  }, [selectedLine, selectedShift, selectedStd, qty, peakEff, activeLadder, firstDayInfo.effectiveStartIso, holidaySet, feedingMin]);
 
   const capacityBeforeExFactory = useMemo(() => {
     if (!selectedLine || !selectedShift || !selectedStd || !selectedOrder) return 0;
@@ -259,8 +261,9 @@ export const LineLoadingPage: React.FC<Props> = ({
       targetEffPct: peakEff,
       learningCurve: activeLadder,
       holidays: holidaySet,
+      feedingTimeMin: feedingMin,
     });
-  }, [selectedLine, selectedShift, selectedStd, selectedOrder, firstDayInfo.effectiveStartIso, peakEff, activeLadder, holidaySet]);
+  }, [selectedLine, selectedShift, selectedStd, selectedOrder, firstDayInfo.effectiveStartIso, peakEff, activeLadder, holidaySet, feedingMin]);
 
   const previewUtil = useMemo(() => {
     if (!selectedStd || !previewRamp) return 0;
@@ -863,7 +866,8 @@ export const LineLoadingPage: React.FC<Props> = ({
                 )}
                 {previewRamp && (
                   <span className="ml-2 text-emerald-300">
-                    · {previewRamp.workingDaysRequired} wd (Ends {previewRamp.projectedEndDate}, Day 1: {fmtInt(previewRamp.schedule[0]?.plannedPcs ?? 0)} pcs)
+                    · {previewRamp.workingDaysRequired} wd (Ends {previewRamp.projectedEndDate}, Day 1: {fmtInt(previewRamp.schedule[0]?.plannedPcs ?? 0)} pcs
+                    {feedingMin > 0 ? ` · net ${fmtNum((previewRamp.schedule[0]?.availableMin ?? 0) / 60, 1)}h after ${feedingMin}m COT` : ''})
                   </span>
                 )}
               </div>

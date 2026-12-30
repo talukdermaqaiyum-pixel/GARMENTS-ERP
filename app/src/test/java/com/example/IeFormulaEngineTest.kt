@@ -515,4 +515,67 @@ class IeFormulaEngineTest {
         )
         assertEquals(null, delInputOk)
     }
+
+    @Test
+    fun testGap2_feedingTimeDeductedFromDay1() {
+        val curve = listOf(50, 70, 80, 100)
+        // 1. Zero feeding leaves Day-1 unchanged: 35M * 600m * 0.55 * 0.50 / 18 = 320 pcs
+        val noFeed = IeFormulaEngine.calculateRampUp(
+            orderQty = 10_000,
+            manpower = 35,
+            workingHours = 10.0,
+            targetEffPct = 55.0,
+            smvMin = 18.0,
+            learningCurve = curve,
+            startDateIso = "2026-12-28",
+            holidays = emptySet(),
+            feedingTimeMin = 0.0,
+        )
+        assertEquals(320, noFeed.schedule[0].plannedPcs)
+        assertEquals(600.0, noFeed.schedule[0].availableMin, 0.01)
+        assertEquals(449, noFeed.schedule[1].plannedPcs)
+
+        // 2. 360 min COT (SMV 18 * 20): Day 1 gets 240 min -> floor(35 * 240 * 0.55 * 0.50 / 18) = 128 pcs
+        val withFeed = IeFormulaEngine.calculateRampUp(
+            orderQty = 10_000,
+            manpower = 35,
+            workingHours = 10.0,
+            targetEffPct = 55.0,
+            smvMin = 18.0,
+            learningCurve = curve,
+            startDateIso = "2026-12-28",
+            holidays = emptySet(),
+            feedingTimeMin = 360.0,
+        )
+        assertEquals(360.0, withFeed.feedingTimeMinDeducted, 0.01)
+        assertEquals(360.0, withFeed.schedule[0].feedingUsedMin, 0.01)
+        assertEquals(240.0, withFeed.schedule[0].availableMin, 0.01)
+        assertEquals(128, withFeed.schedule[0].plannedPcs)
+        assertEquals(0.0, withFeed.schedule[1].feedingUsedMin, 0.01)
+        assertEquals(600.0, withFeed.schedule[1].availableMin, 0.01)
+        assertEquals(449, withFeed.schedule[1].plannedPcs)
+
+        // 3. Spillover when feeding > shift length: 8h (480 min) shift with 528 min COT
+        val spill = IeFormulaEngine.calculateRampUp(
+            orderQty = 5_000,
+            manpower = 40,
+            workingHours = 8.0,
+            targetEffPct = 50.0,
+            smvMin = 22.0,
+            learningCurve = listOf(40, 60, 80, 100),
+            startDateIso = "2026-12-28",
+            holidays = emptySet(),
+            feedingTimeMin = 528.0,
+        )
+        assertEquals(528.0, spill.feedingTimeMinDeducted, 0.01)
+        assertEquals(480.0, spill.schedule[0].feedingUsedMin, 0.01)
+        assertEquals(0.0, spill.schedule[0].availableMin, 0.01)
+        assertEquals(0, spill.schedule[0].plannedPcs)
+        assertEquals(48.0, spill.schedule[1].feedingUsedMin, 0.01)
+        assertEquals(432.0, spill.schedule[1].availableMin, 0.01)
+        assertTrue(spill.schedule[1].plannedPcs > 0)
+        assertEquals(0.0, spill.schedule[2].feedingUsedMin, 0.01)
+        assertEquals(480.0, spill.schedule[2].availableMin, 0.01)
+    }
 }
+

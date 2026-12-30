@@ -146,6 +146,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         targetEffPct: peakPlanEffByTier(ord.complexity, smv),
         learningCurve: ladder,
         holidays: holidaySet,
+        feedingTimeMin: p.feeding_time_min ?? 0,
       });
       totalReqMin += req;
       totalCapMin += cap > 0 ? cap : (p.utilization_pct > 0 ? req / (p.utilization_pct / 100) : 0);
@@ -204,6 +205,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         learningCurve: standardPlanningLadder(smv, Boolean(p.is_repeat_style)),
         startDate: p.start_date,
         holidays: holidaySet,
+        feedingTimeMin: p.feeding_time_min ?? 0,
       });
       let prevCum = 0;
       ramp.schedule.forEach((row) => {

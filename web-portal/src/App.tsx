@@ -1061,6 +1061,7 @@ export default function App() {
       const qty = overrideOrderQty !== undefined && prev.plans.filter((x) => x.order_style_id === orderId).length === 1
         ? overrideOrderQty
         : pl.qty;
+      const feedingMin = Math.round(lineFeedingTimeMinutes(smv, pl.changeover_type === 'EASY_TO_CRITICAL'));
       const ramp = calculateRampUp({
         orderQty: qty,
         manpower,
@@ -1070,6 +1071,7 @@ export default function App() {
         learningCurve: ladder,
         startDate: pl.start_date,
         holidays: holidaySet,
+        feedingTimeMin: feedingMin,
       });
       const availBeforeEx = planCapacityBeforeExFactoryMin({
         startDate: pl.start_date,
@@ -1079,6 +1081,7 @@ export default function App() {
         targetEffPct: eff,
         learningCurve: ladder,
         holidays: holidaySet,
+        feedingTimeMin: feedingMin,
       });
       const denom = availBeforeEx > 0 ? availBeforeEx : ramp.effectiveNetCapacityMin;
       return {
@@ -1086,7 +1089,7 @@ export default function App() {
         qty,
         projected_end: ramp.projectedEndDate,
         utilization_pct: capacityUtilizationPct(requiredMinutes(qty, smv), denom),
-        feeding_time_min: Math.round(lineFeedingTimeMinutes(smv, pl.changeover_type === 'EASY_TO_CRITICAL')),
+        feeding_time_min: feedingMin,
       };
     });
   };

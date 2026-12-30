@@ -79,6 +79,7 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
           learningCurve: ladder,
           startDate: plan.start_date,
           holidays: holidaySet,
+          feedingTimeMin: plan.feeding_time_min ?? 0,
         });
 
         // Production entries linked to this line & order

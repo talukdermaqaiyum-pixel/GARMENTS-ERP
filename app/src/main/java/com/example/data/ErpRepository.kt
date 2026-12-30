@@ -685,10 +685,10 @@ class ErpRepository(private val db: GarmentsDatabase) {
 
         // Line Loading Plans (computed through IeFormulaEngine!)
         val holidaySet = setOf(ErpDate.addDays(today, 9), ErpDate.addDays(today, 22))
-        val p1Ramp = IeFormulaEngine.calculateRampUp(o1.qty, lineA.totalManpower, dayOtShift.netHours, s1.targetEffPct, s1.smv, IeFormulaEngine.parseLearningCurve(s1.learningCurveCsv), ErpDate.addDays(today, -3), holidaySet)
-        val p2Ramp = IeFormulaEngine.calculateRampUp(o2.qty, lineB.totalManpower, dayOtShift.netHours, s2.targetEffPct, s2.smv, IeFormulaEngine.parseLearningCurve(s2.learningCurveCsv), today, holidaySet)
-        val p3Ramp = IeFormulaEngine.calculateRampUp(o3.qty, lineC.totalManpower, dayOtShift.netHours, s3.targetEffPct, s3.smv, IeFormulaEngine.parseLearningCurve(s3.learningCurveCsv), ErpDate.addDays(today, -2), holidaySet)
-        val p4Ramp = IeFormulaEngine.calculateRampUp(o4.qty, lineD.totalManpower, dayShift.netHours, s4.targetEffPct, s4.smv, IeFormulaEngine.parseLearningCurve(s4.learningCurveCsv), ErpDate.addDays(today, 2), holidaySet)
+        val p1Ramp = IeFormulaEngine.calculateRampUp(o1.qty, lineA.totalManpower, dayOtShift.netHours, s1.targetEffPct, s1.smv, IeFormulaEngine.parseLearningCurve(s1.learningCurveCsv), ErpDate.addDays(today, -3), holidaySet, s1.cotMin.toDouble())
+        val p2Ramp = IeFormulaEngine.calculateRampUp(o2.qty, lineB.totalManpower, dayOtShift.netHours, s2.targetEffPct, s2.smv, IeFormulaEngine.parseLearningCurve(s2.learningCurveCsv), today, holidaySet, s2.cotMin.toDouble())
+        val p3Ramp = IeFormulaEngine.calculateRampUp(o3.qty, lineC.totalManpower, dayOtShift.netHours, s3.targetEffPct, s3.smv, IeFormulaEngine.parseLearningCurve(s3.learningCurveCsv), ErpDate.addDays(today, -2), holidaySet, s3.cotMin.toDouble())
+        val p4Ramp = IeFormulaEngine.calculateRampUp(o4.qty, lineD.totalManpower, dayShift.netHours, s4.targetEffPct, s4.smv, IeFormulaEngine.parseLearningCurve(s4.learningCurveCsv), ErpDate.addDays(today, 2), holidaySet, s4.cotMin.toDouble())
 
         planning.insertPlan(LineLoadingPlanEntity("plan-1", lineA.id, "A", o1.id, o1.styleId, s1.id, dayOtShift.id, ErpDate.addDays(today, -3), o1.qty, p1Ramp.projectedEndDateIso, s1.cotMin, 87.5))
         planning.insertPlan(LineLoadingPlanEntity("plan-2", lineB.id, "B", o2.id, o2.styleId, s2.id, dayOtShift.id, today, o2.qty, p2Ramp.projectedEndDateIso, s2.cotMin, 102.0))

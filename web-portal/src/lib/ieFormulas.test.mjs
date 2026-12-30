@@ -442,6 +442,50 @@ test('Gap 1 Hard Gate: Line Input -> Sewing Output link (CUTTING >= INPUT >= SEW
   assert.equal(validateInputEdit({ nextInput: 600, prevInput: 300, cut: 1000, sew: 500 }), 'OK');
 });
 
+test('Gap 2: Day-1 Line Feeding / COT time deduction (with multi-shift spillover)', () => {
+  const simulateRamp = ({ orderQty, manpower, hours, effPct, smv, curve, feedingMin = 0 }) => {
+    const dayShiftMin = hours * 60;
+    let pending = Math.max(0, feedingMin);
+    let cum = 0;
+    let day = 0;
+    const sched = [];
+    while (cum < orderQty && day < 200) {
+      day++;
+      const curvePct = curve[day - 1] ?? curve[curve.length - 1];
+      const used = Math.min(dayShiftMin, pending);
+      pending -= used;
+      const avail = Math.max(0, dayShiftMin - used);
+      const planned = avail > 0 ? Math.floor(((manpower * avail * effPct) / 100) * (curvePct / 100) / smv + EPS) : 0;
+      if (planned <= 0 && pending <= 0 && used <= 0) break;
+      cum += Math.min(planned, orderQty - cum);
+      sched.push({ day, used, avail, planned, cum });
+    }
+    return sched;
+  };
 
+  // 1. No feeding (0 min) keeps standard Day-1 target unchanged: 35M, 10h, 55%, SMV 18, curve [50,70,80,100] -> 320 pcs
+  const noFeed = simulateRamp({ orderQty: 10000, manpower: 35, hours: 10, effPct: 55, smv: 18, curve: [50, 70, 80, 100], feedingMin: 0 });
+  assert.equal(noFeed[0].planned, 320);
+  assert.equal(noFeed[0].avail, 600);
+  assert.equal(noFeed[1].planned, 449);
 
+  // 2. Feeding 360 min (SMV 18 * 20): Day 1 gets 240 min -> floor(35 * 240 * 0.55 * 0.50 / 18) = 128 pcs; Day 2 gets full 600 min -> 449 pcs
+  const withFeed = simulateRamp({ orderQty: 10000, manpower: 35, hours: 10, effPct: 55, smv: 18, curve: [50, 70, 80, 100], feedingMin: 360 });
+  assert.equal(withFeed[0].used, 360);
+  assert.equal(withFeed[0].avail, 240);
+  assert.equal(withFeed[0].planned, 128);
+  assert.equal(withFeed[1].used, 0);
+  assert.equal(withFeed[1].avail, 600);
+  assert.equal(withFeed[1].planned, 449);
 
+  // 3. Spillover when feeding > shift length: 8h (480 min) shift with 528 min Easy->Critical COT (SMV 22 * 20 * 1.2)
+  const spill = simulateRamp({ orderQty: 5000, manpower: 40, hours: 8, effPct: 50, smv: 22, curve: [40, 60, 80, 100], feedingMin: 528 });
+  assert.equal(spill[0].used, 480);
+  assert.equal(spill[0].avail, 0);
+  assert.equal(spill[0].planned, 0);
+  assert.equal(spill[1].used, 48);
+  assert.equal(spill[1].avail, 432);
+  assert.ok(spill[1].planned > 0);
+  assert.equal(spill[2].used, 0);
+  assert.equal(spill[2].avail, 480);
+});

@@ -119,6 +119,7 @@ fun CapacityScreen(
                 targetEffPct = tierEff,
                 shiftHours = planShiftHrs,
                 learningCurve = ladder,
+                feedingTimeMin = pl.cotMin.toDouble(),
             )
         }
 
@@ -192,8 +193,19 @@ fun CapacityScreen(
     val utilPct = IeFormulaEngine.capacityUtilizationPct(requiredMin, windowCapMin)
     val capStatus = IeFormulaEngine.capacityStatus(utilPct)
 
-    val rampUp = remember(qty, m, hrs, eff, smvVal, curve, state.selectedDateIso, state.holidayDates) {
-        IeFormulaEngine.calculateRampUp(qty, m, hrs, eff, smvVal, curve, state.selectedDateIso, state.holidayDates)
+    val simFeedingMin = remember(smvVal) { IeFormulaEngine.lineFeedingTimeMinutes(smvVal) }
+    val rampUp = remember(qty, m, hrs, eff, smvVal, curve, state.selectedDateIso, state.holidayDates, simFeedingMin) {
+        IeFormulaEngine.calculateRampUp(
+            orderQty = qty,
+            manpower = m,
+            workingHours = hrs,
+            targetEffPct = eff,
+            smvMin = smvVal,
+            learningCurve = curve,
+            startDateIso = state.selectedDateIso,
+            holidays = state.holidayDates,
+            feedingTimeMin = simFeedingMin,
+        )
     }
 
     Column(
@@ -453,7 +465,8 @@ fun CapacityScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                "Effective net capacity (with curve): ${FormatUtils.doubleComma(rampUp.effectiveNetCapacityMin)} min",
+                                "Effective net capacity (with curve): ${FormatUtils.doubleComma(rampUp.effectiveNetCapacityMin)} min" +
+                                    if (simFeedingMin > 0.0) " · Day-1 COT deducted: ${FormatUtils.intComma(rampUp.feedingTimeMinDeducted.toInt())} min" else "",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFFC2DBE0),
                             )

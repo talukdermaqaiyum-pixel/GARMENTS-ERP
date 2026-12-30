@@ -373,7 +373,16 @@ export interface RampUpResult {
   workingDaysRequired: number;
   projectedEndDate: string;
   effectiveNetCapacityMin: number;
-  schedule: Array<{ day: number; date: string; curvePct: number; plannedPcs: number; cumulative: number }>;
+  feedingTimeMinDeducted?: number;
+  schedule: Array<{
+    day: number;
+    date: string;
+    curvePct: number;
+    plannedPcs: number;
+    cumulative: number;
+    feedingUsedMin?: number;
+    availableMin?: number;
+  }>;
 }
 
 export function calculateRampUp(params: {
@@ -385,13 +394,22 @@ export function calculateRampUp(params: {
   learningCurve?: number[];
   startDate: string;
   holidays: Set<string>;
+  feedingTimeMin?: number;
 }): RampUpResult {
   const { orderQty, manpower, workingHours, targetEffPct, smvMin, startDate, holidays } = params;
   const curve = params.learningCurve?.length ? params.learningCurve : DEFAULT_LEARNING_CURVE;
   if (orderQty <= 0 || manpower <= 0 || workingHours <= 0 || targetEffPct <= 0 || smvMin <= 0) {
-    return { workingDaysRequired: 0, projectedEndDate: startDate, effectiveNetCapacityMin: 0, schedule: [] };
+    return {
+      workingDaysRequired: 0,
+      projectedEndDate: startDate,
+      effectiveNetCapacityMin: 0,
+      feedingTimeMinDeducted: 0,
+      schedule: [],
+    };
   }
-  const baseCap = netDailyCapacity(manpower, workingHours, targetEffPct);
+  const dayShiftMin = shiftMinutesFromHours(workingHours);
+  let pendingFeedingMin = Math.max(0, params.feedingTimeMin ?? 0);
+  let totalFeedingDeducted = 0;
   const schedule: RampUpResult['schedule'] = [];
   let cumulative = 0;
   let workDay = 0;
@@ -403,11 +421,27 @@ export function calculateRampUp(params: {
     if (isWorkingDayIso(current, holidays)) {
       workDay++;
       const curvePct = curve[workDay - 1] ?? curve[curve.length - 1];
-      const planned = dailyTarget(manpower, workingHours, targetEffPct, curvePct, smvMin);
-      if (planned <= 0) break;
+      const feedingUsedMin = Math.min(dayShiftMin, pendingFeedingMin);
+      pendingFeedingMin -= feedingUsedMin;
+      totalFeedingDeducted += feedingUsedMin;
+      const availableMin = Math.max(0, dayShiftMin - feedingUsedMin);
+      const planned =
+        availableMin > 0
+          ? dailyTargetFromMinutes(manpower, availableMin, targetEffPct, smvMin, curvePct)
+          : 0;
+      if (planned <= 0 && pendingFeedingMin <= 0 && feedingUsedMin <= 0) break;
+      const dayCapMin = (netDailyCapacityFromMinutes(manpower, availableMin, targetEffPct) * curvePct) / 100;
       cumulative += Math.min(planned, orderQty - cumulative);
-      totalCapMin += (baseCap * curvePct) / 100;
-      schedule.push({ day: workDay, date: current, curvePct, plannedPcs: planned, cumulative });
+      totalCapMin += dayCapMin;
+      schedule.push({
+        day: workDay,
+        date: current,
+        curvePct,
+        plannedPcs: planned,
+        cumulative,
+        feedingUsedMin,
+        availableMin,
+      });
     }
     if (cumulative < orderQty) current = addDaysIso(current, 1);
     guard++;
@@ -417,6 +451,7 @@ export function calculateRampUp(params: {
     workingDaysRequired: workDay,
     projectedEndDate: schedule[schedule.length - 1]?.date ?? startDate,
     effectiveNetCapacityMin: totalCapMin,
+    feedingTimeMinDeducted: totalFeedingDeducted,
     schedule,
   };
 }
@@ -447,11 +482,13 @@ export function planCapacityBeforeExFactoryMin(params: {
   targetEffPct: number;
   learningCurve?: number[];
   holidays: Set<string>;
+  feedingTimeMin?: number;
 }): number {
   const { startDate, exFactory, manpower, workingHours, targetEffPct, holidays } = params;
   if (exFactory < startDate || manpower <= 0 || workingHours <= 0 || targetEffPct <= 0) return 0;
   const curve = params.learningCurve?.length ? params.learningCurve : DEFAULT_LEARNING_CURVE;
-  const baseCap = netDailyCapacity(manpower, workingHours, targetEffPct);
+  const dayShiftMin = shiftMinutesFromHours(workingHours);
+  let pendingFeedingMin = Math.max(0, params.feedingTimeMin ?? 0);
 
   let cur = startDate;
   let workDay = 0;
@@ -462,7 +499,10 @@ export function planCapacityBeforeExFactoryMin(params: {
     if (isWorkingDayIso(cur, holidays)) {
       workDay++;
       const curvePct = curve[workDay - 1] ?? curve[curve.length - 1];
-      totalCapMin += (baseCap * curvePct) / 100;
+      const feedingUsedMin = Math.min(dayShiftMin, pendingFeedingMin);
+      pendingFeedingMin -= feedingUsedMin;
+      const availableMin = Math.max(0, dayShiftMin - feedingUsedMin);
+      totalCapMin += (netDailyCapacityFromMinutes(manpower, availableMin, targetEffPct) * curvePct) / 100;
     }
     cur = addDaysIso(cur, 1);
     guard++;
@@ -1055,6 +1095,7 @@ export interface CapacityPlanInput {
   targetEffPct: number;
   shiftHours: number;
   learningCurve: number[];
+  feedingTimeMin?: number;
 }
 
 export interface MonthOrderBooking {
@@ -1134,6 +1175,7 @@ export function computeMonthlyFactoryCapacity(params: {
       learningCurve: plan.learningCurve,
       startDate: plan.startDateIso,
       holidays: params.holidays,
+      feedingTimeMin: plan.feedingTimeMin ?? 0,
     });
 
     // Group day-by-day planned sewing output into calendar months (YYYY-MM)

@@ -131,10 +131,15 @@ export function buildSeedDataset(): ErpDataset {
     { id: 'ob-22', standard_id: 'std-4', seq: 3, name: 'Side Seam, Hem & Trim', machine: 'Flatlock', smv: 3.50, workers: 15, is_critical: false },
   ];
 
-  const r1 = calculateRampUp({ orderQty: 10000, manpower: 35, workingHours: 10, targetEffPct: standards[0].target_eff, smvMin: 18, learningCurve: standards[0].learning_curve, startDate: addDaysIso(TODAY_ISO, -3), holidays: holidaySet });
-  const r2 = calculateRampUp({ orderQty: 12500, manpower: 40, workingHours: 10, targetEffPct: standards[1].target_eff, smvMin: 22, learningCurve: standards[1].learning_curve, startDate: TODAY_ISO, holidays: holidaySet });
-  const r3 = calculateRampUp({ orderQty: 14000, manpower: 42, workingHours: 10, targetEffPct: standards[2].target_eff, smvMin: 12, learningCurve: standards[2].learning_curve, startDate: addDaysIso(TODAY_ISO, -2), holidays: holidaySet });
-  const r4 = calculateRampUp({ orderQty: 8500, manpower: 38, workingHours: 8, targetEffPct: standards[3].target_eff, smvMin: 9.5, learningCurve: standards[3].learning_curve, startDate: addDaysIso(TODAY_ISO, 2), holidays: holidaySet });
+  const f1 = Math.round(lineFeedingTimeMinutes(18, false));
+  const f2 = Math.round(lineFeedingTimeMinutes(22, true));
+  const f3 = Math.round(lineFeedingTimeMinutes(12, false));
+  const f4 = Math.round(lineFeedingTimeMinutes(9.5, false));
+
+  const r1 = calculateRampUp({ orderQty: 10000, manpower: 35, workingHours: 10, targetEffPct: standards[0].target_eff, smvMin: 18, learningCurve: standards[0].learning_curve, startDate: addDaysIso(TODAY_ISO, -3), holidays: holidaySet, feedingTimeMin: f1 });
+  const r2 = calculateRampUp({ orderQty: 12500, manpower: 40, workingHours: 10, targetEffPct: standards[1].target_eff, smvMin: 22, learningCurve: standards[1].learning_curve, startDate: TODAY_ISO, holidays: holidaySet, feedingTimeMin: f2 });
+  const r3 = calculateRampUp({ orderQty: 14000, manpower: 42, workingHours: 10, targetEffPct: standards[2].target_eff, smvMin: 12, learningCurve: standards[2].learning_curve, startDate: addDaysIso(TODAY_ISO, -2), holidays: holidaySet, feedingTimeMin: f3 });
+  const r4 = calculateRampUp({ orderQty: 8500, manpower: 38, workingHours: 8, targetEffPct: standards[3].target_eff, smvMin: 9.5, learningCurve: standards[3].learning_curve, startDate: addDaysIso(TODAY_ISO, 2), holidays: holidaySet, feedingTimeMin: f4 });
 
   const calcUtil = (
     orderQty: number,
@@ -146,6 +151,7 @@ export function buildSeedDataset(): ErpDataset {
     effPct: number,
     curve: number[],
     fallbackCap: number,
+    feedingTimeMin: number,
   ) => {
     const req = requiredMinutes(orderQty, smv);
     const cap = planCapacityBeforeExFactoryMin({
@@ -156,6 +162,7 @@ export function buildSeedDataset(): ErpDataset {
       targetEffPct: effPct,
       learningCurve: curve,
       holidays: holidaySet,
+      feedingTimeMin,
     });
     return Number(capacityUtilizationPct(req, cap > 0 ? cap : fallbackCap).toFixed(2));
   };
@@ -169,26 +176,26 @@ export function buildSeedDataset(): ErpDataset {
     {
       id: 'plan-1', line_id: 'line-a', order_style_id: 'ord-1', standard_id: 'std-1', shift_id: 'shift-ot',
       start_date: p1Start, qty: 10000, projected_end: r1.projectedEndDate,
-      utilization_pct: calcUtil(10000, 18, p1Start, orders[0].ex_factory, directManpower(30, 5), 10, standards[0].target_eff, standards[0].learning_curve, r1.effectiveNetCapacityMin),
-      is_repeat_style: false, changeover_type: 'STANDARD' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(18, false)), prev_balance_shifted: false,
+      utilization_pct: calcUtil(10000, 18, p1Start, orders[0].ex_factory, directManpower(30, 5), 10, standards[0].target_eff, standards[0].learning_curve, r1.effectiveNetCapacityMin, f1),
+      is_repeat_style: false, changeover_type: 'STANDARD' as const, feeding_time_min: f1, prev_balance_shifted: false,
     },
     {
       id: 'plan-2', line_id: 'line-b', order_style_id: 'ord-2', standard_id: 'std-2', shift_id: 'shift-ot',
       start_date: p2Start, qty: 12500, projected_end: r2.projectedEndDate,
-      utilization_pct: calcUtil(12500, 22, p2Start, orders[1].ex_factory, directManpower(34, 6), 10, standards[1].target_eff, standards[1].learning_curve, r2.effectiveNetCapacityMin),
-      is_repeat_style: false, changeover_type: 'EASY_TO_CRITICAL' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(22, true)), prev_balance_shifted: true,
+      utilization_pct: calcUtil(12500, 22, p2Start, orders[1].ex_factory, directManpower(34, 6), 10, standards[1].target_eff, standards[1].learning_curve, r2.effectiveNetCapacityMin, f2),
+      is_repeat_style: false, changeover_type: 'EASY_TO_CRITICAL' as const, feeding_time_min: f2, prev_balance_shifted: true,
     },
     {
       id: 'plan-3', line_id: 'line-c', order_style_id: 'ord-3', standard_id: 'std-3', shift_id: 'shift-ot',
       start_date: p3Start, qty: 14000, projected_end: r3.projectedEndDate,
-      utilization_pct: calcUtil(14000, 12, p3Start, orders[2].ex_factory, directManpower(36, 6), 10, standards[2].target_eff, standards[2].learning_curve, r3.effectiveNetCapacityMin),
-      is_repeat_style: true, changeover_type: 'STANDARD' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(12, false)), prev_balance_shifted: false,
+      utilization_pct: calcUtil(14000, 12, p3Start, orders[2].ex_factory, directManpower(36, 6), 10, standards[2].target_eff, standards[2].learning_curve, r3.effectiveNetCapacityMin, f3),
+      is_repeat_style: true, changeover_type: 'STANDARD' as const, feeding_time_min: f3, prev_balance_shifted: false,
     },
     {
       id: 'plan-4', line_id: 'line-d', order_style_id: 'ord-4', standard_id: 'std-4', shift_id: 'shift-day',
       start_date: p4Start, qty: 8500, projected_end: r4.projectedEndDate,
-      utilization_pct: calcUtil(8500, 9.5, p4Start, orders[3].ex_factory, directManpower(32, 6), 8, standards[3].target_eff, standards[3].learning_curve, r4.effectiveNetCapacityMin),
-      is_repeat_style: false, changeover_type: 'STANDARD' as const, feeding_time_min: Math.round(lineFeedingTimeMinutes(9.5, false)), prev_balance_shifted: false,
+      utilization_pct: calcUtil(8500, 9.5, p4Start, orders[3].ex_factory, directManpower(32, 6), 8, standards[3].target_eff, standards[3].learning_curve, r4.effectiveNetCapacityMin, f4),
+      is_repeat_style: false, changeover_type: 'STANDARD' as const, feeding_time_min: f4, prev_balance_shifted: false,
     },
   ];
 

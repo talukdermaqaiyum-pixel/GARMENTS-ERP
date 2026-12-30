@@ -194,6 +194,7 @@ fun DashboardScreen(
                 learningCurve = curve,
                 startDateIso = plan.startDateIso,
                 holidays = state.holidayDates,
+                feedingTimeMin = plan.cotMin.toDouble(),
             )
             ramp.schedule.forEach { day ->
                 if (day.dateIso in workingDates) {

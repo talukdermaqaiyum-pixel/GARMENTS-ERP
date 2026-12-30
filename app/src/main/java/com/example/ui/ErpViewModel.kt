@@ -386,6 +386,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             learningCurve = IeFormulaEngine.parseLearningCurve(std.learningCurveCsv),
             startDateIso = startDateIso,
             holidays = state.holidayDates,
+            feedingTimeMin = std.cotMin.toDouble(),
         )
         val requiredMin = IeFormulaEngine.requiredMinutes(qty, std.smv)
         val utilPct = IeFormulaEngine.capacityUtilizationPct(requiredMin, ramp.effectiveNetCapacityMin)

@@ -104,6 +104,7 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
         learningCurve: ladder,
         startDate: pl.start_date,
         holidays: holidaySet,
+        feedingTimeMin: pl.feeding_time_min ?? 0,
       });
       const plannedCumToDate = ramp.schedule
         .filter((d) => d.date <= reportDate)

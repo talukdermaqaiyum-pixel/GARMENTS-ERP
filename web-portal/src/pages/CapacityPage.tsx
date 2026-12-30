@@ -90,6 +90,7 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           targetEffPct,
           shiftHours,
           learningCurve,
+          feedingTimeMin: pl.feeding_time_min ?? 0,
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -187,6 +188,7 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
     learningCurve: ladder,
     startDate: firstDayResolution.effectiveStartIso,
     holidays: holidaySet,
+    feedingTimeMin: Math.round(feedingMin),
   });
 
   return (
@@ -577,13 +579,22 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
 
           <div className="space-y-2">
             {ladder.map((pct, idx) => {
-              const pcs = dailyTarget(simManpower, simHours, peakEff, pct, simSmv);
+              const schedDay = simRamp.schedule[idx];
+              const deductedMin = schedDay?.feedingUsedMin ?? 0;
+              const pcs = schedDay
+                ? schedDay.plannedPcs
+                : dailyTarget(simManpower, simHours, peakEff, pct, simSmv);
               const isLast = idx === ladder.length - 1;
               return (
                 <div key={idx} className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs">
                   <div>
                     <span className="font-bold text-slate-900">Day {idx + 1}{isLast ? '+' : ''}</span>
                     <span className="ml-2 text-slate-500">({pct}% of Peak Plan)</span>
+                    {deductedMin > 0 && (
+                      <span className="ml-2 text-[10px] font-semibold text-amber-700">
+                        −{fmtNum(deductedMin, 0)}m COT ({fmtNum((schedDay?.availableMin ?? 0) / 60, 1)}h sew)
+                      </span>
+                    )}
                   </div>
                   <div className="tnum font-extrabold text-[#087F8C]">{fmtInt(pcs)} pcs/day</div>
                 </div>
