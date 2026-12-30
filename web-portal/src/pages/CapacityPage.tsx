@@ -1,18 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { Calculator, Clock, Gauge, Layers, TrendingUp } from 'lucide-react';
+import { AlertTriangle, Calculator, Calendar, Clock, Gauge, Layers, TrendingUp } from 'lucide-react';
 import type { ErpDataset } from '../types/erp';
 import {
   calculateRampUp,
   capacityStatus,
   capacityUtilizationPct,
+  computeMonthlyFactoryCapacity,
   dailyTarget,
   directManpower,
   fmtInt,
   fmtNum,
   fmtPct,
+  formatMonthLabel,
   lineFeedingTimeMinutes,
-  monthlyBudgetCapacityHours,
+  monthKeyFromIso,
   netDailyCapacity,
+  peakPlanEffByTier,
   requiredMinutes,
   resolveNewStyleFirstDay,
   standardPeakPlanEffPct,
@@ -23,12 +26,11 @@ import { PastelKpiCard } from '../components/PastelKpiCard';
 import { TODAY_ISO } from '../data/seedData';
 
 export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
-  // Monthly Capacity Budget (inspired by factory capacity budget & plan.xls)
-  const [horizonMonths, setHorizonMonths] = useState(1);
-  const [workingDays, setWorkingDays] = useState(26);
-  const [hoursPerDay, setHoursPerDay] = useState(10);
+  // Planning horizon & factory budget assumptions (working days & hours come from actual calendar & shifts)
+  const [horizonMonths, setHorizonMonths] = useState(3);
   const [absenteeismPct, setAbsenteeismPct] = useState(5);
   const [budgetEffPct, setBudgetEffPct] = useState(55);
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
 
   // Interactive Planning Standards & Ladder Simulator
   const [simManpower, setSimManpower] = useState(35);
@@ -42,50 +44,127 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
 
   const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
 
-  const producedByOrder = useMemo(() => {
-    const map = new Map<string, number>();
-    data.production.forEach((p) => {
-      map.set(p.order_style_id, (map.get(p.order_style_id) ?? 0) + p.good_qty);
-    });
-    return map;
-  }, [data.production]);
-
-  const totalCadreMo = useMemo(
-    () => data.lines.filter((l) => l.active).reduce((s, l) => s + directManpower(l.std_operators, l.std_helpers), 0),
-    [data.lines],
+  const activeShift = useMemo(
+    () => data.shifts.find((s) => s.active) ?? data.shifts[0] ?? null,
+    [data.shifts],
   );
-  const totalMoHours = totalCadreMo * workingDays * hoursPerDay * horizonMonths;
-  const budgetNetCapHours = monthlyBudgetCapacityHours(totalMoHours, absenteeismPct, budgetEffPct);
+  const defaultShiftHours = activeShift?.net_hours ?? 10;
 
-  // Product complexity buckets matching factory capacity budget sheet (Basic 12m, Semi-Critical 17m, Critical 25m)
-  // Excludes Completed orders and counts remaining qty (order qty - already produced good qty).
-  const complexityBreakdown = useMemo(() => {
-    const tiers = [
-      { key: 'BASIC' as const, label: 'Basic (5-Pkt / Polo)', refSmv: 12, share: 0.30 },
-      { key: 'SEMI_CRITICAL' as const, label: 'Semi-Critical (Shirt / Chino)', refSmv: 17, share: 0.38 },
-      { key: 'CRITICAL' as const, label: 'Critical (Cargo / Multi-Op)', refSmv: 25, share: 0.32 },
-    ];
-    const activeOrders = data.orders.filter((o) => o.status !== 'Completed');
-    return tiers.map((t) => {
-      const capHrs = budgetNetCapHours * t.share;
-      const tierOrders = activeOrders.filter((o) => o.complexity === t.key);
-      const filledHrs = tierOrders.reduce((s, o) => {
-        const remaining = Math.max(0, o.qty - (producedByOrder.get(o.id) ?? 0));
-        const smv = data.standards.find((st) => st.order_style_id === o.id)?.smv ?? t.refSmv;
-        return s + requiredMinutes(remaining, smv) / 60;
-      }, 0);
-      const openHrs = Math.max(0, capHrs - filledHrs);
-      const overHrs = Math.max(0, filledHrs - capHrs);
-      const capPcs = Math.floor((capHrs * 60) / t.refSmv);
-      const filledPcs = tierOrders.reduce((s, o) => s + Math.max(0, o.qty - (producedByOrder.get(o.id) ?? 0)), 0);
-      const util = capacityUtilizationPct(filledHrs, capHrs);
-      return { ...t, capHrs, filledHrs, openHrs, overHrs, capPcs, filledPcs, util };
+  const activeLines = useMemo(() => data.lines.filter((l) => l.active), [data.lines]);
+  const totalCadreMo = useMemo(
+    () => activeLines.reduce((s, l) => s + directManpower(l.std_operators, l.std_helpers), 0),
+    [activeLines],
+  );
+
+  // Build real planned sewing inputs for non-completed orders
+  const capacityPlanInputs = useMemo(() => {
+    const lineMap = new Map(data.lines.map((l) => [l.id, l]));
+    const orderMap = new Map(data.orders.map((o) => [o.id, o]));
+    const stdById = new Map(data.standards.map((s) => [s.id, s]));
+    const shiftById = new Map(data.shifts.map((s) => [s.id, s]));
+
+    return data.plans
+      .map((pl) => {
+        const ord = orderMap.get(pl.order_style_id);
+        if (!ord || ord.status === 'Completed') return null;
+        const line = lineMap.get(pl.line_id);
+        if (!line) return null;
+        const std =
+          stdById.get(pl.standard_id) ??
+          data.standards.find((s) => s.order_style_id === ord.id);
+        const smv = std?.smv ?? 0;
+        if (smv <= 0 || pl.qty <= 0) return null;
+        const shiftHours = shiftById.get(pl.shift_id)?.net_hours ?? defaultShiftHours;
+        const targetEffPct = peakPlanEffByTier(ord.complexity, smv);
+        const learningCurve = standardPlanningLadder(smv, Boolean(pl.is_repeat_style));
+        return {
+          id: pl.id,
+          lineId: pl.line_id,
+          lineCode: line.code,
+          orderStyleId: ord.id,
+          styleCode: ord.style_id,
+          buyer: ord.buyer,
+          startDateIso: pl.start_date,
+          qty: pl.qty,
+          smvMin: smv,
+          targetEffPct,
+          shiftHours,
+          learningCurve,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [data.lines, data.orders, data.plans, data.shifts, data.standards, defaultShiftHours]);
+
+  const monthlyRows = useMemo(
+    () =>
+      computeMonthlyFactoryCapacity({
+        lines: data.lines.map((l) => ({
+          id: l.id,
+          code: l.code,
+          stdOperators: l.std_operators,
+          stdHelpers: l.std_helpers,
+          active: l.active,
+        })),
+        defaultShiftHours,
+        absenteeismPct,
+        efficiencyPct: budgetEffPct,
+        holidays: holidaySet,
+        asOfIso: TODAY_ISO,
+        horizonMonths,
+        plans: capacityPlanInputs,
+      }),
+    [
+      data.lines,
+      defaultShiftHours,
+      absenteeismPct,
+      budgetEffPct,
+      holidaySet,
+      horizonMonths,
+      capacityPlanInputs,
+    ],
+  );
+
+  // Unallocated active orders (not yet assigned to sewing lines -> no planned sewing dates yet)
+  const unallocatedOrders = useMemo(() => {
+    const allocByOrder = new Map<string, number>();
+    data.plans.forEach((pl) => {
+      allocByOrder.set(pl.order_style_id, (allocByOrder.get(pl.order_style_id) ?? 0) + pl.qty);
     });
-  }, [budgetNetCapHours, data.orders, data.standards, producedByOrder]);
+    return data.orders
+      .filter((o) => o.status !== 'Completed')
+      .map((o) => {
+        const allocatedQty = allocByOrder.get(o.id) ?? 0;
+        const unallocatedQty = Math.max(0, o.qty - allocatedQty);
+        const std = data.standards.find((s) => s.order_style_id === o.id);
+        const smv = std?.smv ?? 0;
+        const reqHours = smv > 0 ? requiredMinutes(unallocatedQty, smv) / 60 : 0;
+        return {
+          order: o,
+          allocatedQty,
+          unallocatedQty,
+          smv,
+          reqHours,
+          exFactoryMonth: formatMonthLabel(monthKeyFromIso(o.ex_factory)),
+        };
+      })
+      .filter((item) => item.unallocatedQty > 0);
+  }, [data.orders, data.plans, data.standards]);
 
-  const totalFilledHrs = complexityBreakdown.reduce((s, b) => s + b.filledHrs, 0);
-  const overallUtil = capacityUtilizationPct(totalFilledHrs, budgetNetCapHours);
+  const totalWorkingDays = monthlyRows.reduce((s, r) => s + r.workingDays, 0);
+  const totalMoHours = monthlyRows.reduce((s, r) => s + r.grossMoHours, 0);
+  const totalNetCapHours = monthlyRows.reduce((s, r) => s + r.netCapacityHours, 0);
+  const totalBookedHours = monthlyRows.reduce((s, r) => s + r.bookedHours, 0);
+  const totalUnallocatedHours = unallocatedOrders.reduce((s, u) => s + u.reqHours, 0);
+  const overallUtil = capacityUtilizationPct(totalBookedHours, totalNetCapHours);
   const overallCapStatus = capacityStatus(overallUtil);
+  const hasCapacity = totalNetCapHours > 0;
+
+  const focusedMonth = useMemo(() => {
+    if (selectedMonthKey) {
+      return monthlyRows.find((r) => r.monthKey === selectedMonthKey) ?? monthlyRows[0] ?? null;
+    }
+    return monthlyRows.find((r) => r.bookings.length > 0) ?? monthlyRows[0] ?? null;
+  }, [monthlyRows, selectedMonthKey]);
 
   // Simulator calculations using exact Production & Planning Department Standards
   const peakEff = standardPeakPlanEffPct(simSmv);
@@ -114,73 +193,84 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
     <div className="space-y-6">
       <div>
         <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">
-          Capacity Budget &amp; Planning Standards
+          Calendar-Driven Factory Capacity &amp; Booking
         </div>
         <h2 className="text-2xl font-bold tracking-tight text-slate-900">Capacity &amp; Booking Planner</h2>
         <p className="text-xs text-slate-500">
-          Absenteeism-adjusted monthly capacity budget (MO Hrs × (1 − Ab%) × Eff%) + Peak Plan Efficiency &amp; New/Repeat Style Ladder engine.
+          Unified factory capacity calculated from actual active lines ({activeLines.length}), direct manpower ({totalCadreMo} M), active shift ({defaultShiftHours}h), and working calendar (Fridays &amp; holidays excluded). Orders are booked into months strictly by planned sewing dates.
         </p>
       </div>
 
       {/* Top KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <PastelKpiCard
-          title={`Gross MO Hours (${horizonMonths}M)`}
-          value={`${fmtInt(totalMoHours)} hrs`}
-          subtitle={`${totalCadreMo} Cadre M × ${workingDays}d × ${hoursPerDay}h`}
+          title={`Gross MO Hours (${monthlyRows.length}M)`}
+          value={hasCapacity ? `${fmtInt(totalMoHours)} hrs` : 'No data'}
+          subtitle={
+            hasCapacity
+              ? `${activeLines.length} lines · ${totalCadreMo} M × ${totalWorkingDays} wd × ${defaultShiftHours}h`
+              : 'No active lines configured'
+          }
           icon={<Clock className="h-5 w-5" />}
           tone="teal"
-          graphic="bars"
         />
 
         <PastelKpiCard
-          title="Net Budget Capacity"
-          value={`${fmtInt(budgetNetCapHours)} hrs`}
-          subtitle={`After ${absenteeismPct}% Ab% & ${budgetEffPct}% Eff`}
+          title="Net Factory Capacity"
+          value={hasCapacity ? `${fmtInt(totalNetCapHours)} hrs` : 'No data'}
+          subtitle={`Calendar-based · ${absenteeismPct}% Ab% · ${budgetEffPct}% Eff`}
           icon={<Layers className="h-5 w-5" />}
           tone="emerald"
-          graphic="wave"
         />
 
         <PastelKpiCard
-          title="Booked / Filled Hours"
-          value={`${fmtInt(totalFilledHrs)} hrs`}
-          subtitle={`Open: ${fmtInt(Math.max(0, budgetNetCapHours - totalFilledHrs))} hrs`}
+          title="Planned Sewing Booked"
+          value={hasCapacity ? `${fmtInt(totalBookedHours)} hrs` : 'No data'}
+          subtitle={
+            hasCapacity
+              ? `Open: ${fmtInt(Math.max(0, totalNetCapHours - totalBookedHours))} hrs · Unalloc: ${fmtInt(totalUnallocatedHours)} hrs`
+              : 'No active capacity'
+          }
           icon={<TrendingUp className="h-5 w-5" />}
           tone="indigo"
-          graphic="bars"
         />
 
         <PastelKpiCard
-          title="Booking Utilization"
-          value={fmtPct(overallUtil)}
-          badge={{
-            label:
-              overallCapStatus === 'OVERBOOKED'
-                ? '▲ Overbooked'
-                : overallCapStatus === 'HIGH'
-                  ? '● High Load'
-                  : '● Open',
-            tone:
-              overallCapStatus === 'OVERBOOKED'
-                ? 'danger'
-                : overallCapStatus === 'HIGH'
-                  ? 'warning'
-                  : 'success',
-          }}
+          title="Booked Utilization"
+          value={hasCapacity ? fmtPct(overallUtil) : 'No data'}
+          badge={
+            !hasCapacity
+              ? { label: 'No data', tone: 'neutral' }
+              : {
+                  label:
+                    overallCapStatus === 'OVERBOOKED'
+                      ? '▲ Overbooked'
+                      : overallCapStatus === 'HIGH'
+                        ? '● High Load'
+                        : '● Open',
+                  tone:
+                    overallCapStatus === 'OVERBOOKED'
+                      ? 'danger'
+                      : overallCapStatus === 'HIGH'
+                        ? 'warning'
+                        : 'success',
+                }
+          }
           icon={<Gauge className="h-5 w-5" />}
           tone="amber"
-          graphic="wave"
         />
       </div>
 
-      {/* Monthly Capacity Budget Controls & Product-Mix Matrix */}
+      {/* Monthly Factory Capacity & Planned Sewing Bookings Table (NO fixed 3-group product split) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">Capacity Budget by Product Complexity</h3>
+            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+              <Calendar className="h-4 w-4 text-teal-600" />
+              Monthly Factory Capacity &amp; Planned Sewing Bookings
+            </h3>
             <p className="text-xs text-slate-500">
-              Remaining demand only (excludes Completed orders &amp; produced qty) · MO Hours × (1 − Ab%) × Eff%
+              Actual working days per month (Fridays &amp; {data.holidays.length} holiday(s) excluded) · Unified line pool (no fixed 3-group split) · Click a month to inspect booked orders.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -191,26 +281,36 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
                 onChange={(e) => setHorizonMonths(Number(e.target.value))}
                 className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-semibold"
               >
-                <option value={1}>1 Month</option>
                 <option value={2}>2 Months</option>
                 <option value={3}>3 Months</option>
+                <option value={4}>4 Months</option>
+                <option value={6}>6 Months</option>
               </select>
             </label>
-            <label className="flex items-center gap-1.5">
-              <span className="font-semibold text-slate-600">Days/Mo</span>
-              <input type="number" min={1} max={31} value={workingDays} onChange={(e) => setWorkingDays(Number(e.target.value))} className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-center font-semibold" />
-            </label>
-            <label className="flex items-center gap-1.5">
-              <span className="font-semibold text-slate-600">Hrs/Day</span>
-              <input type="number" min={1} max={14} value={hoursPerDay} onChange={(e) => setHoursPerDay(Number(e.target.value))} className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-center font-semibold" />
-            </label>
+            <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700">
+              Shift: {activeShift?.name ?? 'Default'} ({defaultShiftHours}h)
+            </span>
             <label className="flex items-center gap-1.5">
               <span className="font-semibold text-slate-600">Ab%</span>
-              <input type="number" min={0} max={30} value={absenteeismPct} onChange={(e) => setAbsenteeismPct(Number(e.target.value))} className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-center font-semibold" />
+              <input
+                type="number"
+                min={0}
+                max={30}
+                value={absenteeismPct}
+                onChange={(e) => setAbsenteeismPct(Number(e.target.value))}
+                className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-center font-semibold"
+              />
             </label>
             <label className="flex items-center gap-1.5">
-              <span className="font-semibold text-slate-600">Budget Eff%</span>
-              <input type="number" min={20} max={90} value={budgetEffPct} onChange={(e) => setBudgetEffPct(Number(e.target.value))} className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-center font-semibold" />
+              <span className="font-semibold text-slate-600">Eff%</span>
+              <input
+                type="number"
+                min={20}
+                max={90}
+                value={budgetEffPct}
+                onChange={(e) => setBudgetEffPct(Number(e.target.value))}
+                className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-center font-semibold"
+              />
             </label>
           </div>
         </div>
@@ -219,37 +319,60 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           <table className="w-full text-left text-xs">
             <thead className="border-y border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
               <tr>
-                <th className="px-4 py-3">Product Group (Ref SMV)</th>
-                <th className="px-4 py-3">Capacity (Hrs)</th>
-                <th className="px-4 py-3">Filled (Hrs)</th>
+                <th className="px-4 py-3">Month</th>
+                <th className="px-4 py-3">Working Calendar</th>
+                <th className="px-4 py-3">Lines · Manpower</th>
+                <th className="px-4 py-3">Net Capacity (Hrs)</th>
+                <th className="px-4 py-3">Planned Booked (Hrs / Pcs)</th>
                 <th className="px-4 py-3">Open (Hrs)</th>
                 <th className="px-4 py-3">O/Booked (Hrs)</th>
-                <th className="px-4 py-3">Cap / Filled (Pcs)</th>
-                <th className="px-4 py-3">Booking Status</th>
+                <th className="px-4 py-3">Utilization</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {complexityBreakdown.map((b) => {
-                const st = capacityStatus(b.util);
+              {monthlyRows.map((row) => {
+                const isSelected = focusedMonth?.monthKey === row.monthKey;
                 return (
-                  <tr key={b.key} className="hover:bg-slate-50">
+                  <tr
+                    key={row.monthKey}
+                    onClick={() => setSelectedMonthKey(row.monthKey)}
+                    className={`cursor-pointer transition-colors ${isSelected ? 'bg-teal-50/70' : 'hover:bg-slate-50'}`}
+                  >
                     <td className="px-4 py-3 font-bold text-slate-900">
-                      {b.label} <span className="font-mono text-[11px] text-slate-500">({b.refSmv}m)</span>
-                    </td>
-                    <td className="tnum px-4 py-3 font-semibold text-cyan-800">{fmtInt(b.capHrs)}</td>
-                    <td className="tnum px-4 py-3 font-semibold text-emerald-700">{fmtInt(b.filledHrs)}</td>
-                    <td className="tnum px-4 py-3 text-slate-700">{fmtInt(b.openHrs)}</td>
-                    <td className={`tnum px-4 py-3 font-bold ${b.overHrs > 0 ? 'text-red-600' : 'text-slate-400'}`}>
-                      {fmtInt(b.overHrs)}
+                      <div>{row.label}</div>
+                      <div className="text-[10px] font-normal text-slate-500">
+                        {row.bookings.length} planned order(s)
+                      </div>
                     </td>
                     <td className="tnum px-4 py-3 text-slate-700">
-                      {fmtInt(b.capPcs)} / <strong>{fmtInt(b.filledPcs)}</strong>
+                      <span className="font-bold text-slate-900">{row.workingDays} wd</span>
+                      <span className="ml-1.5 text-[11px] text-slate-500">
+                        ({row.fridays} Fri{row.holidays > 0 ? ` · ${row.holidays} hol` : ''})
+                      </span>
+                    </td>
+                    <td className="tnum px-4 py-3 text-slate-700">
+                      {row.activeLines} lines · <strong>{row.totalManpower} M</strong> × {row.shiftHours}h
+                    </td>
+                    <td className="tnum px-4 py-3 font-semibold text-cyan-800">
+                      {row.netCapacityHours > 0 ? `${fmtInt(row.netCapacityHours)} hrs` : 'No data'}
+                    </td>
+                    <td className="tnum px-4 py-3">
+                      <div className="font-semibold text-emerald-700">{fmtInt(row.bookedHours)} hrs</div>
+                      <div className="text-[10px] text-slate-500">{fmtInt(row.bookedPcs)} pcs</div>
+                    </td>
+                    <td className="tnum px-4 py-3 text-slate-700">{fmtInt(row.openHours)}</td>
+                    <td className={`tnum px-4 py-3 font-bold ${row.overbookedHours > 0 ? 'text-red-600' : 'text-slate-400'}`}>
+                      {fmtInt(row.overbookedHours)}
                     </td>
                     <td className="px-4 py-3">
-                      <StatusBadge
-                        label={`${fmtPct(b.util)} · ${st === 'OVERBOOKED' ? 'Overbooked' : st === 'HIGH' ? 'High' : 'Open'}`}
-                        tone={st === 'OVERBOOKED' ? 'danger' : st === 'HIGH' ? 'warning' : 'success'}
-                      />
+                      {row.netCapacityHours <= 0 ? (
+                        <StatusBadge label="No data" tone="neutral" />
+                      ) : (
+                        <StatusBadge
+                          label={`${fmtPct(row.utilizationPct)} · ${row.status === 'OVERBOOKED' ? 'Overbooked' : row.status === 'HIGH' ? 'High' : 'Open'}`}
+                          tone={row.status === 'OVERBOOKED' ? 'danger' : row.status === 'HIGH' ? 'warning' : 'success'}
+                        />
+                      )}
                     </td>
                   </tr>
                 );
@@ -257,7 +380,102 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
             </tbody>
           </table>
         </div>
+
+        {/* Selected Month Planned Sewing Date Breakdown */}
+        {focusedMonth && (
+          <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-bold text-slate-900">
+                Planned Sewing Orders in {focusedMonth.label} ({focusedMonth.bookings.length})
+              </h4>
+              <span className="tnum text-[11px] text-slate-600">
+                Booked {fmtInt(focusedMonth.bookedHours)} / {fmtInt(focusedMonth.netCapacityHours)} hrs ({fmtInt(focusedMonth.bookedPcs)} pcs)
+              </span>
+            </div>
+            {focusedMonth.bookings.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No sewing plans scheduled in {focusedMonth.label}. Allocate approved styles in Line Loading Gantt to book monthly capacity.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                {focusedMonth.bookings.map((b) => (
+                  <div
+                    key={`${b.planId}-${focusedMonth.monthKey}`}
+                    className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        {b.styleCode} <span className="font-normal text-slate-500">· Line {b.lineCode}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {b.buyer} · Sew {b.firstSewDate} → {b.lastSewDate} ({b.workingDaysInMonth} wd)
+                      </div>
+                    </div>
+                    <div className="tnum text-right">
+                      <div className="font-bold text-teal-700">{fmtNum(b.bookedHours, 1)} h</div>
+                      <div className="text-[10px] text-slate-500">{fmtInt(b.bookedPcs)} pcs</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Unallocated Active Demand (no planned sewing dates yet) */}
+      {unallocatedOrders.length > 0 && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-5 shadow-sm">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <AlertTriangle className="h-4 w-4 text-amber-600" />
+                Unallocated Orders — No Planned Sewing Dates Yet ({unallocatedOrders.length})
+              </h3>
+              <p className="text-xs text-slate-600">
+                These orders are excluded from monthly booked hours until allocated to a sewing line in Line Loading Gantt.
+              </p>
+            </div>
+            <div className="tnum rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs font-bold text-amber-800">
+              Unallocated Load: {fmtInt(totalUnallocatedHours)} hrs
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-y border-amber-200/80 bg-white/70 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-3 py-2">Style / Buyer</th>
+                  <th className="px-3 py-2">Ex-Factory</th>
+                  <th className="px-3 py-2">Unallocated Qty</th>
+                  <th className="px-3 py-2">SMV</th>
+                  <th className="px-3 py-2">Required Hours</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-amber-100">
+                {unallocatedOrders.map(({ order, unallocatedQty, smv, reqHours, exFactoryMonth }) => (
+                  <tr key={order.id} className="bg-white/60">
+                    <td className="px-3 py-2 font-bold text-slate-900">
+                      {order.style_id} <span className="font-normal text-slate-500">· {order.buyer}</span>
+                    </td>
+                    <td className="tnum px-3 py-2 text-slate-700">
+                      {order.ex_factory} <span className="text-[11px] text-slate-500">({exFactoryMonth})</span>
+                    </td>
+                    <td className="tnum px-3 py-2 font-semibold text-slate-800">
+                      {fmtInt(unallocatedQty)} / {fmtInt(order.qty)} pcs
+                    </td>
+                    <td className="tnum px-3 py-2 text-slate-700">
+                      {smv > 0 ? `${fmtNum(smv, 2)} m` : <span className="text-slate-400">No SMV</span>}
+                    </td>
+                    <td className="tnum px-3 py-2 font-bold text-amber-800">
+                      {smv > 0 ? `${fmtNum(reqHours, 1)} hrs` : 'No data'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Interactive Planning Standards Calculator */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">

@@ -669,4 +669,252 @@ object IeFormulaEngine {
             unalloc,
         )
     }
+
+    // -------------------------------------------------------------------------
+    // Phase 5: Calendar-Based Factory Capacity & Planned Sewing Date Booking
+    // -------------------------------------------------------------------------
+
+    private val MONTH_SHORT_NAMES = arrayOf(
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    )
+
+    fun monthKeyFromIso(iso: String): String = iso.trim().take(7)
+
+    fun formatMonthLabel(monthKey: String): String {
+        val parts = monthKey.split("-")
+        val y = parts.getOrNull(0) ?: return monthKey
+        val m = parts.getOrNull(1)?.toIntOrNull() ?: return monthKey
+        if (m !in 1..12) return monthKey
+        return "${MONTH_SHORT_NAMES[m - 1]} $y"
+    }
+
+    fun nextMonthKey(monthKey: String, offsetMonths: Int): String {
+        val parts = monthKey.split("-")
+        val y = parts.getOrNull(0)?.toIntOrNull() ?: return monthKey
+        val m = parts.getOrNull(1)?.toIntOrNull() ?: return monthKey
+        val total = y * 12 + (m - 1) + offsetMonths
+        val ny = Math.floorDiv(total, 12)
+        val nm = Math.floorMod(total, 12) + 1
+        return String.format(java.util.Locale.US, "%04d-%02d", ny, nm)
+    }
+
+    data class MonthCalendarInfo(
+        val monthKey: String,
+        val label: String,
+        val calendarDays: Int,
+        val workingDays: Int,
+        val fridays: Int,
+        val holidays: Int,
+    )
+
+    fun monthCalendarSummary(monthKey: String, holidays: Set<String> = emptySet()): MonthCalendarInfo {
+        val parts = monthKey.split("-")
+        val y = parts.getOrNull(0)?.toIntOrNull() ?: return MonthCalendarInfo(monthKey, monthKey, 0, 0, 0, 0)
+        val m = parts.getOrNull(1)?.toIntOrNull() ?: return MonthCalendarInfo(monthKey, monthKey, 0, 0, 0, 0)
+        if (m !in 1..12) return MonthCalendarInfo(monthKey, monthKey, 0, 0, 0, 0)
+
+        val cal = java.util.Calendar.getInstance().apply {
+            clear()
+            set(y, m - 1, 1, 12, 0, 0)
+        }
+        val calendarDays = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+        var workingDays = 0
+        var fridays = 0
+        var holidayCount = 0
+        for (d in 1..calendarDays) {
+            val iso = ErpDate.format(y, m, d)
+            when {
+                ErpDate.isFriday(iso) -> fridays++
+                holidays.contains(iso) -> holidayCount++
+                else -> workingDays++
+            }
+        }
+        return MonthCalendarInfo(
+            monthKey = monthKey,
+            label = formatMonthLabel(monthKey),
+            calendarDays = calendarDays,
+            workingDays = workingDays,
+            fridays = fridays,
+            holidays = holidayCount,
+        )
+    }
+
+    data class CapacityLineInput(
+        val id: String,
+        val code: String,
+        val stdOperators: Int,
+        val stdHelpers: Int,
+        val active: Boolean,
+    )
+
+    data class CapacityPlanInput(
+        val id: String,
+        val lineId: String,
+        val lineCode: String,
+        val orderStyleId: String,
+        val styleCode: String,
+        val buyer: String,
+        val startDateIso: String,
+        val qty: Int,
+        val smvMin: Double,
+        val targetEffPct: Double,
+        val shiftHours: Double,
+        val learningCurve: List<Int>,
+    )
+
+    data class MonthOrderBooking(
+        val planId: String,
+        val orderStyleId: String,
+        val styleCode: String,
+        val buyer: String,
+        val lineCode: String,
+        val firstSewDate: String,
+        val lastSewDate: String,
+        val workingDaysInMonth: Int,
+        val bookedPcs: Int,
+        val bookedHours: Double,
+    )
+
+    data class MonthlyCapacityRow(
+        val monthKey: String,
+        val label: String,
+        val workingDays: Int,
+        val fridays: Int,
+        val holidays: Int,
+        val activeLines: Int,
+        val totalManpower: Int,
+        val shiftHours: Double,
+        val grossMoHours: Double,
+        val netCapacityHours: Double,
+        val bookedHours: Double,
+        val bookedPcs: Int,
+        val openHours: Double,
+        val overbookedHours: Double,
+        val utilizationPct: Double,
+        val status: CapacityStatus,
+        val bookings: List<MonthOrderBooking>,
+    )
+
+    /**
+     * Unified Phase 5 Factory Monthly Capacity & Planned Sewing Date Booking Engine:
+     *  - Capacity per calendar month is derived strictly from actual active lines,
+     *    direct manpower (operators + helpers), shift net hours, and the working calendar
+     *    (excluding Fridays & configured holidays).
+     *  - Each allocated plan is booked day-by-day into the exact calendar months of its
+     *    planned sewing schedule (via calculateRampUp).
+     *  - No fixed 3-group product capacity split.
+     */
+    fun computeMonthlyFactoryCapacity(
+        lines: List<CapacityLineInput>,
+        defaultShiftHours: Double,
+        absenteeismPct: Double,
+        efficiencyPct: Double,
+        holidays: Set<String>,
+        asOfIso: String,
+        horizonMonths: Int,
+        plans: List<CapacityPlanInput>,
+    ): List<MonthlyCapacityRow> {
+        val activeLines = lines.filter { it.active }
+        val lineById = lines.associateBy { it.id }
+        val totalManpower = activeLines.sumOf { directManpower(it.stdOperators, it.stdHelpers) }
+        val shiftHours = if (defaultShiftHours > 0.0) defaultShiftHours else 10.0
+
+        val bookingsByMonth = mutableMapOf<String, MutableList<MonthOrderBooking>>()
+
+        for (plan in plans) {
+            if (plan.qty <= 0 || plan.smvMin <= 0.0) continue
+            val line = lineById[plan.lineId] ?: continue
+            val mp = directManpower(line.stdOperators, line.stdHelpers)
+            if (mp <= 0) continue
+
+            val ramp = calculateRampUp(
+                orderQty = plan.qty,
+                manpower = mp,
+                workingHours = if (plan.shiftHours > 0.0) plan.shiftHours else shiftHours,
+                targetEffPct = plan.targetEffPct,
+                smvMin = plan.smvMin,
+                learningCurve = plan.learningCurve,
+                startDateIso = plan.startDateIso,
+                holidays = holidays,
+            )
+
+            data class Agg(var first: String, var last: String, var days: Int, var pcs: Int, var hrs: Double)
+            val perMonth = mutableMapOf<String, Agg>()
+            var prevCum = 0
+            for (day in ramp.schedule) {
+                val dayPcs = (day.cumulativePcs - prevCum).coerceAtLeast(0)
+                prevCum = day.cumulativePcs
+                if (dayPcs <= 0) continue
+                val mk = monthKeyFromIso(day.dateIso)
+                val dayHrs = requiredMinutes(dayPcs, plan.smvMin) / 60.0
+                val cur = perMonth[mk]
+                if (cur == null) {
+                    perMonth[mk] = Agg(day.dateIso, day.dateIso, 1, dayPcs, dayHrs)
+                } else {
+                    cur.last = day.dateIso
+                    cur.days += 1
+                    cur.pcs += dayPcs
+                    cur.hrs += dayHrs
+                }
+            }
+
+            perMonth.forEach { (mk, agg) ->
+                val list = bookingsByMonth.getOrPut(mk) { mutableListOf() }
+                list.add(
+                    MonthOrderBooking(
+                        planId = plan.id,
+                        orderStyleId = plan.orderStyleId,
+                        styleCode = plan.styleCode,
+                        buyer = plan.buyer,
+                        lineCode = plan.lineCode,
+                        firstSewDate = agg.first,
+                        lastSewDate = agg.last,
+                        workingDaysInMonth = agg.days,
+                        bookedPcs = agg.pcs,
+                        bookedHours = agg.hrs,
+                    ),
+                )
+            }
+        }
+
+        val startMonth = monthKeyFromIso(asOfIso)
+        val monthKeySet = linkedSetOf<String>()
+        val monthsCount = horizonMonths.coerceIn(1, 12)
+        for (i in 0 until monthsCount) {
+            monthKeySet.add(nextMonthKey(startMonth, i))
+        }
+        monthKeySet.addAll(bookingsByMonth.keys)
+
+        return monthKeySet.sorted().map { mk ->
+            val cal = monthCalendarSummary(mk, holidays)
+            val grossMoHours = totalManpower * cal.workingDays * shiftHours
+            val netCapHours = monthlyBudgetCapacityHours(grossMoHours, absenteeismPct, efficiencyPct)
+            val bookings = (bookingsByMonth[mk] ?: emptyList()).sortedBy { it.firstSewDate }
+            val bookedHours = bookings.sumOf { it.bookedHours }
+            val bookedPcs = bookings.sumOf { it.bookedPcs }
+            val openHours = (netCapHours - bookedHours).coerceAtLeast(0.0)
+            val overbookedHours = (bookedHours - netCapHours).coerceAtLeast(0.0)
+            val utilPct = capacityUtilizationPct(bookedHours, netCapHours)
+            MonthlyCapacityRow(
+                monthKey = mk,
+                label = cal.label,
+                workingDays = cal.workingDays,
+                fridays = cal.fridays,
+                holidays = cal.holidays,
+                activeLines = activeLines.size,
+                totalManpower = totalManpower,
+                shiftHours = shiftHours,
+                grossMoHours = grossMoHours,
+                netCapacityHours = netCapHours,
+                bookedHours = bookedHours,
+                bookedPcs = bookedPcs,
+                openHours = openHours,
+                overbookedHours = overbookedHours,
+                utilizationPct = utilPct,
+                status = capacityStatus(utilPct),
+                bookings = bookings,
+            )
+        }
+    }
 }

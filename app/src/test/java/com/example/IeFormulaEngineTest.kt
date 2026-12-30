@@ -303,4 +303,76 @@ class IeFormulaEngineTest {
         assertFalse(scheduledNoOutput.isRedAlert)
         assertEquals("Scheduled", scheduledNoOutput.label)
     }
+
+    @Test
+    fun testPhase5_calendarCapacityAndPlannedSewingMonthBooking() {
+        // 1. Working calendar summary excludes Fridays and configured holidays
+        val decNoHol = IeFormulaEngine.monthCalendarSummary("2026-12", emptySet())
+        assertEquals(31, decNoHol.calendarDays)
+        assertEquals(4, decNoHol.fridays)
+        assertEquals(27, decNoHol.workingDays)
+
+        val decWithHol = IeFormulaEngine.monthCalendarSummary("2026-12", setOf("2026-12-16"))
+        assertEquals(1, decWithHol.holidays)
+        assertEquals(26, decWithHol.workingDays)
+
+        val jan2027 = IeFormulaEngine.monthCalendarSummary("2027-01", emptySet())
+        assertEquals(5, jan2027.fridays)
+        assertEquals(26, jan2027.workingDays)
+
+        // 2. Unified factory capacity from actual active lines (no 3-group split) + cross-month booking by sewing dates
+        val lines = listOf(
+            IeFormulaEngine.CapacityLineInput("L1", "A", stdOperators = 30, stdHelpers = 5, active = true),
+            IeFormulaEngine.CapacityLineInput("L2", "B", stdOperators = 34, stdHelpers = 6, active = true),
+            IeFormulaEngine.CapacityLineInput("L3", "C", stdOperators = 25, stdHelpers = 5, active = false), // inactive excluded
+        )
+        val crossMonthPlan = IeFormulaEngine.CapacityPlanInput(
+            id = "P1",
+            lineId = "L1",
+            lineCode = "A",
+            orderStyleId = "O1",
+            styleCode = "ST-1047",
+            buyer = "H&M Studio",
+            startDateIso = "2026-12-29", // Tue: 3 working days in Dec (29,30,31) -> 350+490+560 = 1,400 pcs
+            qty = 5_000,
+            smvMin = 16.5,
+            targetEffPct = 55.0,
+            shiftHours = 10.0,
+            learningCurve = listOf(50, 70, 80, 100),
+        )
+        val rows = IeFormulaEngine.computeMonthlyFactoryCapacity(
+            lines = lines,
+            defaultShiftHours = 10.0,
+            absenteeismPct = 5.0,
+            efficiencyPct = 55.0,
+            holidays = setOf("2026-12-16"),
+            asOfIso = "2026-12-30",
+            horizonMonths = 2,
+            plans = listOf(crossMonthPlan),
+        )
+        assertEquals(2, rows.size)
+        val decRow = rows[0]
+        val janRow = rows[1]
+        assertEquals("2026-12", decRow.monthKey)
+        assertEquals("2027-01", janRow.monthKey)
+
+        // Active lines = 2, total manpower = 75 M, 26 wd * 10h = 19,500 gross MO hrs -> 10,188.75 net hrs
+        assertEquals(2, decRow.activeLines)
+        assertEquals(75, decRow.totalManpower)
+        assertEquals(19_500.0, decRow.grossMoHours, 1e-6)
+        assertEquals(10_188.75, decRow.netCapacityHours, 1e-6)
+
+        // Exact cross-month split by planned sewing dates: 1,400 pcs (385h) in Dec 2026, 3,600 pcs (990h) in Jan 2027
+        assertEquals(1_400, decRow.bookedPcs)
+        assertEquals(385.0, decRow.bookedHours, 1e-6)
+        assertEquals(1, decRow.bookings.size)
+        assertEquals("2026-12-29", decRow.bookings[0].firstSewDate)
+        assertEquals("2026-12-31", decRow.bookings[0].lastSewDate)
+
+        assertEquals(3_600, janRow.bookedPcs)
+        assertEquals(990.0, janRow.bookedHours, 1e-6)
+        assertEquals(1, janRow.bookings.size)
+        assertEquals("2027-01-02", janRow.bookings[0].firstSewDate) // skips Fri 2027-01-01!
+        assertEquals(5_000, decRow.bookedPcs + janRow.bookedPcs)
+    }
 }

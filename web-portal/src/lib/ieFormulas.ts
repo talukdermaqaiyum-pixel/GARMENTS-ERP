@@ -958,3 +958,267 @@ export function evaluateOrderExFactoryRisk(params: {
 export const fmtInt = (n: number) => Math.round(n).toLocaleString('en-US');
 export const fmtNum = (n: number, d = 2) => n.toFixed(d);
 export const fmtPct = (n: number, d = 1) => `${n.toFixed(d)}%`;
+
+// =============================================================================
+// Phase 5: Calendar-Based Factory Capacity & Planned Sewing Date Month Booking
+// =============================================================================
+
+const MONTH_SHORT_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+export function monthKeyFromIso(iso: string): string {
+  return iso.trim().slice(0, 7);
+}
+
+export function formatMonthLabel(monthKey: string): string {
+  const [yStr, mStr] = monthKey.split('-');
+  const m = Number(mStr);
+  if (!Number.isFinite(m) || m < 1 || m > 12) return monthKey;
+  return `${MONTH_SHORT_NAMES[m - 1]} ${yStr}`;
+}
+
+export function nextMonthKey(monthKey: string, offsetMonths: number): string {
+  const [yStr, mStr] = monthKey.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(y) || !Number.isFinite(m)) return monthKey;
+  const total = y * 12 + (m - 1) + offsetMonths;
+  const ny = Math.floor(total / 12);
+  const nm = (total % 12) + 1;
+  return `${String(ny).padStart(4, '0')}-${String(nm).padStart(2, '0')}`;
+}
+
+export interface MonthCalendarInfo {
+  monthKey: string;
+  label: string;
+  calendarDays: number;
+  workingDays: number;
+  fridays: number;
+  holidays: number;
+}
+
+/**
+ * Counts actual working days in a calendar month (YYYY-MM), excluding Fridays
+ * and configured factory holidays.
+ */
+export function monthCalendarSummary(monthKey: string, holidays: Set<string>): MonthCalendarInfo {
+  const [yStr, mStr] = monthKey.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) {
+    return { monthKey, label: monthKey, calendarDays: 0, workingDays: 0, fridays: 0, holidays: 0 };
+  }
+  const calendarDays = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  let workingDays = 0;
+  let fridays = 0;
+  let holidayCount = 0;
+  for (let d = 1; d <= calendarDays; d++) {
+    const iso = `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    if (isFridayIso(iso)) {
+      fridays++;
+    } else if (holidays.has(iso)) {
+      holidayCount++;
+    } else {
+      workingDays++;
+    }
+  }
+  return {
+    monthKey,
+    label: formatMonthLabel(monthKey),
+    calendarDays,
+    workingDays,
+    fridays,
+    holidays: holidayCount,
+  };
+}
+
+export interface CapacityLineInput {
+  id: string;
+  code: string;
+  stdOperators: number;
+  stdHelpers: number;
+  active: boolean;
+}
+
+export interface CapacityPlanInput {
+  id: string;
+  lineId: string;
+  lineCode: string;
+  orderStyleId: string;
+  styleCode: string;
+  buyer: string;
+  startDateIso: string;
+  qty: number;
+  smvMin: number;
+  targetEffPct: number;
+  shiftHours: number;
+  learningCurve: number[];
+}
+
+export interface MonthOrderBooking {
+  planId: string;
+  orderStyleId: string;
+  styleCode: string;
+  buyer: string;
+  lineCode: string;
+  firstSewDate: string;
+  lastSewDate: string;
+  workingDaysInMonth: number;
+  bookedPcs: number;
+  bookedHours: number;
+}
+
+export interface MonthlyCapacityRow {
+  monthKey: string;
+  label: string;
+  workingDays: number;
+  fridays: number;
+  holidays: number;
+  activeLines: number;
+  totalManpower: number;
+  shiftHours: number;
+  grossMoHours: number;
+  netCapacityHours: number;
+  bookedHours: number;
+  bookedPcs: number;
+  openHours: number;
+  overbookedHours: number;
+  utilizationPct: number;
+  status: 'OPEN' | 'HIGH' | 'OVERBOOKED';
+  bookings: MonthOrderBooking[];
+}
+
+/**
+ * Unified Phase 5 Factory Monthly Capacity & Planned Sewing Date Booking Engine:
+ *  - Capacity per calendar month is derived strictly from actual active lines,
+ *    direct manpower (operators + helpers), shift net hours, and the working calendar
+ *    (excluding Fridays & configured holidays).
+ *  - Each allocated plan is booked day-by-day into the exact calendar months of its
+ *    planned sewing schedule (via calculateRampUp).
+ *  - No fixed 3-group product capacity split.
+ */
+export function computeMonthlyFactoryCapacity(params: {
+  lines: CapacityLineInput[];
+  defaultShiftHours: number;
+  absenteeismPct: number;
+  efficiencyPct: number;
+  holidays: Set<string>;
+  asOfIso: string;
+  horizonMonths: number;
+  plans: CapacityPlanInput[];
+}): MonthlyCapacityRow[] {
+  const activeLines = params.lines.filter((l) => l.active);
+  const lineById = new Map(params.lines.map((l) => [l.id, l]));
+  const totalManpower = activeLines.reduce(
+    (s, l) => s + directManpower(l.stdOperators, l.stdHelpers),
+    0,
+  );
+  const shiftHours = params.defaultShiftHours > 0 ? params.defaultShiftHours : 10;
+
+  // Map: monthKey -> list of MonthOrderBooking
+  const bookingsByMonth = new Map<string, MonthOrderBooking[]>();
+
+  for (const plan of params.plans) {
+    if (plan.qty <= 0 || plan.smvMin <= 0) continue;
+    const line = lineById.get(plan.lineId);
+    const mp = line ? directManpower(line.stdOperators, line.stdHelpers) : 0;
+    if (mp <= 0) continue;
+    const ramp = calculateRampUp({
+      orderQty: plan.qty,
+      manpower: mp,
+      workingHours: plan.shiftHours > 0 ? plan.shiftHours : shiftHours,
+      targetEffPct: plan.targetEffPct,
+      smvMin: plan.smvMin,
+      learningCurve: plan.learningCurve,
+      startDate: plan.startDateIso,
+      holidays: params.holidays,
+    });
+
+    // Group day-by-day planned sewing output into calendar months (YYYY-MM)
+    const perMonth = new Map<
+      string,
+      { first: string; last: string; days: number; pcs: number; hours: number }
+    >();
+    let prevCum = 0;
+    for (const day of ramp.schedule) {
+      const dayPcs = Math.max(0, day.cumulative - prevCum);
+      prevCum = day.cumulative;
+      if (dayPcs <= 0) continue;
+      const mk = monthKeyFromIso(day.date);
+      const dayHrs = requiredMinutes(dayPcs, plan.smvMin) / 60;
+      const cur = perMonth.get(mk);
+      if (!cur) {
+        perMonth.set(mk, { first: day.date, last: day.date, days: 1, pcs: dayPcs, hours: dayHrs });
+      } else {
+        cur.last = day.date;
+        cur.days += 1;
+        cur.pcs += dayPcs;
+        cur.hours += dayHrs;
+      }
+    }
+
+    perMonth.forEach((agg, mk) => {
+      const list = bookingsByMonth.get(mk) ?? [];
+      list.push({
+        planId: plan.id,
+        orderStyleId: plan.orderStyleId,
+        styleCode: plan.styleCode,
+        buyer: plan.buyer,
+        lineCode: plan.lineCode,
+        firstSewDate: agg.first,
+        lastSewDate: agg.last,
+        workingDaysInMonth: agg.days,
+        bookedPcs: agg.pcs,
+        bookedHours: agg.hours,
+      });
+      bookingsByMonth.set(mk, list);
+    });
+  }
+
+  const startMonth = monthKeyFromIso(params.asOfIso);
+  const monthKeySet = new Set<string>();
+  const monthsCount = Math.max(1, Math.min(12, Math.round(params.horizonMonths)));
+  for (let i = 0; i < monthsCount; i++) {
+    monthKeySet.add(nextMonthKey(startMonth, i));
+  }
+  bookingsByMonth.forEach((_v, mk) => monthKeySet.add(mk));
+
+  const sortedMonthKeys = [...monthKeySet].sort();
+
+  return sortedMonthKeys.map((mk) => {
+    const cal = monthCalendarSummary(mk, params.holidays);
+    const grossMoHours = totalManpower * cal.workingDays * shiftHours;
+    const netCapacityHours = monthlyBudgetCapacityHours(
+      grossMoHours,
+      params.absenteeismPct,
+      params.efficiencyPct,
+    );
+    const bookings = (bookingsByMonth.get(mk) ?? []).sort((a, b) =>
+      a.firstSewDate.localeCompare(b.firstSewDate),
+    );
+    const bookedHours = bookings.reduce((s, b) => s + b.bookedHours, 0);
+    const bookedPcs = bookings.reduce((s, b) => s + b.bookedPcs, 0);
+    const openHours = Math.max(0, netCapacityHours - bookedHours);
+    const overbookedHours = Math.max(0, bookedHours - netCapacityHours);
+    const utilizationPct = capacityUtilizationPct(bookedHours, netCapacityHours);
+    return {
+      monthKey: mk,
+      label: cal.label,
+      workingDays: cal.workingDays,
+      fridays: cal.fridays,
+      holidays: cal.holidays,
+      activeLines: activeLines.length,
+      totalManpower,
+      shiftHours,
+      grossMoHours,
+      netCapacityHours,
+      bookedHours,
+      bookedPcs,
+      openHours,
+      overbookedHours,
+      utilizationPct,
+      status: capacityStatus(utilizationPct),
+      bookings,
+    };
+  });
+}
+

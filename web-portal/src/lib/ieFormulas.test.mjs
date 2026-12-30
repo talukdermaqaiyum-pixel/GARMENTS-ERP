@@ -303,3 +303,48 @@ test('Phase 4: Ex-factory red alerts, idle line zero target, and cumulative hour
   );
 });
 
+test('Phase 5: Calendar-based factory capacity and cross-month planned sewing date booking', () => {
+  const isFri = (iso) => new Date(`${iso}T12:00:00Z`).getUTCDay() === 5;
+  const workingDaysInMonth = (y, m, holidays) => {
+    const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    let wd = 0;
+    for (let d = 1; d <= days; d++) {
+      const iso = `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      if (!isFri(iso) && !holidays.has(iso)) wd++;
+    }
+    return wd;
+  };
+  // Dec 2026 has 31 days and 4 Fridays (4, 11, 18, 25) => 27 working days; with 1 holiday (2026-12-16) => 26 wd
+  assert.equal(workingDaysInMonth(2026, 12, new Set()), 27);
+  assert.equal(workingDaysInMonth(2026, 12, new Set(['2026-12-16'])), 26);
+  // Jan 2027 has 31 days and 5 Fridays (1, 8, 15, 22, 29) => 26 working days
+  assert.equal(workingDaysInMonth(2027, 1, new Set()), 26);
+
+  // Unified capacity from 2 actual active lines (35M + 40M = 75M), 10h shift, 5% Ab, 55% Eff
+  const activeLines = [
+    { mp: 35, active: true },
+    { mp: 40, active: true },
+    { mp: 30, active: false }, // inactive line excluded
+  ];
+  const totalMp = activeLines.filter((l) => l.active).reduce((s, l) => s + l.mp, 0);
+  assert.equal(totalMp, 75);
+  const janGrossMo = totalMp * 26 * 10; // 19,500 hrs
+  const janNetCap = monthlyBudgetHrs(janGrossMo, 5, 55); // 19,500 * 0.95 * 0.55 = 10,188.75 hrs
+  assert.equal(janNetCap, 10188.75);
+
+  // Cross-month order booking: plan starts 2026-12-29 (Tue) for 5,000 pcs on 35M line, SMV 16.5, 55% eff, [50,70,80,100]
+  // Dec 29 (D1: 50% -> 350), Dec 30 (D2: 70% -> 490), Dec 31 (D3: 80% -> 560) => 1,400 pcs booked in 2026-12
+  // Remaining 3,600 pcs sew in 2027-01 (skipping Fri 2027-01-01)
+  const d1 = dailyTarget(35, 10, 55, 50, 16.5);
+  const d2 = dailyTarget(35, 10, 55, 70, 16.5);
+  const d3 = dailyTarget(35, 10, 55, 80, 16.5);
+  assert.deepEqual([d1, d2, d3], [350, 490, 560]);
+  const decPcs = d1 + d2 + d3; // 1,400 pcs
+  const janPcs = 5000 - decPcs; // 3,600 pcs
+  assert.equal(decPcs, 1400);
+  assert.equal(janPcs, 3600);
+  assert.equal((decPcs * 16.5) / 60, 385); // 385.0 hrs booked in Dec 2026
+  assert.equal((janPcs * 16.5) / 60, 990); // 990.0 hrs booked in Jan 2027
+});
+
+
