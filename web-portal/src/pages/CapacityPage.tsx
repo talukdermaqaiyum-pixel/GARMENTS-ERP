@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Calculator, Calendar, Clock, Gauge, Layers, TrendingUp } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Calculator, Calendar, Clock, Gauge, Layers, TrendingUp } from 'lucide-react';
 import type { EfficiencyBasis, ErpDataset } from '../types/erp';
 import {
   DEFAULT_COT_CAP_MIN,
@@ -30,7 +30,18 @@ export const CapacityPage: React.FC<{
   data: ErpDataset;
   efficiencyBasis?: EfficiencyBasis;
   cotCapMin?: number;
-}> = ({ data, efficiencyBasis = 'HELPER_INCLUSIVE', cotCapMin = DEFAULT_COT_CAP_MIN }) => {
+  onAllocateOrder?: (orderId: string) => void;
+}> = ({
+  data,
+  efficiencyBasis = 'HELPER_INCLUSIVE',
+  cotCapMin = DEFAULT_COT_CAP_MIN,
+  onAllocateOrder,
+}) => {
+  const fmtHours = (n: number, decimals = 1) =>
+    n.toLocaleString('en-US', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
   // Planning horizon & factory budget assumptions (working days & hours come from actual calendar & shifts)
   const [horizonMonths, setHorizonMonths] = useState(3);
   const [absenteeismPct, setAbsenteeismPct] = useState(5);
@@ -214,7 +225,11 @@ export const CapacityPage: React.FC<{
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <PastelKpiCard
           title={`Gross MO Hours (${monthlyRows.length}M)`}
-          value={hasCapacity ? `${fmtInt(totalMoHours)} hrs` : 'No data'}
+          value={
+            <span className="whitespace-nowrap text-[19px] sm:text-[21px] 2xl:text-[24px]">
+              {hasCapacity ? `${fmtInt(totalMoHours)} hrs` : 'No data'}
+            </span>
+          }
           subtitle={
             hasCapacity
               ? `${activeLines.length} lines · ${totalCadreMo} M × ${totalWorkingDays} wd × ${defaultShiftHours}h`
@@ -226,7 +241,11 @@ export const CapacityPage: React.FC<{
 
         <PastelKpiCard
           title="Net Factory Capacity"
-          value={hasCapacity ? `${fmtInt(totalNetCapHours)} hrs` : 'No data'}
+          value={
+            <span className="whitespace-nowrap text-[19px] sm:text-[21px] 2xl:text-[24px]">
+              {hasCapacity ? `${fmtInt(totalNetCapHours)} hrs` : 'No data'}
+            </span>
+          }
           subtitle={`Calendar-based · ${absenteeismPct}% Ab% · ${budgetEffPct}% Eff`}
           icon={<Layers className="h-5 w-5" />}
           tone="emerald"
@@ -234,7 +253,11 @@ export const CapacityPage: React.FC<{
 
         <PastelKpiCard
           title="Planned Sewing Booked"
-          value={hasCapacity ? `${fmtInt(totalBookedHours)} hrs` : 'No data'}
+          value={
+            <span className="whitespace-nowrap text-[19px] sm:text-[21px] 2xl:text-[24px]">
+              {hasCapacity ? `${fmtInt(totalBookedHours)} hrs` : 'No data'}
+            </span>
+          }
           subtitle={
             hasCapacity
               ? `Open: ${fmtInt(Math.max(0, totalNetCapHours - totalBookedHours))} hrs · Unalloc: ${fmtInt(totalUnallocatedHours)} hrs`
@@ -246,7 +269,11 @@ export const CapacityPage: React.FC<{
 
         <PastelKpiCard
           title="Booked Utilization"
-          value={hasCapacity ? fmtPct(overallUtil) : 'No data'}
+          value={
+            <span className="whitespace-nowrap text-[19px] sm:text-[21px] 2xl:text-[24px]">
+              {hasCapacity ? fmtPct(overallUtil) : 'No data'}
+            </span>
+          }
           badge={
             !hasCapacity
               ? { label: 'No data', tone: 'neutral' }
@@ -328,14 +355,14 @@ export const CapacityPage: React.FC<{
           <table className="w-full text-left text-xs">
             <thead className="border-y border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
               <tr>
-                <th className="px-4 py-3">Month</th>
-                <th className="px-4 py-3">Working Calendar</th>
-                <th className="px-4 py-3">Lines · Manpower</th>
-                <th className="px-4 py-3">Net Capacity (Hrs)</th>
-                <th className="px-4 py-3">Planned Booked (Hrs / Pcs)</th>
-                <th className="px-4 py-3">Open (Hrs)</th>
-                <th className="px-4 py-3">O/Booked (Hrs)</th>
-                <th className="px-4 py-3">Utilization</th>
+                <th className="whitespace-nowrap px-3.5 py-3">Month</th>
+                <th className="whitespace-nowrap px-3.5 py-3">Working Calendar</th>
+                <th className="whitespace-nowrap px-3.5 py-3">Lines · Manpower</th>
+                <th className="whitespace-nowrap px-3.5 py-3">Net Capacity (Hrs)</th>
+                <th className="whitespace-nowrap px-3.5 py-3">Planned Booked</th>
+                <th className="whitespace-nowrap px-3.5 py-3">Open (Hrs)</th>
+                <th className="whitespace-nowrap px-3.5 py-3">O/Booked</th>
+                <th className="whitespace-nowrap px-3.5 py-3">Utilization</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -347,33 +374,33 @@ export const CapacityPage: React.FC<{
                     onClick={() => setSelectedMonthKey(row.monthKey)}
                     className={`cursor-pointer transition-colors ${isSelected ? 'bg-teal-50/70' : 'hover:bg-slate-50'}`}
                   >
-                    <td className="px-4 py-3 font-bold text-slate-900">
+                    <td className="whitespace-nowrap px-3.5 py-3 font-bold text-slate-900">
                       <div>{row.label}</div>
                       <div className="text-[10px] font-normal text-slate-500">
                         {row.bookings.length} planned order(s)
                       </div>
                     </td>
-                    <td className="tnum px-4 py-3 text-slate-700">
+                    <td className="tnum whitespace-nowrap px-3.5 py-3 text-slate-700">
                       <span className="font-bold text-slate-900">{row.workingDays} wd</span>
                       <span className="ml-1.5 text-[11px] text-slate-500">
                         ({row.fridays} Fri{row.holidays > 0 ? ` · ${row.holidays} hol` : ''})
                       </span>
                     </td>
-                    <td className="tnum px-4 py-3 text-slate-700">
+                    <td className="tnum whitespace-nowrap px-3.5 py-3 text-slate-700">
                       {row.activeLines} lines · <strong>{row.totalManpower} M</strong> × {row.shiftHours}h
                     </td>
-                    <td className="tnum px-4 py-3 font-semibold text-cyan-800">
+                    <td className="tnum whitespace-nowrap px-3.5 py-3 font-semibold text-cyan-800">
                       {row.netCapacityHours > 0 ? `${fmtInt(row.netCapacityHours)} hrs` : 'No data'}
                     </td>
-                    <td className="tnum px-4 py-3">
+                    <td className="tnum whitespace-nowrap px-3.5 py-3">
                       <div className="font-semibold text-emerald-700">{fmtInt(row.bookedHours)} hrs</div>
                       <div className="text-[10px] text-slate-500">{fmtInt(row.bookedPcs)} pcs</div>
                     </td>
-                    <td className="tnum px-4 py-3 text-slate-700">{fmtInt(row.openHours)}</td>
-                    <td className={`tnum px-4 py-3 font-bold ${row.overbookedHours > 0 ? 'text-red-600' : 'text-slate-400'}`}>
+                    <td className="tnum whitespace-nowrap px-3.5 py-3 text-slate-700">{fmtInt(row.openHours)}</td>
+                    <td className={`tnum whitespace-nowrap px-3.5 py-3 font-bold ${row.overbookedHours > 0 ? 'text-red-600' : 'text-slate-400'}`}>
                       {fmtInt(row.overbookedHours)}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="whitespace-nowrap px-3.5 py-3">
                       {row.netCapacityHours <= 0 ? (
                         <StatusBadge label="No data" tone="neutral" />
                       ) : (
@@ -421,7 +448,7 @@ export const CapacityPage: React.FC<{
                       </div>
                     </div>
                     <div className="tnum text-right">
-                      <div className="font-bold text-teal-700">{fmtNum(b.bookedHours, 1)} h</div>
+                      <div className="font-bold text-teal-700">{fmtHours(b.bookedHours, 1)} h</div>
                       <div className="text-[10px] text-slate-500">{fmtInt(b.bookedPcs)} pcs</div>
                     </div>
                   </div>
@@ -453,31 +480,44 @@ export const CapacityPage: React.FC<{
             <table className="w-full text-left text-xs">
               <thead className="border-y border-amber-200/80 bg-white/70 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                 <tr>
-                  <th className="px-3 py-2">Style / Buyer</th>
-                  <th className="px-3 py-2">Ex-Factory</th>
-                  <th className="px-3 py-2">Unallocated Qty</th>
-                  <th className="px-3 py-2">SMV</th>
-                  <th className="px-3 py-2">Required Hours</th>
+                  <th className="whitespace-nowrap px-3 py-2">Style / Buyer</th>
+                  <th className="whitespace-nowrap px-3 py-2">Ex-Factory</th>
+                  <th className="whitespace-nowrap px-3 py-2">Unallocated Qty</th>
+                  <th className="whitespace-nowrap px-3 py-2">SMV</th>
+                  <th className="whitespace-nowrap px-3 py-2">Required Hours</th>
+                  {onAllocateOrder && <th className="whitespace-nowrap px-3 py-2 text-right">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-amber-100">
                 {unallocatedOrders.map(({ order, unallocatedQty, smv, reqHours, exFactoryMonth }) => (
                   <tr key={order.id} className="bg-white/60">
-                    <td className="px-3 py-2 font-bold text-slate-900">
+                    <td className="whitespace-nowrap px-3 py-2 font-bold text-slate-900">
                       {order.style_id} <span className="font-normal text-slate-500">· {order.buyer}</span>
                     </td>
-                    <td className="tnum px-3 py-2 text-slate-700">
+                    <td className="tnum whitespace-nowrap px-3 py-2 text-slate-700">
                       {order.ex_factory} <span className="text-[11px] text-slate-500">({exFactoryMonth})</span>
                     </td>
-                    <td className="tnum px-3 py-2 font-semibold text-slate-800">
+                    <td className="tnum whitespace-nowrap px-3 py-2 font-semibold text-slate-800">
                       {fmtInt(unallocatedQty)} / {fmtInt(order.qty)} pcs
                     </td>
-                    <td className="tnum px-3 py-2 text-slate-700">
+                    <td className="tnum whitespace-nowrap px-3 py-2 text-slate-700">
                       {smv > 0 ? `${fmtNum(smv, 2)} m` : <span className="text-slate-400">No SMV</span>}
                     </td>
-                    <td className="tnum px-3 py-2 font-bold text-amber-800">
-                      {smv > 0 ? `${fmtNum(reqHours, 1)} hrs` : 'No data'}
+                    <td className="tnum whitespace-nowrap px-3 py-2 font-bold text-amber-800">
+                      {smv > 0 ? `${fmtHours(reqHours, 1)} hrs` : 'No data'}
                     </td>
+                    {onAllocateOrder && (
+                      <td className="whitespace-nowrap px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => onAllocateOrder(order.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-800 transition-colors hover:bg-teal-600 hover:text-white"
+                        >
+                          Allocate
+                          <ArrowRight className="h-3 w-3" />
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -489,12 +529,17 @@ export const CapacityPage: React.FC<{
       {/* Interactive Planning Standards Calculator */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-3">
-          <div className="mb-4 flex items-center gap-2">
-            <Calculator className="h-4 w-4 text-teal-600" />
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Production &amp; Planning Standards Simulator</h3>
-              <p className="text-xs text-slate-500">
-                Auto-applies Peak Plan Eff% (65%/55%/50%), New vs Repeat Ladder, 75% WIP Rule &amp; Line Feeding Time.
+          <div className="mb-4 flex items-start gap-2">
+            <Calculator className="mt-0.5 h-4 w-4 shrink-0 text-teal-600" />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900">Production &amp; Planning Standards Simulator</h3>
+                <span className="inline-flex items-center whitespace-nowrap rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                  Sandbox Calculator
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Standalone what-if tool (independent of live orders above). Auto-applies Peak Plan Eff% (65%/55%/50%), New vs Repeat Ladder, 75% WIP Rule &amp; Line Feeding Time.
               </p>
             </div>
           </div>
@@ -563,7 +608,7 @@ export const CapacityPage: React.FC<{
 
             <div className="mt-3 border-t border-white/10 pt-3 text-[11px] text-slate-200">
               <strong>75% WIP First-Day Rule:</strong> Prev balance is{' '}
-              <span className="font-mono font-bold">{fmtPct(firstDayResolution.balancePctOfDay)}</span> of daily output →{' '}
+              <span className="tnum font-bold tracking-normal">{fmtPct(firstDayResolution.balancePctOfDay)}</span> of daily output →{' '}
               {firstDayResolution.shiftedToNextDay ? (
                 <span className="font-bold text-amber-300">
                   Shifted Day 1 to Next Working Day ({firstDayResolution.effectiveStartIso})

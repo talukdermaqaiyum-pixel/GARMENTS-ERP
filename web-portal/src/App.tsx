@@ -3152,6 +3152,7 @@ export default function App() {
               data={data}
               efficiencyBasis={efficiencyBasis}
               cotCapMin={cotCapMin}
+              onAllocateOrder={handleQuickAssignLine}
             />
           )}
           {route === 'loading' && (
