@@ -599,6 +599,43 @@ export const DashboardPage: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Step 0 First-Time Factory Setup Guide (auto-hides once >=1 active Line & Shift exist) */}
+      {profile.role === 'admin' &&
+        (data.lines.filter((l) => l.active).length === 0 || data.shifts.filter((s) => s.active).length === 0) && (
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50/90 px-5 py-4 shadow-xs">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-amber-800">
+                <AlertTriangle className="h-4 w-4 text-amber-600" />
+                Step 0: First-Time Factory Setup
+              </div>
+              <p className="mt-1 text-xs text-amber-900/90">
+                Configure active <strong>Sewing Lines</strong>, <strong>Shifts</strong>, <strong>Holidays</strong>, and your{' '}
+                <strong>{efficiencyBasis === 'OPERATOR_ONLY' ? 'Operator-Only' : 'Helper-Inclusive'}</strong> formula rule before loading orders.
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2 text-[11px] font-semibold">
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${data.lines.filter((l) => l.active).length > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-white text-amber-800 border border-amber-200'}`}>
+                  {data.lines.filter((l) => l.active).length > 0 ? <CheckCircle2 className="h-3 w-3" /> : '○'} Lines ({data.lines.filter((l) => l.active).length})
+                </span>
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${data.shifts.filter((s) => s.active).length > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-white text-amber-800 border border-amber-200'}`}>
+                  {data.shifts.filter((s) => s.active).length > 0 ? <CheckCircle2 className="h-3 w-3" /> : '○'} Shifts ({data.shifts.filter((s) => s.active).length})
+                </span>
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${data.holidays.length > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-white text-amber-800 border border-amber-200'}`}>
+                  {data.holidays.length > 0 ? <CheckCircle2 className="h-3 w-3" /> : '○'} Holidays ({data.holidays.length})
+                </span>
+              </div>
+            </div>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('master')}
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-amber-600 px-4 text-xs font-bold text-white shadow-xs transition hover:bg-amber-700"
+              >
+                Open Master Data &amp; SOPs <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
       {/* 4 Pastel Gradient KPI Cards using shared PastelKpiCard */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <PastelKpiCard

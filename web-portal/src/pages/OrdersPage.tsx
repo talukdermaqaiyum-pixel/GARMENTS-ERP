@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   BarChart3,
+  CalendarRange,
   CheckCircle2,
   ClipboardList,
   Clock,
@@ -705,6 +706,17 @@ export const OrdersPage: React.FC<Props> = ({
             <option value="SEMI_CRITICAL">Semi-Critical</option>
             <option value="CRITICAL">Critical</option>
           </select>
+
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('capacity')}
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/95 px-3.5 text-xs font-bold text-slate-700 transition hover:bg-teal-50 hover:border-teal-200 hover:text-teal-800"
+              title="Check monthly factory capacity before booking large orders"
+            >
+              <CalendarRange className="h-3.5 w-3.5 text-[#0D7C86]" /> Check Capacity
+            </button>
+          )}
 
           {canWrite && (
             <button

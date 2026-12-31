@@ -120,6 +120,40 @@ export const MasterDataPage: React.FC<Props> = ({
         </p>
       </div>
 
+      {/* Step 0: Factory Setup Readiness Strip */}
+      <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-4">
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">1. Active Lines</div>
+          <div className="mt-1 flex items-center justify-between">
+            <span className="tnum text-sm font-extrabold text-slate-900">{data.lines.filter((l) => l.active).length}</span>
+            <StatusBadge label={data.lines.some((l) => l.active) ? 'Ready' : 'Needed'} tone={data.lines.some((l) => l.active) ? 'success' : 'warning'} />
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">2. Active Shifts</div>
+          <div className="mt-1 flex items-center justify-between">
+            <span className="tnum text-sm font-extrabold text-slate-900">{data.shifts.filter((s) => s.active).length}</span>
+            <StatusBadge label={data.shifts.some((s) => s.active) ? 'Ready' : 'Needed'} tone={data.shifts.some((s) => s.active) ? 'success' : 'warning'} />
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">3. Holidays</div>
+          <div className="mt-1 flex items-center justify-between">
+            <span className="tnum text-sm font-extrabold text-slate-900">{data.holidays.length}</span>
+            <StatusBadge label={data.holidays.length > 0 ? 'Set' : 'Optional'} tone={data.holidays.length > 0 ? 'success' : 'neutral'} />
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">4. IE Rule &amp; COT Cap</div>
+          <div className="mt-1 flex items-center justify-between gap-2">
+            <span className="truncate text-xs font-extrabold text-slate-900">
+              {efficiencyBasis === 'OPERATOR_ONLY' ? 'Op-Only' : 'Op+Hlp'} · {cotCapMin}m
+            </span>
+            <StatusBadge label="Active" tone="info" />
+          </div>
+        </div>
+      </div>
+
       {/* Admin User Approval, Role & Line Access Manager */}
       {isAdmin && (
         <UserManagementPanel

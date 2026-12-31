@@ -169,6 +169,13 @@ export const Layout: React.FC<LayoutProps> = ({
     return (draftSmv > 0 ? 1 : 0) + overbooked + (riskCount > 0 ? 1 : 0);
   }, [data.standards, data.plans, data.riskAnalysis]);
 
+  const needsFactorySetup = useMemo(() => {
+    if (profile.role !== 'admin') return false;
+    const activeLines = data.lines.filter((l) => l.active).length;
+    const activeShifts = data.shifts.filter((s) => s.active).length;
+    return activeLines === 0 || activeShifts === 0;
+  }, [profile.role, data.lines, data.shifts]);
+
   const userInitial = (profile.full_name || profile.email || 'M').trim().charAt(0).toUpperCase();
   const rolePretty = profile.role.charAt(0).toUpperCase() + profile.role.slice(1);
 
@@ -215,6 +222,11 @@ export const Layout: React.FC<LayoutProps> = ({
                         active ? 'bg-emerald-200' : 'bg-emerald-400'
                       }`}
                     />
+                  )}
+                  {item.id === 'master' && needsFactorySetup && (
+                    <span className="rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-300">
+                      Setup
+                    </span>
                   )}
                 </>
               )}
