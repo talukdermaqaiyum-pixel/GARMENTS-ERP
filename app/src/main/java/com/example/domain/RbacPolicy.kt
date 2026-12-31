@@ -15,20 +15,36 @@ enum class UserRole(val code: String, val label: String) {
     }
 }
 
-enum class ErpModule(val title: String) {
-    DASHBOARD("Dashboard"),
-    ORDERS("Orders & Styles"),
-    CAPACITY("Capacity & Booking"),
-    LINE_LOADING("Line Loading"),
-    PLANNING_SOPS("Planning SOPs"),
-    IE_STANDARDS("IE Standards"),
-    FLOOR_ENTRY("Floor Entry"),
-    WIP_PIPELINE("WIP Pipeline"),
-    QUALITY("Quality Control"),
-    SYNC_QUEUE("Sync Queue"),
-    REPORTS("Reports & Export"),
-    MASTER_DATA("Master Data"),
-    USERS_AUDIT("Users & Audit"),
+enum class ErpNavSection(val title: String) {
+    OVERVIEW("OVERVIEW"),
+    PRE_PRODUCTION("PRE-PRODUCTION & PLANNING"),
+    FLOOR_EXECUTION("FLOOR & EXECUTION"),
+    MONITORING("MONITORING & ANALYTICS"),
+    ADMINISTRATION("ADMINISTRATION"),
+}
+
+enum class ErpModule(val title: String, val section: ErpNavSection) {
+    DASHBOARD("Dashboard", ErpNavSection.OVERVIEW),
+
+    // Pre-Production & Planning sequence (Steps 1–4)
+    ORDERS("Orders & Styles", ErpNavSection.PRE_PRODUCTION),
+    IE_STANDARDS("IE Standards", ErpNavSection.PRE_PRODUCTION),
+    PLANNING_SOPS("Planning SOPs", ErpNavSection.PRE_PRODUCTION),
+    CAPACITY("Capacity & Booking", ErpNavSection.PRE_PRODUCTION),
+    LINE_LOADING("Line Loading", ErpNavSection.PRE_PRODUCTION),
+
+    // Floor Execution (Line Input -> Sewing -> QC -> Finishing/Packing/Shipment)
+    WIP_PIPELINE("WIP Pipeline", ErpNavSection.FLOOR_EXECUTION),
+    FLOOR_ENTRY("Floor Entry", ErpNavSection.FLOOR_EXECUTION),
+    QUALITY("Quality Control", ErpNavSection.FLOOR_EXECUTION),
+
+    // Monitoring & Analytics
+    SYNC_QUEUE("Sync Queue", ErpNavSection.MONITORING),
+    REPORTS("Reports & Export", ErpNavSection.MONITORING),
+
+    // Administration (one-time factory setup & audit)
+    MASTER_DATA("Master Data", ErpNavSection.ADMINISTRATION),
+    USERS_AUDIT("Users & Audit", ErpNavSection.ADMINISTRATION),
 }
 
 /** Exact RBAC matrix from TRD v1.1 Section 5. */
@@ -50,11 +66,11 @@ object RbacPolicy {
         UserRole.PLANNER -> listOf(
             ErpModule.DASHBOARD,
             ErpModule.ORDERS,
+            ErpModule.IE_STANDARDS,
+            ErpModule.PLANNING_SOPS,
             ErpModule.CAPACITY,
             ErpModule.LINE_LOADING,
-            ErpModule.PLANNING_SOPS,
             ErpModule.WIP_PIPELINE,
-            ErpModule.IE_STANDARDS,
             ErpModule.QUALITY,
             ErpModule.REPORTS,
             ErpModule.MASTER_DATA,
@@ -62,39 +78,39 @@ object RbacPolicy {
         UserRole.IE -> listOf(
             ErpModule.DASHBOARD,
             ErpModule.ORDERS,
+            ErpModule.IE_STANDARDS,
+            ErpModule.PLANNING_SOPS,
             ErpModule.CAPACITY,
             ErpModule.LINE_LOADING,
-            ErpModule.PLANNING_SOPS,
             ErpModule.WIP_PIPELINE,
-            ErpModule.IE_STANDARDS,
             ErpModule.QUALITY,
             ErpModule.REPORTS,
             ErpModule.MASTER_DATA,
         )
         UserRole.SUPERVISOR -> listOf(
-            ErpModule.FLOOR_ENTRY,
-            ErpModule.WIP_PIPELINE,
-            ErpModule.SYNC_QUEUE,
             ErpModule.DASHBOARD,
             ErpModule.LINE_LOADING,
+            ErpModule.WIP_PIPELINE,
+            ErpModule.FLOOR_ENTRY,
             ErpModule.QUALITY,
+            ErpModule.SYNC_QUEUE,
             ErpModule.REPORTS,
         )
         UserRole.QC -> listOf(
-            ErpModule.QUALITY,
-            ErpModule.SYNC_QUEUE,
             ErpModule.DASHBOARD,
             ErpModule.FLOOR_ENTRY,
+            ErpModule.QUALITY,
+            ErpModule.SYNC_QUEUE,
             ErpModule.REPORTS,
         )
         UserRole.VIEWER -> listOf(
             ErpModule.DASHBOARD,
             ErpModule.ORDERS,
+            ErpModule.IE_STANDARDS,
+            ErpModule.PLANNING_SOPS,
             ErpModule.CAPACITY,
             ErpModule.LINE_LOADING,
-            ErpModule.PLANNING_SOPS,
             ErpModule.WIP_PIPELINE,
-            ErpModule.IE_STANDARDS,
             ErpModule.QUALITY,
             ErpModule.REPORTS,
         )

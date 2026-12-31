@@ -81,6 +81,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.ErpModule
+import com.example.domain.ErpNavSection
 import com.example.domain.RbacPolicy
 import com.example.domain.UserRole
 import com.example.ui.ErpUiState
@@ -582,37 +583,26 @@ private fun ErpSidebar(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Text(
-                "WORKSPACE",
-                color = Color(0xFF7B98A8),
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            )
-            modules.filter { it != ErpModule.MASTER_DATA && it != ErpModule.USERS_AUDIT }.forEach { module ->
-                SidebarItem(
-                    module = module,
-                    selected = state.activeModule == module,
-                    badge = if (module == ErpModule.SYNC_QUEUE) state.pendingSyncCount + state.conflictCount else 0,
-                    onClick = { onSelect(module) },
-                )
-            }
-
-            val adminMods = modules.filter { it == ErpModule.MASTER_DATA || it == ErpModule.USERS_AUDIT }
-            if (adminMods.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "ADMINISTRATION",
-                    color = Color(0xFF7B98A8),
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                )
-                adminMods.forEach { module ->
-                    SidebarItem(
-                        module = module,
-                        selected = state.activeModule == module,
-                        badge = 0,
-                        onClick = { onSelect(module) },
+            var renderedSection = false
+            ErpNavSection.entries.forEach { section ->
+                val sectionMods = modules.filter { it.section == section }
+                if (sectionMods.isNotEmpty()) {
+                    if (renderedSection) Spacer(Modifier.height(10.dp))
+                    renderedSection = true
+                    Text(
+                        section.title,
+                        color = Color(0xFF7B98A8),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
+                    sectionMods.forEach { module ->
+                        SidebarItem(
+                            module = module,
+                            selected = state.activeModule == module,
+                            badge = if (module == ErpModule.SYNC_QUEUE) state.pendingSyncCount + state.conflictCount else 0,
+                            onClick = { onSelect(module) },
+                        )
+                    }
                 }
             }
         }
