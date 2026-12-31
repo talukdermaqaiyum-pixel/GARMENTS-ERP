@@ -127,11 +127,59 @@ fun DashboardScreen(
     val avgUtil = if (activePlans.isEmpty()) 0.0 else activePlans.map { it.utilizationPct }.average()
     val overbookedPlans = activePlans.filter { it.utilizationPct > 100.0 }
 
-    val orderRisks = remember(state.orders, state.plans, state.production, state.wipLogs, state.selectedDateIso, state.holidayDates) {
+    val orderRisks = remember(state.orders, state.plans, state.lines, state.shifts, state.standards, state.production, state.wipLogs, state.selectedDateIso, state.holidayDates) {
         state.orders.associate { o ->
             val ordPlans = state.plans.filter { it.orderStyleId == o.id }
             val allocatedQty = ordPlans.sumOf { it.qty }
-            val maxProjectedEnd = ordPlans.maxOfOrNull { it.projectedEndIso }
+            val maxForecastEnd = ordPlans.maxOfOrNull { p ->
+                val line = state.lines.firstOrNull { it.id == p.lineId }
+                val shift = state.shifts.firstOrNull { it.id == p.shiftId }
+                val std = state.standards.firstOrNull { it.id == p.standardId }
+                    ?: state.latestStandardForOrder(o.id)
+                val smv = std?.smv ?: 18.0
+                if (line != null && shift != null && smv > 0.0) {
+                    val planProd = state.production.filter {
+                        it.lineId == p.lineId && it.orderStyleId == p.orderStyleId && it.hourSlot != "DAY-TOTAL"
+                    }
+                    val pQty = planProd.sumOf { it.goodQty }
+                    val lastLog = planProd.maxOfOrNull { it.dateIso }
+                    val hasToday = planProd.any { it.dateIso == state.selectedDateIso && it.goodQty > 0 }
+                    val byDate = planProd.groupBy { it.dateIso }
+                    var completedQty = 0
+                    var completedDays = 0
+                    byDate.forEach { (dIso, rows) ->
+                        val sum = rows.sumOf { it.goodQty }
+                        val hasFull = rows.any { it.hourSlot == IeFormulaEngine.FULL_DAY_SLOT }
+                        if (sum > 0 && (dIso < state.selectedDateIso || hasFull)) {
+                            completedQty += sum
+                            completedDays++
+                        }
+                    }
+                    val parsedCurve = std?.learningCurveCsv?.let { IeFormulaEngine.parseLearningCurve(it) }.orEmpty()
+                    val curve = if (parsedCurve.isNotEmpty()) parsedCurve else IeFormulaEngine.newStylePlanningLadder(smv)
+                    IeFormulaEngine.computePlanLiveForecast(
+                        planQty = p.qty,
+                        producedQty = pQty,
+                        baselineProjectedEndIso = p.projectedEndIso,
+                        startDateIso = p.startDateIso,
+                        asOfIso = state.selectedDateIso,
+                        exFactoryIso = o.exFactoryIso,
+                        manpower = IeFormulaEngine.directManpower(line.stdOperators, line.stdHelpers),
+                        workingHours = shift.netHours,
+                        targetEffPct = IeFormulaEngine.peakPlanEffByTier(o.complexity, smv),
+                        smvMin = smv,
+                        learningCurve = curve,
+                        feedingTimeMin = p.cotMin.toDouble(),
+                        holidays = state.holidayDates,
+                        completedDaysQty = completedQty,
+                        completedDaysCount = completedDays,
+                        hasLogOnAsOfDate = hasToday,
+                        lastLogDateIso = lastLog,
+                    ).forecastEndIso
+                } else {
+                    p.projectedEndIso
+                }
+            }
             val producedQty = state.production
                 .filter { it.orderStyleId == o.id && it.hourSlot != "DAY-TOTAL" }
                 .sumOf { it.goodQty }
@@ -145,7 +193,7 @@ fun DashboardScreen(
                 status = o.status,
                 exFactoryIso = o.exFactoryIso,
                 asOfIso = state.selectedDateIso,
-                maxProjectedEndIso = maxProjectedEnd,
+                maxProjectedEndIso = maxForecastEnd,
                 holidays = state.holidayDates,
                 shippedQty = shippedQty,
             )

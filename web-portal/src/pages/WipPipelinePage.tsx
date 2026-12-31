@@ -242,9 +242,15 @@ export const WipPipelinePage: React.FC<Props> = ({
     const prevInputTotal = data.wipLogs
       .filter((l) => l.order_style_id === safeOrderId && l.stage === 'INPUT')
       .reduce((s, l) => s + l.qty, 0);
+    const prevFinishingTotal = data.wipLogs
+      .filter((l) => l.order_style_id === safeOrderId && l.stage === 'FINISHING')
+      .reduce((s, l) => s + l.qty, 0);
     const sewingTotal = data.production
       .filter((p) => p.order_style_id === safeOrderId)
       .reduce((s, p) => s + p.good_qty, 0);
+    const qcRejectQty = data.qc
+      .filter((q) => q.order_style_id === safeOrderId)
+      .reduce((s, q) => s + q.reject_qty, 0);
     return validateWipStageSave({
       stage,
       qty,
@@ -252,11 +258,13 @@ export const WipPipelinePage: React.FC<Props> = ({
       inputExclSelf: sumStage('INPUT'),
       prevInputTotal,
       sewingTotal,
+      qcRejectQty,
+      prevFinishingTotal,
       finishingExclSelf: sumStage('FINISHING'),
       packingExclSelf: sumStage('PACKING'),
       shipmentExclSelf: sumStage('SHIPMENT'),
     });
-  }, [data.wipLogs, data.production, safeOrderId, editingId, stage, qty]);
+  }, [data.wipLogs, data.production, data.qc, safeOrderId, editingId, stage, qty]);
 
   const projectedCutWarning = useMemo(() => {
     if (stage !== 'CUTTING') return null;

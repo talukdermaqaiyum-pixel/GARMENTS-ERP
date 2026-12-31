@@ -161,27 +161,52 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
         ? (data.shifts.find((sh) => sh.id === runningPlan.shift_id)?.net_hours ?? 10)
         : 10;
 
-      let curvePct = 100;
-      let runDay = 1;
-      if (runningPlan && runningPlan.start_date <= TODAY_ISO) {
-        runDay = Math.max(1, workingDaysBetweenIso(runningPlan.start_date, TODAY_ISO, holidaySet));
-        const ladder = standardPlanningLadder(smv, Boolean(runningPlan.is_repeat_style));
-        if (ladder.length > 0) {
-          curvePct = ladder[Math.min(runDay - 1, ladder.length - 1)];
+      const resolvePlanTargetParams = (oid: string) => {
+        const o = data.orders.find((x) => x.id === oid) ?? null;
+        const st = data.standards.find((s) => s.order_style_id === oid) ?? null;
+        const pl = data.plans.find((p) => p.line_id === line.id && p.order_style_id === oid) ?? runningPlan;
+        const pSmv = st?.smv ?? smv;
+        const pEff = peakPlanEffByTier(o?.complexity, pSmv);
+        const pShiftHrs = pl ? (data.shifts.find((sh) => sh.id === pl.shift_id)?.net_hours ?? shiftHours) : shiftHours;
+        let pCurve = 100;
+        let pRunDay = 1;
+        let pEffHours = pShiftHrs;
+        if (pl && pl.start_date <= TODAY_ISO) {
+          pRunDay = Math.max(1, workingDaysBetweenIso(pl.start_date, TODAY_ISO, holidaySet));
+          const ladder =
+            st?.learning_curve && st.learning_curve.length > 0
+              ? st.learning_curve
+              : standardPlanningLadder(pSmv, Boolean(pl.is_repeat_style));
+          if (ladder.length > 0) {
+            pCurve = ladder[Math.min(pRunDay - 1, ladder.length - 1)];
+          }
+          if (pRunDay === 1) {
+            const feedingMin = pl.feeding_time_min ?? st?.cot_min ?? 0;
+            if (feedingMin > 0) {
+              pEffHours = Math.max(0.5, pShiftHrs - feedingMin / 60);
+            }
+          }
         }
-      }
+        return { smv: pSmv, targetEff: pEff, shiftHours: pShiftHrs, effHours: pEffHours, curvePct: pCurve, runDay: pRunDay, hasPlan: Boolean(pl) };
+      };
+
+      const primaryParams = orderId ? resolvePlanTargetParams(orderId) : { smv, targetEff, shiftHours, effHours: shiftHours, curvePct: 100, runDay: 1, hasPlan: Boolean(runningPlan) };
+      const curvePct = primaryParams.curvePct;
+      const runDay = primaryParams.runDay;
 
       const goodQty = todayProd.reduce((s, e) => s + e.good_qty, 0);
       let grossMin = 0;
       let totalHrs = 0;
       let opHrs = 0;
       let hlpHrs = 0;
+      const hrsByOrder = new Map<string, number>();
       todayProd.forEach((e) => {
         const hrs = entryWorkingHours(e.hour_slot, shiftHours, e.actual_hours);
         totalHrs += hrs;
         opHrs += e.operators * hrs;
         hlpHrs += e.helpers * hrs;
         grossMin += grossAvailableMinutes(directManpower(e.operators, e.helpers), hrs);
+        hrsByOrder.set(e.order_style_id, (hrsByOrder.get(e.order_style_id) ?? 0) + hrs);
       });
       const ops = totalHrs > 0 ? Math.round(opHrs / totalHrs) : line.std_operators;
       const hlp = totalHrs > 0 ? Math.round(hlpHrs / totalHrs) : line.std_helpers;
@@ -198,17 +223,38 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
 
       const isIdle = !runningPlan;
       const hasFullDay = todayProd.some((e) => isFullDaySlot(e.hour_slot));
-      const fullDayTgt = activeLineDailyTarget({
-        hasAllocation: !isIdle,
-        manpower,
-        workingHours: shiftHours,
-        targetEffPct: targetEff,
-        curvePct,
-        smvMin: smv,
-      });
-      const perHrTgt = !isIdle
-        ? hourlyTarget(manpower, shiftHours, targetEff, curvePct, smv)
-        : 0;
+      let fullDayTgt = 0;
+      let perHrTgt = 0;
+      if (!isIdle) {
+        if (hrsByOrder.size > 1 && totalHrs > 0) {
+          // Mid-day style changeover: blend daily & hourly targets across logged styles by hours worked
+          hrsByOrder.forEach((styleHrs, oid) => {
+            const p = resolvePlanTargetParams(oid);
+            const weight = styleHrs / totalHrs;
+            fullDayTgt += activeLineDailyTarget({
+              hasAllocation: p.hasPlan,
+              manpower,
+              workingHours: p.effHours,
+              targetEffPct: p.targetEff,
+              curvePct: p.curvePct,
+              smvMin: p.smv,
+            }) * weight;
+            perHrTgt += hourlyTarget(manpower, p.effHours, p.targetEff, p.curvePct, p.smv) * weight;
+          });
+          fullDayTgt = Math.round(fullDayTgt);
+          perHrTgt = Math.round(perHrTgt);
+        } else {
+          fullDayTgt = activeLineDailyTarget({
+            hasAllocation: !isIdle,
+            manpower,
+            workingHours: primaryParams.effHours,
+            targetEffPct: primaryParams.targetEff,
+            curvePct: primaryParams.curvePct,
+            smvMin: primaryParams.smv,
+          });
+          perHrTgt = hourlyTarget(manpower, primaryParams.effHours, primaryParams.targetEff, primaryParams.curvePct, primaryParams.smv);
+        }
+      }
       const hourlyOnly = todayProd.filter((e) => !isFullDaySlot(e.hour_slot));
 
       // Cumulative target up to the latest logged hour slot (or full-day target when FULL_DAY logged / planned with 0 logs)
@@ -228,18 +274,19 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
       const cumVariance = hasLogs && toDateTarget > 0 ? goodQty - toDateTarget : null;
       const achievementPct = hasLogs && toDateTarget > 0 ? (goodQty / toDateTarget) * 100 : null;
 
-      // Hourly spark slots (last 6 logged slots, compared against cumulative target up to each hour)
+      // Hourly spark slots (sum multiple styles if changeover occurs in same hour slot)
       let runningHourlyCum = 0;
       const sparkSlots = SLOTS.map((slot) => {
-        const found = hourlyOnly.find((e) => e.hour_slot === slot);
-        if (!found) return null;
-        runningHourlyCum += found.good_qty;
+        const slotEntries = hourlyOnly.filter((e) => e.hour_slot === slot);
+        if (slotEntries.length === 0) return null;
+        const slotQty = slotEntries.reduce((s, e) => s + e.good_qty, 0);
+        runningHourlyCum += slotQty;
         const cumTgt = cumulativeHourlyTarget(perHrTgt, slot, fullDayTgt);
         const pct = cumTgt > 0 ? (runningHourlyCum / cumTgt) * 100 : 0;
         const varQty = cumTgt > 0 ? runningHourlyCum - cumTgt : 0;
         return {
           slot: slot.slice(0, 5),
-          qty: found.good_qty,
+          qty: slotQty,
           varQty,
           pct,
           tone: achievementTone(pct),

@@ -1883,6 +1883,10 @@ export default function App() {
       .reduce((s, p) => s + p.good_qty, 0);
 
     const prevInputTotal = sumOrderWipStageQty(entry.order_style_id, 'INPUT', data.wipLogs);
+    const prevFinishingTotal = sumOrderWipStageQty(entry.order_style_id, 'FINISHING', data.wipLogs);
+    const qcRejectQty = data.qc
+      .filter((q) => q.order_style_id === entry.order_style_id)
+      .reduce((s, q) => s + q.reject_qty, 0);
     const wipCheck = validateWipStageSave({
       stage: entry.stage,
       qty: entry.qty,
@@ -1890,6 +1894,8 @@ export default function App() {
       inputExclSelf: sumStageExclSelf(entry.order_style_id, 'INPUT'),
       prevInputTotal,
       sewingTotal,
+      qcRejectQty,
+      prevFinishingTotal,
       finishingExclSelf: sumStageExclSelf(entry.order_style_id, 'FINISHING'),
       packingExclSelf: sumStageExclSelf(entry.order_style_id, 'PACKING'),
       shipmentExclSelf: sumStageExclSelf(entry.order_style_id, 'SHIPMENT'),

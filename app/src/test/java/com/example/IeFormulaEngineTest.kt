@@ -741,6 +741,55 @@ class IeFormulaEngineTest {
         assertEquals(2, IeFormulaEngine.countRiskGates(sampleGates))
         assertEquals(2, IeFormulaEngine.countWatchGates(sampleGates))
     }
+
+    @Test
+    fun testSection2_finishingCapDeductsQcRejects() {
+        // Sewing 1000, QC Reject 50 -> Net available for Finishing is 950
+        val blocked = IeFormulaEngine.validateWipStageSave(
+            stage = "FINISHING",
+            qty = 60,
+            cutTotal = 1200,
+            inputTotal = 1000,
+            sewingTotal = 1000,
+            finishingTotal = 900,
+            packingTotal = 500,
+            shipmentTotal = 0,
+            qcRejectQty = 50,
+            prevFinishingTotal = 900,
+        )
+        assertFalse(blocked.valid)
+        assertEquals(50, blocked.maxAllowedQty)
+        assertTrue(blocked.error!!.contains("950"))
+
+        val allowed = IeFormulaEngine.validateWipStageSave(
+            stage = "FINISHING",
+            qty = 50,
+            cutTotal = 1200,
+            inputTotal = 1000,
+            sewingTotal = 1000,
+            finishingTotal = 900,
+            packingTotal = 500,
+            shipmentTotal = 0,
+            qcRejectQty = 50,
+            prevFinishingTotal = 900,
+        )
+        assertTrue(allowed.valid)
+
+        // Legacy deadlock-free: unrelated stage (Packing) still allowed even if Finishing was already > net sewing
+        val legacyUnrelated = IeFormulaEngine.validateWipStageSave(
+            stage = "PACKING",
+            qty = 100,
+            cutTotal = 1200,
+            inputTotal = 1000,
+            sewingTotal = 1000,
+            finishingTotal = 980,
+            packingTotal = 500,
+            shipmentTotal = 0,
+            qcRejectQty = 50,
+            prevFinishingTotal = 980,
+        )
+        assertTrue(legacyUnrelated.valid)
+    }
 }
 
 

@@ -181,6 +181,8 @@ export function validateWipStageSave(params: {
   inputExclSelf: number;
   prevInputTotal?: number;
   sewingTotal: number;
+  qcRejectQty?: number;
+  prevFinishingTotal?: number;
   finishingExclSelf: number;
   packingExclSelf: number;
   shipmentExclSelf: number;
@@ -192,6 +194,8 @@ export function validateWipStageSave(params: {
     inputExclSelf,
     prevInputTotal,
     sewingTotal,
+    qcRejectQty = 0,
+    prevFinishingTotal,
     finishingExclSelf,
     packingExclSelf,
     shipmentExclSelf,
@@ -226,6 +230,9 @@ export function validateWipStageSave(params: {
   let maxAllowedQty: number | null = null;
   let minAllowedQty = 0;
 
+  const netSewingAvailable = Math.max(0, sewingTotal - Math.max(0, qcRejectQty));
+  const baselineFinishing = prevFinishingTotal ?? finishingExclSelf;
+
   if (stage === 'CUTTING') {
     currentStageTotalExclSelf = cutExclSelf;
     minAllowedQty = Math.max(0, inputExclSelf - cutExclSelf);
@@ -236,10 +243,10 @@ export function validateWipStageSave(params: {
     maxAllowedQty = Math.max(0, cutExclSelf - inputExclSelf);
     minAllowedQty = Math.max(0, sewingTotal - inputExclSelf);
   } else if (stage === 'FINISHING') {
-    upstreamStageLabel = 'Sewing Output';
-    upstreamTotal = sewingTotal;
+    upstreamStageLabel = qcRejectQty > 0 ? 'Net Sewing (Good − Reject)' : 'Sewing Output';
+    upstreamTotal = netSewingAvailable;
     currentStageTotalExclSelf = finishingExclSelf;
-    maxAllowedQty = Math.max(0, sewingTotal - finishingExclSelf);
+    maxAllowedQty = Math.max(0, netSewingAvailable - finishingExclSelf);
     minAllowedQty = Math.max(0, packingExclSelf - finishingExclSelf);
   } else if (stage === 'PACKING') {
     upstreamStageLabel = 'Finishing';
@@ -259,8 +266,11 @@ export function validateWipStageSave(params: {
     error = `WIP sequence blocked: Line Input (${totals.INPUT.toLocaleString()} pcs) cannot exceed Cutting (${totals.CUTTING.toLocaleString()} pcs).`;
   } else if (totals.INPUT < totals.SEWING && totals.INPUT < baselineInput) {
     error = `WIP sequence blocked: Line Input (${totals.INPUT.toLocaleString()} pcs) cannot fall below Sewing Output (${totals.SEWING.toLocaleString()} pcs).`;
-  } else if (totals.FINISHING > totals.SEWING) {
-    error = `WIP sequence blocked: Finishing (${totals.FINISHING.toLocaleString()} pcs) cannot exceed Sewing Output (${totals.SEWING.toLocaleString()} pcs).`;
+  } else if (totals.FINISHING > netSewingAvailable && totals.FINISHING > baselineFinishing) {
+    error =
+      qcRejectQty > 0
+        ? `WIP sequence blocked: Finishing (${totals.FINISHING.toLocaleString()} pcs) cannot exceed Net Sewing (${netSewingAvailable.toLocaleString()} pcs = ${totals.SEWING.toLocaleString()} Good − ${Math.max(0, qcRejectQty).toLocaleString()} QC Reject).`
+        : `WIP sequence blocked: Finishing (${totals.FINISHING.toLocaleString()} pcs) cannot exceed Sewing Output (${totals.SEWING.toLocaleString()} pcs).`;
   } else if (totals.PACKING > totals.FINISHING) {
     error = `WIP sequence blocked: Packing (${totals.PACKING.toLocaleString()} pcs) cannot exceed Finishing (${totals.FINISHING.toLocaleString()} pcs).`;
   } else if (totals.SHIPMENT > totals.PACKING) {

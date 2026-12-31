@@ -115,10 +115,14 @@ fun ReportsScreen(
             },
         )
 
+        val hasFullDayEntries = remember(todayProd) {
+            todayProd.any { it.hourSlot == IeFormulaEngine.FULL_DAY_SLOT }
+        }
+
         // Hourly Traffic-Light Matrix (Cumulative Variance)
         ErpPanel(
             title = "Hourly Output Matrix (Cumulative Variance)",
-            subtitle = "Each cell shows slot qty & cumulative variance vs cumulative target up to that hour",
+            subtitle = "Each cell sums slot qty (incl. style changeovers) & cumulative variance vs target up to that hour",
         ) {
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                 Column {
@@ -128,37 +132,56 @@ fun ReportsScreen(
                         slots.forEach { slot ->
                             Text(slot.take(5), style = MaterialTheme.typography.labelSmall, color = InkMuted, modifier = Modifier.width(72.dp))
                         }
+                        if (hasFullDayEntries) {
+                            Text("DAY", style = MaterialTheme.typography.labelSmall, color = TealPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.width(76.dp))
+                        }
                     }
                     lines.forEach { line ->
                         HorizontalDivider(color = BorderLine)
                         var runningCumActual = 0
-                        val shiftHrs = state.activeShift?.netHours ?: 10.0
-                        val shiftMin = IeFormulaEngine.shiftMinutesFromHours(shiftHrs)
+                        val baseShiftHrs = state.activeShift?.netHours ?: 10.0
                         Row(
                             modifier = Modifier.padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("Line ${line.code}", style = MaterialTheme.typography.labelLarge, color = InkPrimary, modifier = Modifier.width(68.dp))
                             slots.forEach { slot ->
-                                val entry = todayProd.firstOrNull { it.lineId == line.id && it.hourSlot == slot }
-                                if (entry == null) {
+                                val slotEntries = todayProd.filter { it.lineId == line.id && it.hourSlot == slot }
+                                if (slotEntries.isEmpty()) {
                                     Box(modifier = Modifier.width(72.dp).padding(end = 4.dp), contentAlignment = Alignment.Center) {
                                         Text("—", color = InkMuted, fontSize = 11.sp)
                                     }
                                 } else {
-                                    runningCumActual += entry.goodQty
-                                    val std = state.latestStandardForOrder(entry.orderStyleId)
-                                    val ord = state.orders.firstOrNull { it.id == entry.orderStyleId }
-                                    val plan = state.plans.firstOrNull { it.lineId == line.id && it.orderStyleId == entry.orderStyleId }
+                                    val slotQty = slotEntries.sumOf { it.goodQty }
+                                    runningCumActual += slotQty
+                                    val primary = slotEntries.maxByOrNull { it.goodQty } ?: slotEntries.first()
+                                    val std = state.latestStandardForOrder(primary.orderStyleId)
+                                    val ord = state.orders.firstOrNull { it.id == primary.orderStyleId }
+                                    val plan = state.plans.firstOrNull { it.lineId == line.id && it.orderStyleId == primary.orderStyleId }
                                     val smvMin = std?.smv ?: 0.0
                                     val peakEff = IeFormulaEngine.peakPlanEffByTier(ord?.complexity, smvMin)
-                                    val directM = IeFormulaEngine.directManpower(entry.operators, entry.helpers)
+                                    val avgOps = slotEntries.map { it.operators }.average().toInt()
+                                    val avgHlp = slotEntries.map { it.helpers }.average().toInt()
+                                    val directM = IeFormulaEngine.directManpower(avgOps, avgHlp)
+                                    val planShiftHrs = plan?.let { pl -> state.shifts.firstOrNull { it.id == pl.shiftId }?.netHours } ?: baseShiftHrs
+                                    val wd = if (plan != null && plan.startDateIso <= state.selectedDateIso) {
+                                        ErpDate.workingDaysBetween(plan.startDateIso, state.selectedDateIso, state.holidayDates).coerceAtLeast(1)
+                                    } else 0
+                                    val parsedCurve = std?.learningCurveCsv?.let { IeFormulaEngine.parseLearningCurve(it) }.orEmpty()
+                                    val curveLadder = if (parsedCurve.isNotEmpty()) parsedCurve else IeFormulaEngine.newStylePlanningLadder(smvMin)
+                                    val curvePct = if (wd >= 1 && curveLadder.isNotEmpty()) {
+                                        curveLadder[(wd - 1).coerceAtMost(curveLadder.lastIndex)].toDouble()
+                                    } else 100.0
+                                    val day1Cot = if (wd == 1) (plan?.cotMin ?: std?.cotMin ?: 0).coerceAtLeast(0).toDouble() else 0.0
+                                    val shiftMin = (IeFormulaEngine.shiftMinutesFromHours(planShiftHrs) - day1Cot).coerceAtLeast(30.0)
+                                    val effShiftHrs = shiftMin / 60.0
                                     val fullDayTgt = IeFormulaEngine.activeLineDailyTarget(
                                         hasAllocation = plan != null && smvMin > 0.0,
                                         manpower = directM,
                                         shiftMinutes = shiftMin,
                                         targetEffPct = peakEff,
                                         smvMin = smvMin,
+                                        learningCurvePct = curvePct,
                                     )
                                     if (fullDayTgt <= 0) {
                                         Box(
@@ -171,16 +194,16 @@ fun ReportsScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Text("${entry.goodQty}", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = InkSecondary)
+                                                Text("$slotQty", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = InkSecondary)
                                                 Text("No tgt", fontSize = 9.sp, color = InkMuted)
                                             }
                                         }
                                     } else {
                                         val perHrTgt = IeFormulaEngine.hourlyTarget(
                                             manpower = directM,
-                                            workingHours = shiftHrs,
+                                            workingHours = effShiftHrs,
                                             targetEffPct = peakEff,
-                                            learningCurvePct = 100.0,
+                                            learningCurvePct = curvePct,
                                             smvMin = smvMin,
                                         )
                                         val cumRes = IeFormulaEngine.hourlyCumulativeVariance(
@@ -206,9 +229,32 @@ fun ReportsScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Text("${entry.goodQty}", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = fg)
+                                                Text("$slotQty", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = fg)
                                                 Text(varLabel, fontSize = 9.sp, color = fg)
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                            if (hasFullDayEntries) {
+                                val fullEntries = todayProd.filter { it.lineId == line.id && it.hourSlot == IeFormulaEngine.FULL_DAY_SLOT }
+                                if (fullEntries.isEmpty()) {
+                                    Box(modifier = Modifier.width(72.dp), contentAlignment = Alignment.Center) {
+                                        Text("—", color = InkMuted, fontSize = 11.sp)
+                                    }
+                                } else {
+                                    val dayQty = fullEntries.sumOf { it.goodQty }
+                                    Box(
+                                        modifier = Modifier
+                                            .width(72.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(SurfaceSubtle)
+                                            .padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text("$dayQty", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = TealPrimary)
+                                            Text("FULL", fontSize = 9.sp, color = InkMuted)
                                         }
                                     }
                                 }

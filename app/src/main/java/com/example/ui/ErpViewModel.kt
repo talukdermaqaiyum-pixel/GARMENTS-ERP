@@ -820,6 +820,9 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         val finishingTotal = orderLogs.filter { it.stage == "FINISHING" }.sumOf { it.qty }
         val packingTotal = orderLogs.filter { it.stage == "PACKING" }.sumOf { it.qty }
         val shipmentTotal = orderLogs.filter { it.stage == "SHIPMENT" }.sumOf { it.qty }
+        val qcRejectQty = state.qcInspections
+            .filter { it.orderStyleId == order.id }
+            .sumOf { it.rejectQty }
         val validation = IeFormulaEngine.validateWipStageSave(
             stage = stage,
             qty = qty,
@@ -829,6 +832,8 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             finishingTotal = finishingTotal,
             packingTotal = packingTotal,
             shipmentTotal = shipmentTotal,
+            qcRejectQty = qcRejectQty,
+            prevFinishingTotal = finishingTotal,
         )
         if (!validation.valid) {
             showToast(validation.error ?: "WIP sequence violation.")

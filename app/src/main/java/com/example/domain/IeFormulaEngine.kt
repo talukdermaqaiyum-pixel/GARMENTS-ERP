@@ -570,10 +570,14 @@ object IeFormulaEngine {
         finishingTotal: Int,
         packingTotal: Int,
         shipmentTotal: Int,
+        qcRejectQty: Int = 0,
+        prevFinishingTotal: Int = finishingTotal,
     ): WipStageValidation {
         if (qty <= 0) {
             return WipStageValidation(false, "Quantity must be greater than 0.", null, 0, 0, null)
         }
+        val cleanReject = qcRejectQty.coerceAtLeast(0)
+        val netSewingAvailable = (sewingTotal - cleanReject).coerceAtLeast(0)
         val nextCut = cutTotal + if (stage == "CUTTING") qty else 0
         val nextInput = inputTotal + if (stage == "INPUT") qty else 0
         val nextFinish = finishingTotal + if (stage == "FINISHING") qty else 0
@@ -582,7 +586,12 @@ object IeFormulaEngine {
 
         val (upLabel, upTotal, curTotal, maxAllowed) = when (stage) {
             "INPUT" -> Quad("Cutting", cutTotal, inputTotal, (cutTotal - inputTotal).coerceAtLeast(0))
-            "FINISHING" -> Quad("Sewing Output", sewingTotal, finishingTotal, (sewingTotal - finishingTotal).coerceAtLeast(0))
+            "FINISHING" -> Quad(
+                if (cleanReject > 0) "Net Sewing (Good − Reject)" else "Sewing Output",
+                netSewingAvailable,
+                finishingTotal,
+                (netSewingAvailable - finishingTotal).coerceAtLeast(0),
+            )
             "PACKING" -> Quad("Finishing", finishingTotal, packingTotal, (finishingTotal - packingTotal).coerceAtLeast(0))
             "SHIPMENT" -> Quad("Packing", packingTotal, shipmentTotal, (packingTotal - shipmentTotal).coerceAtLeast(0))
             else -> Quad(null, 0, cutTotal, null)
@@ -590,7 +599,12 @@ object IeFormulaEngine {
 
         val error = when {
             nextInput > nextCut -> "WIP sequence blocked: Line Input ($nextInput pcs) cannot exceed Cutting ($nextCut pcs)."
-            nextFinish > sewingTotal -> "WIP sequence blocked: Finishing ($nextFinish pcs) cannot exceed Sewing Output ($sewingTotal pcs)."
+            nextFinish > netSewingAvailable && nextFinish > prevFinishingTotal ->
+                if (cleanReject > 0) {
+                    "WIP sequence blocked: Finishing ($nextFinish pcs) cannot exceed Net Sewing ($netSewingAvailable pcs = $sewingTotal Good − $cleanReject QC Reject)."
+                } else {
+                    "WIP sequence blocked: Finishing ($nextFinish pcs) cannot exceed Sewing Output ($sewingTotal pcs)."
+                }
             nextPack > nextFinish -> "WIP sequence blocked: Packing ($nextPack pcs) cannot exceed Finishing ($nextFinish pcs)."
             nextShip > nextPack -> "WIP sequence blocked: Shipment ($nextShip pcs) cannot exceed Packing ($nextPack pcs)."
             else -> null

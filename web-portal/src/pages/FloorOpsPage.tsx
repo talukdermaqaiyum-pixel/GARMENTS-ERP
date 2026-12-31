@@ -126,23 +126,33 @@ export const FloorOpsPage: React.FC<Props> = ({
     const lineM = line ? directManpower(line.std_operators, line.std_helpers) : 0;
 
     let curvePct = 100;
+    let effectiveHours = shiftHours;
     if (plan && plan.start_date <= dateIso) {
       const wd = workingDaysBetweenIso(plan.start_date, dateIso, holidaySet);
-      const ladder = standardPlanningLadder(smv, isRepeat);
+      const ladder =
+        std?.learning_curve && std.learning_curve.length > 0
+          ? std.learning_curve
+          : standardPlanningLadder(smv, isRepeat);
       if (wd >= 1 && ladder.length > 0) {
         curvePct = ladder[Math.min(wd - 1, ladder.length - 1)];
+      }
+      if (wd === 1) {
+        const feedingMin = plan.feeding_time_min ?? std?.cot_min ?? 0;
+        if (feedingMin > 0) {
+          effectiveHours = Math.max(0.5, shiftHours - feedingMin / 60);
+        }
       }
     }
 
     const dailyTargetQty = activeLineDailyTarget({
       hasAllocation: Boolean(plan),
       manpower: lineM,
-      workingHours: shiftHours,
+      workingHours: effectiveHours,
       targetEffPct: effPct,
       curvePct,
       smvMin: smv,
     });
-    return { dailyTargetQty, shiftHours, curvePct, effPct, smv, isRepeat };
+    return { dailyTargetQty, shiftHours: effectiveHours, curvePct, effPct, smv, isRepeat };
   };
 
   const activeSlot = entryMode === 'daily' ? FULL_DAY_SLOT : hourSlot;

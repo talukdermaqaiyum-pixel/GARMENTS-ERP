@@ -32,6 +32,7 @@ import {
   calculateRampUp,
   capacityStatus,
   capacityUtilizationPct,
+  computePlanLiveForecast,
   dhuPct,
   directManpower,
   earnedMinutes,
@@ -130,26 +131,76 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
 
     let totalReqMin = 0;
     let totalCapMin = 0;
+    const forecastEndByPlanId = new Map<string, string>();
     activePlans.forEach((p) => {
       const line = data.lines.find((l) => l.id === p.line_id);
       const shift = data.shifts.find((sh) => sh.id === p.shift_id);
       const ord = data.orders.find((o) => o.id === p.order_style_id);
       if (!line || !shift || !ord) return;
-      const smv = getSmv(p.order_style_id);
+      const std = data.standards.find((st) => st.id === p.standard_id) ?? data.standards.find((st) => st.order_style_id === p.order_style_id);
+      const smv = std?.smv ?? getSmv(p.order_style_id);
       const req = requiredMinutes(p.qty, smv);
-      const ladder = standardPlanningLadder(smv, Boolean(p.is_repeat_style));
+      const ladder =
+        std?.learning_curve && std.learning_curve.length > 0
+          ? std.learning_curve
+          : standardPlanningLadder(smv, Boolean(p.is_repeat_style));
+      const manpower = directManpower(line.std_operators, line.std_helpers);
+      const targetEffPct = peakPlanEffByTier(ord.complexity, smv);
       const cap = planCapacityBeforeExFactoryMin({
         startDate: p.start_date,
         exFactory: ord.ex_factory,
-        manpower: directManpower(line.std_operators, line.std_helpers),
+        manpower,
         workingHours: shift.net_hours,
-        targetEffPct: peakPlanEffByTier(ord.complexity, smv),
+        targetEffPct,
         learningCurve: ladder,
         holidays: holidaySet,
         feedingTimeMin: p.feeding_time_min ?? 0,
       });
       totalReqMin += req;
       totalCapMin += cap > 0 ? cap : (p.utilization_pct > 0 ? req / (p.utilization_pct / 100) : 0);
+
+      const planProd = data.production.filter((pr) => pr.line_id === p.line_id && pr.order_style_id === p.order_style_id);
+      let producedQty = 0;
+      let lastLogDateIso: string | null = null;
+      let hasLogOnAsOfDate = false;
+      const byDate = new Map<string, { qty: number; hasFullDay: boolean }>();
+      planProd.forEach((e) => {
+        producedQty += e.good_qty;
+        if (!lastLogDateIso || e.date > lastLogDateIso) lastLogDateIso = e.date;
+        if (e.date === TODAY_ISO && e.good_qty > 0) hasLogOnAsOfDate = true;
+        const cur = byDate.get(e.date) ?? { qty: 0, hasFullDay: false };
+        cur.qty += e.good_qty;
+        if (isFullDaySlot(e.hour_slot)) cur.hasFullDay = true;
+        byDate.set(e.date, cur);
+      });
+      let completedDaysQty = 0;
+      let completedDaysCount = 0;
+      byDate.forEach((agg, dateIso) => {
+        if (agg.qty > 0 && (dateIso < TODAY_ISO || agg.hasFullDay)) {
+          completedDaysQty += agg.qty;
+          completedDaysCount++;
+        }
+      });
+      const liveForecast = computePlanLiveForecast({
+        planQty: p.qty,
+        producedQty,
+        baselineProjectedEndIso: p.projected_end,
+        startDateIso: p.start_date,
+        asOfIso: TODAY_ISO,
+        exFactoryIso: ord.ex_factory,
+        manpower,
+        workingHours: shift.net_hours,
+        targetEffPct,
+        smvMin: smv,
+        learningCurve: ladder,
+        feedingTimeMin: p.feeding_time_min ?? 0,
+        holidays: holidaySet,
+        completedDaysQty,
+        completedDaysCount,
+        hasLogOnAsOfDate,
+        lastLogDateIso,
+      });
+      forecastEndByPlanId.set(p.id, liveForecast.forecastEndIso);
     });
     const avgUtil = capacityUtilizationPct(totalReqMin, totalCapMin);
 
@@ -168,11 +219,12 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
       avgUtil,
       latePlans: activePlans.filter((p) => {
         const ord = data.orders.find((o) => o.id === p.order_style_id);
-        return ord && p.projected_end > ord.ex_factory;
+        const effEnd = forecastEndByPlanId.get(p.id) ?? p.projected_end;
+        return ord && effEnd > ord.ex_factory;
       }),
       overbookedPlans: activePlans.filter((p) => p.utilization_pct > 100),
     };
-  }, [todayProd, todayQc, activePlans, data.lines, data.shifts, data.orders, data.plans, data.standards, holidaySet]);
+  }, [todayProd, todayQc, activePlans, data.lines, data.shifts, data.orders, data.plans, data.standards, data.production, holidaySet]);
 
   const trendData = useMemo(() => {
     const workingDates: string[] = [];
@@ -260,10 +312,61 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
       const producedQty = data.production
         .filter((pr) => pr.order_style_id === ord.id)
         .reduce((s, pr) => s + pr.good_qty, 0);
-      const maxProjectedEndIso = ordPlans.reduce<string | null>(
-        (max, p) => (!max || p.projected_end > max ? p.projected_end : max),
-        null,
-      );
+      const maxProjectedEndIso = ordPlans.reduce<string | null>((max, p) => {
+        const line = data.lines.find((l) => l.id === p.line_id);
+        const shift = data.shifts.find((sh) => sh.id === p.shift_id);
+        const std = data.standards.find((st) => st.id === p.standard_id) ?? data.standards.find((st) => st.order_style_id === p.order_style_id);
+        const smv = std?.smv ?? 18;
+        let effEnd = p.projected_end;
+        if (line && shift) {
+          const planProd = data.production.filter((pr) => pr.line_id === p.line_id && pr.order_style_id === p.order_style_id);
+          let pQty = 0;
+          let lastLogDateIso: string | null = null;
+          let hasLogOnAsOfDate = false;
+          const byDate = new Map<string, { qty: number; hasFullDay: boolean }>();
+          planProd.forEach((e) => {
+            pQty += e.good_qty;
+            if (!lastLogDateIso || e.date > lastLogDateIso) lastLogDateIso = e.date;
+            if (e.date === TODAY_ISO && e.good_qty > 0) hasLogOnAsOfDate = true;
+            const cur = byDate.get(e.date) ?? { qty: 0, hasFullDay: false };
+            cur.qty += e.good_qty;
+            if (isFullDaySlot(e.hour_slot)) cur.hasFullDay = true;
+            byDate.set(e.date, cur);
+          });
+          let completedDaysQty = 0;
+          let completedDaysCount = 0;
+          byDate.forEach((agg, dateIso) => {
+            if (agg.qty > 0 && (dateIso < TODAY_ISO || agg.hasFullDay)) {
+              completedDaysQty += agg.qty;
+              completedDaysCount++;
+            }
+          });
+          const ladder =
+            std?.learning_curve && std.learning_curve.length > 0
+              ? std.learning_curve
+              : standardPlanningLadder(smv, Boolean(p.is_repeat_style));
+          effEnd = computePlanLiveForecast({
+            planQty: p.qty,
+            producedQty: pQty,
+            baselineProjectedEndIso: p.projected_end,
+            startDateIso: p.start_date,
+            asOfIso: TODAY_ISO,
+            exFactoryIso: ord.ex_factory,
+            manpower: directManpower(line.std_operators, line.std_helpers),
+            workingHours: shift.net_hours,
+            targetEffPct: peakPlanEffByTier(ord.complexity, smv),
+            smvMin: smv,
+            learningCurve: ladder,
+            feedingTimeMin: p.feeding_time_min ?? 0,
+            holidays: holidaySet,
+            completedDaysQty,
+            completedDaysCount,
+            hasLogOnAsOfDate,
+            lastLogDateIso,
+          }).forecastEndIso;
+        }
+        return !max || effEnd > max ? effEnd : max;
+      }, null);
       const shippedQty = sumOrderShippedQty(ord.id, data.wipLogs);
       map.set(
         ord.id,
@@ -281,7 +384,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
       );
     });
     return map;
-  }, [floorOrders, data.plans, data.production, data.wipLogs, holidaySet]);
+  }, [floorOrders, data.plans, data.production, data.wipLogs, data.lines, data.shifts, data.standards, holidaySet]);
 
   const exFactoryRedAlerts = useMemo(
     () =>

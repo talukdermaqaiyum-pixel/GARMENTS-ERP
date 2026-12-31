@@ -86,7 +86,10 @@ export const LineLoadingPage: React.FC<Props> = ({
       const manpower = line ? directManpower(line.std_operators, line.std_helpers) : 0;
       const workingHours = shift?.net_hours ?? 10;
       const targetEffPct = peakPlanEffByTier(ord?.complexity, smv);
-      const learningCurve = standardPlanningLadder(smv, Boolean(p.is_repeat_style));
+      const learningCurve =
+        std?.learning_curve && std.learning_curve.length > 0
+          ? std.learning_curve
+          : standardPlanningLadder(smv, Boolean(p.is_repeat_style));
 
       const entries = data.production.filter(
         (prod) => prod.line_id === p.line_id && prod.order_style_id === p.order_style_id,

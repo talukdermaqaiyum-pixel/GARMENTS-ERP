@@ -80,9 +80,9 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           hlpHours += e.helpers * hrs;
           gross += grossAvailableMinutes(directManpower(e.operators, e.helpers), hrs);
         });
-        const ops = totalHours > 0 ? Number((opHours / totalHours).toFixed(1)) : line.std_operators;
-        const hlp = totalHours > 0 ? Number((hlpHours / totalHours).toFixed(1)) : line.std_helpers;
-        const m = Number(directManpower(ops, hlp).toFixed(1));
+        const ops = totalHours > 0 ? Number((opHours / totalHours).toFixed(1)) : 0;
+        const hlp = totalHours > 0 ? Number((hlpHours / totalHours).toFixed(1)) : 0;
+        const m = totalHours > 0 ? Number(directManpower(ops, hlp).toFixed(1)) : 0;
         const npt = prod.reduce((s, e) => s + e.npt_min, 0);
         const net = netAvailableMinutes(gross, npt);
         const earned = prod.reduce((s, e) => s + earnedMinutes(e.good_qty, getSmv(e.order_style_id)), 0);
@@ -123,8 +123,8 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
 
   const reportKpis = useMemo(() => {
     const totalGood = lineSummary.reduce((s, r) => s + r.good, 0);
-    const totalM = lineSummary.reduce((s, r) => s + r.m, 0);
     const activeProdRows = lineSummary.filter((r) => r.totalHours > 0);
+    const totalM = activeProdRows.reduce((s, r) => s + r.m, 0);
     const totalEarned = activeProdRows.reduce((s, r) => s + r.earnedMin, 0);
     const totalNet = activeProdRows.reduce((s, r) => s + r.netMin, 0);
     const avgNetEff = netEfficiencyPct(totalEarned, totalNet);

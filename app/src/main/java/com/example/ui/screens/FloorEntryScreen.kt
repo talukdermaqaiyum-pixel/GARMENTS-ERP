@@ -122,26 +122,47 @@ fun FloorEntryScreen(
     val parsedActualHours = if (isFullDayMode && !actualHoursInvalid) parsedHoursNum else null
 
     val canWrite = RbacPolicy.canWriteProduction(state.currentRole)
+    val activePlan = remember(state.plans, selectedLine?.id, selectedOrder?.id) {
+        state.plans.firstOrNull { it.lineId == selectedLine?.id && it.orderStyleId == selectedOrder?.id }
+    }
     val std = selectedOrder?.let { state.latestStandardForOrder(it.id) }
     val smvMin = std?.smv ?: 0.0
     val peakEff = IeFormulaEngine.peakPlanEffByTier(selectedOrder?.complexity, smvMin)
     val directM = IeFormulaEngine.directManpower(operators, helpers)
-    val shiftHours = state.activeShift?.netHours ?: 10.0
-    val shiftMinutes = IeFormulaEngine.shiftMinutesFromHours(shiftHours)
+    val baseShiftHours = activePlan?.let { pl -> state.shifts.firstOrNull { it.id == pl.shiftId }?.netHours }
+        ?: state.activeShift?.netHours ?: 10.0
+    val baseShiftMinutes = IeFormulaEngine.shiftMinutesFromHours(baseShiftHours)
+    val curveLadder = remember(std?.learningCurveCsv, smvMin) {
+        val parsed = std?.learningCurveCsv?.let { IeFormulaEngine.parseLearningCurve(it) }.orEmpty()
+        if (parsed.isNotEmpty()) parsed else IeFormulaEngine.newStylePlanningLadder(smvMin)
+    }
+    val runWorkingDay = remember(activePlan?.startDateIso, state.selectedDateIso, state.holidayDates) {
+        if (activePlan != null && activePlan.startDateIso <= state.selectedDateIso) {
+            ErpDate.workingDaysBetween(activePlan.startDateIso, state.selectedDateIso, state.holidayDates).coerceAtLeast(1)
+        } else 0
+    }
+    val activeCurvePct = if (runWorkingDay >= 1 && curveLadder.isNotEmpty()) {
+        curveLadder[(runWorkingDay - 1).coerceAtMost(curveLadder.lastIndex)].toDouble()
+    } else 100.0
+    val day1CotMin = if (runWorkingDay == 1) {
+        (activePlan?.cotMin ?: std?.cotMin ?: 0).coerceAtLeast(0).toDouble()
+    } else 0.0
+    val shiftMinutes = if (day1CotMin > 0.0) (baseShiftMinutes - day1CotMin).coerceAtLeast(30.0) else baseShiftMinutes
+    val shiftHours = shiftMinutes / 60.0
     val dailyTgt = IeFormulaEngine.activeLineDailyTarget(
         hasAllocation = isAllocatedToLine && smvMin > 0.0,
         manpower = directM,
         shiftMinutes = shiftMinutes,
         targetEffPct = peakEff,
         smvMin = smvMin,
-        learningCurvePct = 100.0,
+        learningCurvePct = activeCurvePct,
     )
     val hourlyTgt = if (dailyTgt > 0) {
         IeFormulaEngine.hourlyTarget(
             manpower = directM,
             workingHours = shiftHours,
             targetEffPct = peakEff,
-            learningCurvePct = 100.0,
+            learningCurvePct = activeCurvePct,
             smvMin = smvMin,
         )
     } else 0
