@@ -570,7 +570,10 @@ export const LineLoadingPage: React.FC<Props> = ({
         <div className="flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span>
-            <strong>Approved-SMV Gate Active:</strong> {blockedDraftCount} style(s) remain in DRAFT status and cannot be allocated until approved in IE Standards.
+            <strong>Approved-SMV Gate Active:</strong>{' '}
+            {blockedDraftCount === 1
+              ? '1 style remains in DRAFT status and cannot be allocated until approved in IE Standards.'
+              : `${blockedDraftCount} styles remain in DRAFT status and cannot be allocated until approved in IE Standards.`}
           </span>
         </div>
       )}
@@ -588,16 +591,59 @@ export const LineLoadingPage: React.FC<Props> = ({
       {/* Gantt Grid */}
       <div className="erp-scroll overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="min-w-[1060px]">
+          {/* Month Group Row */}
+          {(() => {
+            const monthGroups: { key: string; label: string; span: number }[] = [];
+            dayDates.forEach((d) => {
+              const key = d.slice(0, 7);
+              const last = monthGroups[monthGroups.length - 1];
+              if (last && last.key === key) {
+                last.span += 1;
+              } else {
+                const label = new Date(`${d}T12:00:00Z`).toLocaleString('en-US', {
+                  month: 'short',
+                  year: 'numeric',
+                  timeZone: 'UTC',
+                });
+                monthGroups.push({ key, label, span: 1 });
+              }
+            });
+            return (
+              <div
+                className="grid border-b border-slate-200 bg-slate-100/80"
+                style={{ gridTemplateColumns: `110px repeat(${totalDays}, minmax(30px, 1fr))` }}
+              >
+                <div className="px-3 py-1 text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                  Month
+                </div>
+                {monthGroups.map((mg, idx) => (
+                  <div
+                    key={mg.key}
+                    className={`py-1 px-2 text-[10px] font-bold uppercase tracking-wider text-slate-600 ${
+                      idx > 0 ? 'border-l-2 border-slate-300' : 'border-l border-slate-200'
+                    }`}
+                    style={{ gridColumn: `span ${mg.span} / span ${mg.span}` }}
+                  >
+                    {mg.label}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+
           <div className="grid border-b border-slate-200 bg-slate-50" style={{ gridTemplateColumns: `110px repeat(${totalDays}, minmax(30px, 1fr))` }}>
             <div className="px-3 py-2 text-[10px] font-bold uppercase text-slate-500">Line / M</div>
-            {dayDates.map((d) => {
+            {dayDates.map((d, idx) => {
               const off = !isWorkingDayIso(d, holidaySet);
               const isToday = d === TODAY_ISO;
+              const isMonthStart = idx > 0 && d.endsWith('-01');
               const weekday = ['S', 'M', 'T', 'W', 'T', 'F', 'S'][new Date(`${d}T12:00:00Z`).getUTCDay()];
               return (
                 <div
                   key={d}
-                  className={`border-l border-slate-100 py-1.5 text-center text-[10px] ${
+                  className={`py-1.5 text-center text-[10px] ${
+                    isMonthStart ? 'border-l-2 border-slate-300' : 'border-l border-slate-100'
+                  } ${
                     isToday ? 'bg-red-50 font-extrabold text-red-600' : off ? 'bg-slate-200/70 text-slate-400' : 'text-slate-600'
                   }`}
                 >
@@ -645,12 +691,15 @@ export const LineLoadingPage: React.FC<Props> = ({
                   </span>
                 </div>
 
-                {dayDates.map((d) => {
+                {dayDates.map((d, idx) => {
                   const off = !isWorkingDayIso(d, holidaySet);
+                  const isMonthStart = idx > 0 && d.endsWith('-01');
                   return (
                     <div
                       key={d}
-                      className={`border-l border-slate-100 ${off ? 'bg-slate-100/90' : ''}`}
+                      className={`${
+                        isMonthStart ? 'border-l-2 border-slate-300' : 'border-l border-slate-100'
+                      } ${off ? 'bg-slate-100/90' : ''}`}
                     />
                   );
                 })}
@@ -729,19 +778,26 @@ export const LineLoadingPage: React.FC<Props> = ({
         <table className="w-full text-left text-xs">
           <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
             <tr>
-              <th className="px-4 py-3">Line</th>
-              <th className="px-4 py-3">Style / PO</th>
-              <th className="px-4 py-3">Ladder &amp; Feeding</th>
-              <th className="px-4 py-3">Shift</th>
-              <th className="px-4 py-3">Start → End</th>
-              <th className="px-4 py-3">Ex-Factory</th>
-              <th className="px-4 py-3">Utilization</th>
-              <th className="px-4 py-3">Status</th>
-              {canWrite && <th className="px-4 py-3 text-right">Action</th>}
+              <th className="whitespace-nowrap px-3.5 py-3">Line</th>
+              <th className="whitespace-nowrap px-3.5 py-3">Style / PO</th>
+              <th className="whitespace-nowrap px-3.5 py-3">Ladder &amp; Feeding</th>
+              <th className="whitespace-nowrap px-3.5 py-3">Shift</th>
+              <th className="whitespace-nowrap px-3.5 py-3">Start → End</th>
+              <th className="whitespace-nowrap px-3.5 py-3">Ex-Factory</th>
+              <th className="whitespace-nowrap px-3.5 py-3">Utilization</th>
+              <th className="whitespace-nowrap px-3.5 py-3">Status</th>
+              {canWrite && <th className="whitespace-nowrap px-3.5 py-3 text-right">Action</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {data.plans.map((p) => {
+            {[...data.plans]
+              .sort((a, b) => {
+                const lineA = data.lines.find((l) => l.id === a.line_id)?.code ?? '';
+                const lineB = data.lines.find((l) => l.id === b.line_id)?.code ?? '';
+                const cmp = lineA.localeCompare(lineB, undefined, { numeric: true });
+                return cmp !== 0 ? cmp : a.start_date.localeCompare(b.start_date);
+              })
+              .map((p) => {
               const line = data.lines.find((l) => l.id === p.line_id);
               const ord = data.orders.find((o) => o.id === p.order_style_id);
               const shift = data.shifts.find((s) => s.id === p.shift_id);
@@ -749,10 +805,13 @@ export const LineLoadingPage: React.FC<Props> = ({
               const isLate = Boolean(ord && p.projected_end > ord.ex_factory);
               const isForecastLate = Boolean(fc?.isLateForecast);
               const isOver = p.utilization_pct > 100;
+              const maxAllowedFeed =
+                p.changeover_type === 'EASY_TO_CRITICAL' ? Math.round(cotCapMin * 1.2) : cotCapMin;
+              const isFeedOverCap = (p.feeding_time_min ?? 0) > maxAllowedFeed;
               return (
                 <tr key={p.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-3 font-bold text-slate-900">Line {line?.code}</td>
-                  <td className="px-4 py-3">
+                  <td className="whitespace-nowrap px-3.5 py-3 font-bold text-slate-900">Line {line?.code}</td>
+                  <td className="whitespace-nowrap px-3.5 py-3">
                     <span className="font-bold text-slate-900">{ord?.style_id}</span>{' '}
                     <span className="font-mono text-[11px] text-teal-700">{ord?.po_no}</span>
                     {p.prev_balance_shifted && (
@@ -765,17 +824,22 @@ export const LineLoadingPage: React.FC<Props> = ({
                       </div>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-[11px]">
+                  <td className="whitespace-nowrap px-3.5 py-3 text-[11px]">
                     <div className="font-semibold text-slate-800">
                       {p.is_repeat_style ? 'Repeat (≤6 wks)' : 'New Style'}
                     </div>
-                    <div className="tnum text-slate-500">
+                    <div className={`tnum ${isFeedOverCap ? 'text-amber-700' : 'text-slate-500'}`}>
                       Feed: <strong>{p.feeding_time_min ?? 0}m</strong>
                       {p.changeover_type === 'EASY_TO_CRITICAL' ? ' (+20% Crit)' : ''}
                     </div>
+                    {isFeedOverCap && (
+                      <div className="text-[10px] font-semibold text-amber-700">
+                        Exceeds {maxAllowedFeed}m cap — edit &amp; save
+                      </div>
+                    )}
                   </td>
-                  <td className="px-4 py-3">{shift?.name}</td>
-                  <td className="tnum px-4 py-3">
+                  <td className="whitespace-nowrap px-3.5 py-3">{shift?.name}</td>
+                  <td className="tnum whitespace-nowrap px-3.5 py-3">
                     <div>{p.start_date}</div>
                     <div className="font-semibold text-slate-900">Plan → {p.projected_end}</div>
                     {fc && fc.forecastEndIso !== p.projected_end && (
@@ -784,9 +848,9 @@ export const LineLoadingPage: React.FC<Props> = ({
                       </div>
                     )}
                   </td>
-                  <td className={`tnum px-4 py-3 ${isLate || isForecastLate ? 'font-bold text-red-600' : ''}`}>{ord?.ex_factory}</td>
-                  <td className="tnum px-4 py-3 font-bold">{fmtPct(p.utilization_pct)}</td>
-                  <td className="px-4 py-3">
+                  <td className={`tnum whitespace-nowrap px-3.5 py-3 ${isLate || isForecastLate ? 'font-bold text-red-600' : ''}`}>{ord?.ex_factory}</td>
+                  <td className="tnum whitespace-nowrap px-3.5 py-3 font-bold">{fmtPct(p.utilization_pct)}</td>
+                  <td className="whitespace-nowrap px-3.5 py-3">
                     <StatusBadge
                       label={
                         fc?.paceSource === 'COMPLETED'
@@ -813,7 +877,7 @@ export const LineLoadingPage: React.FC<Props> = ({
                     />
                   </td>
                   {canWrite && (
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <td className="whitespace-nowrap px-3.5 py-3 text-right">
                       <button
                         type="button"
                         onClick={() => openEditPlanModal(p)}
