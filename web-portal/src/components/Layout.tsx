@@ -39,29 +39,52 @@ interface LayoutProps {
   children: React.ReactNode;
 }
 
+type NavSection =
+  | 'OVERVIEW'
+  | 'PRE-PRODUCTION & PLANNING'
+  | 'FLOOR & EXECUTION'
+  | 'MONITORING & ANALYTICS'
+  | 'ADMINISTRATION';
+
 interface NavItem {
   id: WebRoute;
   label: string;
   icon: React.FC<{ className?: string }>;
-  section: 'WORKSPACE' | 'ADMINISTRATION';
+  section: NavSection;
   adminOnly?: boolean;
   liveDot?: boolean;
 }
 
+const NAV_SECTIONS: NavSection[] = [
+  'OVERVIEW',
+  'PRE-PRODUCTION & PLANNING',
+  'FLOOR & EXECUTION',
+  'MONITORING & ANALYTICS',
+  'ADMINISTRATION',
+];
+
 const NAV_ITEMS: NavItem[] = [
-  { id: 'dashboard', label: 'Executive Dashboard', icon: Home, section: 'WORKSPACE' },
-  { id: 'orders', label: 'Orders & Styles', icon: ClipboardList, section: 'WORKSPACE' },
-  { id: 'capacity', label: 'Capacity & Booking', icon: CalendarRange, section: 'WORKSPACE' },
-  { id: 'loading', label: 'Line Loading Gantt', icon: GanttChartSquare, section: 'WORKSPACE' },
-  { id: 'ie', label: 'IE Standards & OB', icon: SlidersHorizontal, section: 'WORKSPACE' },
-  { id: 'sops', label: 'T&A, Risk & Samples', icon: ShieldAlert, section: 'WORKSPACE' },
-  { id: 'floor', label: 'Floor Operations', icon: Factory, section: 'WORKSPACE' },
-  { id: 'andon', label: 'Floor Andon TV', icon: Tv, section: 'WORKSPACE', liveDot: true },
-  { id: 'catchup', label: 'Plan vs Actual Board', icon: LineChart, section: 'WORKSPACE' },
-  { id: 'wip', label: 'WIP & Color/Size', icon: Target, section: 'WORKSPACE' },
-  { id: 'machines', label: 'Machine & Folder Pool', icon: Wrench, section: 'WORKSPACE' },
-  { id: 'quality', label: 'Quality Control', icon: ShieldCheck, section: 'WORKSPACE' },
-  { id: 'reports', label: 'Reports & KPIs', icon: BarChart3, section: 'WORKSPACE' },
+  { id: 'dashboard', label: 'Executive Dashboard', icon: Home, section: 'OVERVIEW' },
+
+  // Steps 1–4: Pre-Production & Planning sequence
+  { id: 'orders', label: 'Orders & Styles', icon: ClipboardList, section: 'PRE-PRODUCTION & PLANNING' },
+  { id: 'ie', label: 'IE Standards & OB', icon: SlidersHorizontal, section: 'PRE-PRODUCTION & PLANNING' },
+  { id: 'machines', label: 'Machine & Folder Pool', icon: Wrench, section: 'PRE-PRODUCTION & PLANNING' },
+  { id: 'sops', label: 'T&A, Risk & Samples', icon: ShieldAlert, section: 'PRE-PRODUCTION & PLANNING' },
+  { id: 'capacity', label: 'Capacity & Booking', icon: CalendarRange, section: 'PRE-PRODUCTION & PLANNING' },
+  { id: 'loading', label: 'Line Loading Gantt', icon: GanttChartSquare, section: 'PRE-PRODUCTION & PLANNING' },
+
+  // Steps 5–8: Floor Execution (Line Input -> Sewing -> QC -> Finishing/Packing/Shipment)
+  { id: 'wip', label: 'WIP & Color/Size', icon: Target, section: 'FLOOR & EXECUTION' },
+  { id: 'floor', label: 'Floor Operations', icon: Factory, section: 'FLOOR & EXECUTION' },
+  { id: 'quality', label: 'Quality Control', icon: ShieldCheck, section: 'FLOOR & EXECUTION' },
+
+  // Step 9: Live Monitoring & Analytics
+  { id: 'andon', label: 'Floor Andon TV', icon: Tv, section: 'MONITORING & ANALYTICS', liveDot: true },
+  { id: 'catchup', label: 'Plan vs Actual Board', icon: LineChart, section: 'MONITORING & ANALYTICS' },
+  { id: 'reports', label: 'Reports & KPIs', icon: BarChart3, section: 'MONITORING & ANALYTICS' },
+
+  // Step 0: One-time Factory Setup & Audit
   { id: 'master', label: 'Master Data & SOPs', icon: Settings, section: 'ADMINISTRATION' },
   { id: 'audit', label: 'Audit Log (Immutable)', icon: FileCheck2, section: 'ADMINISTRATION', adminOnly: true },
 ];
@@ -128,8 +151,6 @@ export const Layout: React.FC<LayoutProps> = ({
   }, []);
 
   const visibleItems = NAV_ITEMS.filter((item) => !item.adminOnly || profile.role === 'admin');
-  const workspaceItems = visibleItems.filter((i) => i.section === 'WORKSPACE');
-  const adminItems = visibleItems.filter((i) => i.section === 'ADMINISTRATION');
   const currentItem = NAV_ITEMS.find((i) => i.id === activeRoute);
 
   const alertCount = useMemo(() => {
@@ -152,7 +173,7 @@ export const Layout: React.FC<LayoutProps> = ({
   const rolePretty = profile.role.charAt(0).toUpperCase() + profile.role.slice(1);
 
   const renderSection = (title: string, items: NavItem[], isCollapsed: boolean) => (
-    <div key={title} className="mb-3.5">
+    <div key={title} className="mb-3">
       {!isCollapsed ? (
         <div className="mb-1.5 px-3 text-[10px] font-bold uppercase tracking-[0.12em] text-slate-400/75">
           {title}
@@ -259,8 +280,10 @@ export const Layout: React.FC<LayoutProps> = ({
 
       {/* Navigation Links */}
       <nav className="sidebar-scroll flex-1 overflow-y-auto px-3 py-4">
-        {renderSection('WORKSPACE', workspaceItems, isCollapsed)}
-        {adminItems.length > 0 && renderSection('ADMINISTRATION', adminItems, isCollapsed)}
+        {NAV_SECTIONS.map((section) => {
+          const sectionItems = visibleItems.filter((i) => i.section === section);
+          return sectionItems.length > 0 ? renderSection(section, sectionItems, isCollapsed) : null;
+        })}
       </nav>
 
       {/* Bottom Profile Footer */}
