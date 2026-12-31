@@ -11,13 +11,16 @@ import {
 } from 'recharts';
 import {
   AlertOctagon,
+  Check,
   CheckCircle2,
   Download,
   FileSpreadsheet,
+  Pencil,
   Plus,
   SlidersHorizontal,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type { EfficiencyBasis, ErpDataset, ObOperation, UserRole } from '../types/erp';
 import {
@@ -45,6 +48,11 @@ interface Props {
   efficiencyBasis?: EfficiencyBasis;
   cotCapMin?: number;
   onAddOp: (standardId: string, op: Omit<ObOperation, 'id' | 'standard_id' | 'seq'>) => void;
+  onUpdateOp?: (
+    standardId: string,
+    opId: string,
+    updates: Partial<Omit<ObOperation, 'id' | 'standard_id' | 'seq'>>,
+  ) => Promise<void> | void;
   onDeleteOp: (standardId: string, opId: string) => void;
   onToggleCriticalOp: (opId: string) => void;
   onApproveStd: (standardId: string) => void;
@@ -64,6 +72,7 @@ export const IeStandardsPage: React.FC<Props> = ({
   efficiencyBasis = 'HELPER_INCLUSIVE',
   cotCapMin = DEFAULT_COT_CAP_MIN,
   onAddOp,
+  onUpdateOp,
   onDeleteOp,
   onToggleCriticalOp,
   onApproveStd,
@@ -100,8 +109,19 @@ export const IeStandardsPage: React.FC<Props> = ({
   const [smv, setSmv] = useState('0.72');
   const [workers, setWorkers] = useState('1');
   const [helpers, setHelpers] = useState('0');
+  const [ironmen, setIronmen] = useState('0');
   const [remarks, setRemarks] = useState('OK');
   const [isCritical, setIsCritical] = useState(false);
+
+  // Inline edit OB row state
+  const [editingOpId, setEditingOpId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editMachine, setEditMachine] = useState('');
+  const [editWorkers, setEditWorkers] = useState('1');
+  const [editHelpers, setEditHelpers] = useState('0');
+  const [editIronmen, setEditIronmen] = useState('0');
+  const [editSmv, setEditSmv] = useState('0.5');
+  const [editRemarks, setEditRemarks] = useState('OK');
 
   // Import state
   const [importError, setImportError] = useState<string | null>(null);
@@ -145,8 +165,10 @@ export const IeStandardsPage: React.FC<Props> = ({
 
   const totalOperators = ops.reduce((s, o) => s + Math.max(0, o.workers), 0);
   const totalHelpers = ops.reduce((s, o) => s + Math.max(0, o.helpers ?? 0), 0);
-  const totalDirectAll = totalOperators + totalHelpers;
-  const activePreviewMp = effectiveManpower(totalOperators, totalHelpers, previewBasis);
+  const totalIronmen = ops.reduce((s, o) => s + Math.max(0, o.ironmen ?? 0), 0);
+  const totalSupport = totalHelpers + totalIronmen;
+  const totalDirectAll = totalOperators + totalSupport;
+  const activePreviewMp = effectiveManpower(totalOperators, totalSupport, previewBasis);
   const totalSmv = ops.length ? ops.reduce((s, o) => s + o.smv, 0) : selectedStd?.smv ?? 0;
   const criticalCount = ops.filter((o) => o.is_critical).length;
 
@@ -190,12 +212,40 @@ export const IeStandardsPage: React.FC<Props> = ({
       smv: Math.max(0.05, Number(smv) || 0.5),
       workers: Math.max(1, Math.round(Number(workers) || 1)),
       helpers: Math.max(0, Math.round(Number(helpers) || 0)),
+      ironmen: Math.max(0, Math.round(Number(ironmen) || 0)),
       remarks: remarks.trim() || 'OK',
       is_critical: isCritical,
     });
     setOpName('');
+    setHelpers('0');
+    setIronmen('0');
     setRemarks('OK');
     setIsCritical(false);
+  };
+
+  const startEditOp = (op: ObOperation) => {
+    setEditingOpId(op.id);
+    setEditName(op.name);
+    setEditMachine(op.machine);
+    setEditWorkers(String(op.workers));
+    setEditHelpers(String(op.helpers ?? 0));
+    setEditIronmen(String(op.ironmen ?? 0));
+    setEditSmv(String(op.smv));
+    setEditRemarks(op.remarks || 'OK');
+  };
+
+  const saveEditOp = async (opId: string) => {
+    if (!selectedStd || !onUpdateOp) return;
+    await onUpdateOp(selectedStd.id, opId, {
+      name: editName.trim() || 'Operation',
+      machine: editMachine.trim() || 'SNLS',
+      workers: Math.max(1, Math.round(Number(editWorkers) || 1)),
+      helpers: Math.max(0, Math.round(Number(editHelpers) || 0)),
+      ironmen: Math.max(0, Math.round(Number(editIronmen) || 0)),
+      smv: Math.max(0.05, Number(editSmv) || 0.5),
+      remarks: editRemarks.trim() || 'OK',
+    });
+    setEditingOpId(null);
   };
 
   const handleQuickSave = async (approve: boolean) => {
@@ -268,7 +318,8 @@ export const IeStandardsPage: React.FC<Props> = ({
         'OPERATION / PROCESS NAME',
         'MACHINE TYPE',
         'NO. OF OPERATOR',
-        'NO. OF HELPER',
+        'NO. OF HELPER (H/P)',
+        'NO. OF IRONMAN',
         'SMV (Min)',
         'TARGET / HR (Row Op)',
         `TARGET / DAY (${workHrsPerDay}h)`,
@@ -289,6 +340,7 @@ export const IeStandardsPage: React.FC<Props> = ({
         op.machine,
         op.workers,
         op.helpers ?? 0,
+        op.ironmen ?? 0,
         Number(op.smv.toFixed(2)),
         Number(rowTgtHr.toFixed(1)),
         Math.round(rowTgtDay),
@@ -304,6 +356,7 @@ export const IeStandardsPage: React.FC<Props> = ({
       '',
       totalOperators,
       totalHelpers,
+      totalIronmen,
       Number(totalSmv.toFixed(2)),
       Number(lineTargetHr100.toFixed(1)),
       Math.round(lineTargetDay100),
@@ -322,13 +375,15 @@ export const IeStandardsPage: React.FC<Props> = ({
         'OPERATION / PROCESS NAME',
         'MACHINE TYPE',
         'NO. OF OPERATOR',
-        'NO. OF HELPER',
+        'NO. OF HELPER (H/P)',
+        'NO. OF IRONMAN',
         'SMV (Min)',
         'REMARKS',
       ],
-      [1, 'FRONT FACING - OVERLOCKING', 'OVERLOCK', 1, 0, 0.42, 'OK'],
-      [2, 'FRONT FACING - JOINT', 'OVERLOCK', 2, 0, 0.55, 'OK'],
-      [3, 'COLLAR JOINT', 'P/M', 1, 1, 0.78, 'CRITICAL'],
+      [1, 'FRONT FACING - OVERLOCKING', 'OVERLOCK', 1, 0, 0, 0.42, 'OK'],
+      [2, 'FRONT FACING - JOINT', 'OVERLOCK', 2, 0, 0, 0.55, 'OK'],
+      [3, 'COLLAR JOINT', 'P/M', 1, 1, 0, 0.78, 'CRITICAL'],
+      [4, 'COLLAR / CUFF IRONING', 'IRON', 0, 0, 1, 0.65, 'OK'],
     ]);
   };
 
@@ -408,8 +463,8 @@ export const IeStandardsPage: React.FC<Props> = ({
               }
             />
             <StatBox
-              label="Operators / Helpers"
-              value={`${totalOperators} / ${totalHelpers}`}
+              label="Op / H/P / Iron"
+              value={`${totalOperators} / ${totalHelpers} / ${totalIronmen}`}
               sub={`${totalDirectAll} total · ${criticalCount} Critical`}
             />
             <StatBox
@@ -430,13 +485,13 @@ export const IeStandardsPage: React.FC<Props> = ({
             />
           </div>
 
-          {/* Preview Comparison Strip (only when helpers > 0) */}
-          {totalHelpers > 0 && totalSmv > 0 && (
+          {/* Preview Comparison Strip (only when helpers/ironmen > 0) */}
+          {totalSupport > 0 && totalSmv > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-900">
               <span>
                 <strong>Formula Comparison (Preview Only):</strong>{' '}
                 Operator-Only ({totalOperators} Op) = <strong>{Math.round(opOnlyTargetHr * (effectiveTargetEff / 100) * workHrsPerDay)} pcs/{workHrsPerDay}h</strong>{' '}
-                vs Helper-Inclusive ({totalDirectAll} M) = <strong>{Math.round(hlpInclTargetHr * (effectiveTargetEff / 100) * workHrsPerDay)} pcs/{workHrsPerDay}h</strong>{' '}
+                vs Helper+Iron ({totalDirectAll} M) = <strong>{Math.round(hlpInclTargetHr * (effectiveTargetEff / 100) * workHrsPerDay)} pcs/{workHrsPerDay}h</strong>{' '}
                 at {effectiveTargetEff}% Eff.
               </span>
               <span className="text-[11px] font-semibold text-sky-700">
@@ -671,7 +726,8 @@ export const IeStandardsPage: React.FC<Props> = ({
                       {importSkipped > 0 ? ` (${importSkipped} skipped)` : ''} · Sum SMV ={' '}
                       <strong>{fmtNum(importPreview.reduce((s, r) => s + r.op.smv, 0))} min</strong> ·{' '}
                       {importPreview.reduce((s, r) => s + r.op.workers, 0)} Op /{' '}
-                      {importPreview.reduce((s, r) => s + (r.op.helpers ?? 0), 0)} Hlp.
+                      {importPreview.reduce((s, r) => s + (r.op.helpers ?? 0), 0)} H/P /{' '}
+                      {importPreview.reduce((s, r) => s + (r.op.ironmen ?? 0), 0)} Iron.
                     </div>
                     <div className="flex flex-wrap items-center gap-3">
                       <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold">
@@ -702,26 +758,50 @@ export const IeStandardsPage: React.FC<Props> = ({
                   </div>
                 )}
 
-                {/* Inline Add Form (TMS columns) */}
+                {/* Inline Add Form (Clearly labeled TMS + H/P + Ironman columns) */}
                 {canEdit && (
-                  <form onSubmit={handleAdd} className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-5 py-3 text-xs">
-                    <input value={opName} onChange={(e) => setOpName(e.target.value)} placeholder="Operation / Process Name" className="min-w-[180px] flex-1 rounded-lg border border-slate-200 px-3 py-1.5" required />
-                    <input value={machine} onChange={(e) => setMachine(e.target.value)} placeholder="M/C" className="w-24 rounded-lg border border-slate-200 px-2.5 py-1.5" />
-                    <input type="number" min={1} value={workers} onChange={(e) => setWorkers(e.target.value)} placeholder="Op" title="No. of Operator" className="w-16 rounded-lg border border-slate-200 px-2 py-1.5" />
-                    <input type="number" min={0} value={helpers} onChange={(e) => setHelpers(e.target.value)} placeholder="Hlp" title="No. of Helper" className="w-16 rounded-lg border border-slate-200 px-2 py-1.5" />
-                    <input type="number" step="0.01" min="0.05" value={smv} onChange={(e) => setSmv(e.target.value)} placeholder="SMV" className="w-20 rounded-lg border border-slate-200 px-2 py-1.5" />
-                    <input value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Remarks" className="w-28 rounded-lg border border-slate-200 px-2.5 py-1.5" />
-                    <label className="flex cursor-pointer items-center gap-1 font-semibold text-red-700">
-                      <input type="checkbox" checked={isCritical} onChange={(e) => setIsCritical(e.target.checked)} className="h-3.5 w-3.5 accent-red-600" />
-                      Critical
+                  <form onSubmit={handleAdd} className="grid grid-cols-2 items-end gap-2 border-b border-slate-100 px-5 py-3 text-xs sm:flex sm:flex-wrap">
+                    <label className="col-span-2 block min-w-[180px] flex-1">
+                      <span className="mb-0.5 block text-[10px] font-bold uppercase text-slate-400">Operation / Process</span>
+                      <input value={opName} onChange={(e) => setOpName(e.target.value)} placeholder="e.g., Collar Joint / Ironing" className="w-full rounded-lg border border-slate-200 px-3 py-1.5" required />
                     </label>
-                    <button type="submit" className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#087F8C] px-3 font-bold text-white hover:bg-[#06636D]">
-                      <Plus className="h-3.5 w-3.5" /> Add
-                    </button>
+                    <label className="block w-full sm:w-24">
+                      <span className="mb-0.5 block text-[10px] font-bold uppercase text-slate-400">M/C Type</span>
+                      <input value={machine} onChange={(e) => setMachine(e.target.value)} placeholder="SNLS" className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                    </label>
+                    <label className="block w-full sm:w-16">
+                      <span className="mb-0.5 block text-[10px] font-bold uppercase text-slate-400">Op</span>
+                      <input type="number" min={1} value={workers} onChange={(e) => setWorkers(e.target.value)} className="tnum w-full rounded-lg border border-slate-200 px-2 py-1.5" />
+                    </label>
+                    <label className="block w-full sm:w-16">
+                      <span className="mb-0.5 block text-[10px] font-bold uppercase text-teal-700">H/P</span>
+                      <input type="number" min={0} value={helpers} onChange={(e) => setHelpers(e.target.value)} title="Helper / H/P" className="tnum w-full rounded-lg border border-teal-200 bg-teal-50/40 px-2 py-1.5" />
+                    </label>
+                    <label className="block w-full sm:w-16">
+                      <span className="mb-0.5 block text-[10px] font-bold uppercase text-amber-700">Iron</span>
+                      <input type="number" min={0} value={ironmen} onChange={(e) => setIronmen(e.target.value)} title="Ironman" className="tnum w-full rounded-lg border border-amber-200 bg-amber-50/40 px-2 py-1.5" />
+                    </label>
+                    <label className="block w-full sm:w-20">
+                      <span className="mb-0.5 block text-[10px] font-bold uppercase text-slate-400">SMV</span>
+                      <input type="number" step="0.01" min="0.05" value={smv} onChange={(e) => setSmv(e.target.value)} className="tnum w-full rounded-lg border border-slate-200 px-2 py-1.5" />
+                    </label>
+                    <label className="block w-full sm:w-24">
+                      <span className="mb-0.5 block text-[10px] font-bold uppercase text-slate-400">Remarks</span>
+                      <input value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="OK" className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                    </label>
+                    <div className="col-span-2 flex items-center gap-2 pb-0.5 sm:col-span-1">
+                      <label className="flex cursor-pointer items-center gap-1 font-semibold text-red-700">
+                        <input type="checkbox" checked={isCritical} onChange={(e) => setIsCritical(e.target.checked)} className="h-3.5 w-3.5 accent-red-600" />
+                        Critical
+                      </label>
+                      <button type="submit" className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#087F8C] px-3 font-bold text-white hover:bg-[#06636D]">
+                        <Plus className="h-3.5 w-3.5" /> Add
+                      </button>
+                    </div>
                   </form>
                 )}
 
-                {/* TMS A–L Table */}
+                {/* TMS A–L Table (+ Ironman & inline Edit) */}
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-[11px]">
                     <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -730,7 +810,8 @@ export const IeStandardsPage: React.FC<Props> = ({
                         <th className="px-3 py-3">Operation / Process</th>
                         <th className="px-3 py-3">M/C Type</th>
                         <th className="px-2 py-3 text-right">Op</th>
-                        <th className="px-2 py-3 text-right">Hlp</th>
+                        <th className="px-2 py-3 text-right text-teal-700">H/P</th>
+                        <th className="px-2 py-3 text-right text-amber-700">Iron</th>
                         <th className="px-2 py-3 text-right">SMV</th>
                         <th className="px-2 py-3 text-right">Tgt/Hr</th>
                         <th className="px-2 py-3 text-right">Tgt/Day</th>
@@ -742,12 +823,62 @@ export const IeStandardsPage: React.FC<Props> = ({
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {ops.map((op) => {
+                        const isEditing = editingOpId === op.id;
                         const ct = operationCycleTime(op.smv, op.workers);
                         const isBct = ops.length > 1 && Math.abs(ct - bct) < 1e-4;
                         const rowTgtHr = op.smv > 0 ? (op.workers * 60) / op.smv : 0;
                         const rowTgtDay = rowTgtHr * workHrsPerDay;
                         const effHr = rowTgtHr * (effectiveTargetEff / 100);
                         const effDay = effHr * workHrsPerDay;
+
+                        if (isEditing) {
+                          return (
+                            <tr key={op.id} className="bg-teal-50/50">
+                              <td className="tnum sticky left-0 bg-teal-50 px-3 py-2 font-mono text-slate-600">{op.seq}</td>
+                              <td className="px-2 py-1.5">
+                                <input value={editName} onChange={(e) => setEditName(e.target.value)} className="w-full min-w-[140px] rounded border border-teal-300 bg-white px-2 py-1 text-[11px]" />
+                              </td>
+                              <td className="px-2 py-1.5">
+                                <input value={editMachine} onChange={(e) => setEditMachine(e.target.value)} className="w-20 rounded border border-teal-300 bg-white px-2 py-1 text-[11px]" />
+                              </td>
+                              <td className="px-1.5 py-1.5">
+                                <input type="number" min={1} value={editWorkers} onChange={(e) => setEditWorkers(e.target.value)} className="tnum w-14 rounded border border-teal-300 bg-white px-1.5 py-1 text-right text-[11px]" />
+                              </td>
+                              <td className="px-1.5 py-1.5">
+                                <input type="number" min={0} value={editHelpers} onChange={(e) => setEditHelpers(e.target.value)} className="tnum w-14 rounded border border-teal-400 bg-white px-1.5 py-1 text-right text-[11px]" />
+                              </td>
+                              <td className="px-1.5 py-1.5">
+                                <input type="number" min={0} value={editIronmen} onChange={(e) => setEditIronmen(e.target.value)} className="tnum w-14 rounded border border-amber-400 bg-white px-1.5 py-1 text-right text-[11px]" />
+                              </td>
+                              <td className="px-1.5 py-1.5">
+                                <input type="number" step="0.01" min="0.05" value={editSmv} onChange={(e) => setEditSmv(e.target.value)} className="tnum w-16 rounded border border-teal-300 bg-white px-1.5 py-1 text-right text-[11px]" />
+                              </td>
+                              <td colSpan={4} className="px-2 py-1.5 text-[10px] text-teal-700">Editing H/P, Ironman, Op &amp; SMV…</td>
+                              <td className="px-2 py-1.5">
+                                <input value={editRemarks} onChange={(e) => setEditRemarks(e.target.value)} className="w-24 rounded border border-teal-300 bg-white px-2 py-1 text-[11px]" />
+                              </td>
+                              <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => saveEditOp(op.id)}
+                                  className="mr-1 inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
+                                  aria-label="Save changes"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingOpId(null)}
+                                  className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                                  aria-label="Cancel edit"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        }
+
                         return (
                           <tr key={op.id} className="hover:bg-slate-50">
                             <td className="tnum sticky left-0 bg-white px-3 py-2.5 font-mono text-slate-500">{op.seq}</td>
@@ -757,7 +888,8 @@ export const IeStandardsPage: React.FC<Props> = ({
                             </td>
                             <td className="px-3 py-2.5 text-slate-600">{op.machine}</td>
                             <td className="tnum px-2 py-2.5 text-right font-semibold">{op.workers}</td>
-                            <td className="tnum px-2 py-2.5 text-right text-slate-600">{op.helpers ?? 0}</td>
+                            <td className="tnum px-2 py-2.5 text-right font-semibold text-teal-700">{op.helpers ?? 0}</td>
+                            <td className="tnum px-2 py-2.5 text-right font-semibold text-amber-700">{op.ironmen ?? 0}</td>
                             <td className="tnum px-2 py-2.5 text-right font-bold">{fmtNum(op.smv)}</td>
                             <td className="tnum px-2 py-2.5 text-right">{fmtNum(rowTgtHr, 1)}</td>
                             <td className="tnum px-2 py-2.5 text-right text-slate-600">{Math.round(rowTgtDay)}</td>
@@ -781,7 +913,18 @@ export const IeStandardsPage: React.FC<Props> = ({
                               </div>
                             </td>
                             {canEdit && (
-                              <td className="px-3 py-2.5 text-right">
+                              <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                {onUpdateOp && (
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditOp(op)}
+                                    className="mr-1 inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg p-1.5 text-slate-600 hover:bg-teal-50 hover:text-teal-700"
+                                    aria-label="Edit operation"
+                                    title="Edit H/P, Ironman, Op, SMV"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                                 <button
                                   onClick={() => onDeleteOp(selectedStd.id, op.id)}
                                   className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg p-1.5 text-red-600 hover:bg-red-50"
@@ -797,10 +940,11 @@ export const IeStandardsPage: React.FC<Props> = ({
                       {ops.length > 0 && (
                         <tr className="border-t-2 border-slate-300 bg-slate-900 font-bold text-white">
                           <td colSpan={3} className="px-3 py-2.5 text-left uppercase tracking-wider">
-                            TOTAL ({previewBasis === 'OPERATOR_ONLY' ? 'Operator-Only' : 'Op + Helper'})
+                            TOTAL ({previewBasis === 'OPERATOR_ONLY' ? 'Operator-Only' : 'Op + H/P + Iron'})
                           </td>
                           <td className="tnum px-2 py-2.5 text-right">{totalOperators}</td>
-                          <td className="tnum px-2 py-2.5 text-right">{totalHelpers}</td>
+                          <td className="tnum px-2 py-2.5 text-right text-teal-300">{totalHelpers}</td>
+                          <td className="tnum px-2 py-2.5 text-right text-amber-300">{totalIronmen}</td>
                           <td className="tnum px-2 py-2.5 text-right">{fmtNum(totalSmv)}</td>
                           <td className="tnum px-2 py-2.5 text-right">{fmtNum(lineTargetHr100, 1)}</td>
                           <td className="tnum px-2 py-2.5 text-right">{Math.round(lineTargetDay100)}</td>
@@ -813,7 +957,7 @@ export const IeStandardsPage: React.FC<Props> = ({
                       )}
                       {ops.length === 0 && (
                         <tr>
-                          <td colSpan={canEdit ? 12 : 11} className="px-4 py-8 text-center text-slate-500">
+                          <td colSpan={canEdit ? 13 : 12} className="px-4 py-8 text-center text-slate-500">
                             No OB operations yet. Import your <strong>TMS Excel OB (.xlsx / .csv)</strong> above, or switch to <strong>Quick SMV Mode</strong> to approve Total SMV directly.
                           </td>
                         </tr>

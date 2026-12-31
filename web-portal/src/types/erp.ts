@@ -142,6 +142,7 @@ export interface ObOperation {
   smv: number;
   workers: number;
   helpers?: number;
+  ironmen?: number;
   remarks?: string;
   is_critical?: boolean;
 }

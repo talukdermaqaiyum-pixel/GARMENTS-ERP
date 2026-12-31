@@ -379,6 +379,7 @@ export default function App() {
         smv: Number(op.smv),
         workers: Number(op.workers),
         helpers: op.helpers != null ? Number(op.helpers) : 0,
+        ironmen: op.ironmen != null ? Number(op.ironmen) : 0,
         remarks: op.remarks ?? 'OK',
         is_critical: Boolean(op.is_critical),
       })) as ObOperation[],
@@ -1197,17 +1198,29 @@ export default function App() {
         .insert({
           ...baseOpPayload,
           helpers: Math.max(0, Math.round(op.helpers ?? 0)),
+          ironmen: Math.max(0, Math.round(op.ironmen ?? 0)),
           remarks: op.remarks ?? 'OK',
           is_critical: Boolean(op.is_critical),
         });
       if (isMissingColumnError(opErr)) {
-        const retryWithCrit = await supabase
+        const retryWithoutIron = await supabase
           .from('ob_operations')
-          .insert({ ...baseOpPayload, is_critical: Boolean(op.is_critical) });
-        opErr = retryWithCrit.error;
+          .insert({
+            ...baseOpPayload,
+            helpers: Math.max(0, Math.round(op.helpers ?? 0)),
+            remarks: op.remarks ?? 'OK',
+            is_critical: Boolean(op.is_critical),
+          });
+        opErr = retryWithoutIron.error;
         if (isMissingColumnError(opErr)) {
-          const retry = await supabase.from('ob_operations').insert(baseOpPayload);
-          opErr = retry.error;
+          const retryWithCrit = await supabase
+            .from('ob_operations')
+            .insert({ ...baseOpPayload, is_critical: Boolean(op.is_critical) });
+          opErr = retryWithCrit.error;
+          if (isMissingColumnError(opErr)) {
+            const retry = await supabase.from('ob_operations').insert(baseOpPayload);
+            opErr = retry.error;
+          }
         }
       }
       if (opErr) {
@@ -1286,6 +1299,70 @@ export default function App() {
       ),
       plans: targetStd ? recomputeOrderPlansLocal(prev, targetStd.order_style_id, newSum) : prev.plans,
       auditLogs: appendAudit(prev, 'ob_operations', opId, 'DELETE', { id: opId }, { smv_after: newSum }),
+    }));
+  };
+
+  const handleUpdateOp = async (
+    standardId: string,
+    opId: string,
+    updates: Partial<Omit<ObOperation, 'id' | 'standard_id' | 'seq'>>,
+  ) => {
+    const existing = data.operations.filter((o) => o.standard_id === standardId);
+    const updatedList = existing.map((o) => (o.id === opId ? { ...o, ...updates } : o));
+    const newSum = Number(updatedList.reduce((s, o) => s + o.smv, 0).toFixed(4));
+    const targetStd = data.standards.find((s) => s.id === standardId);
+    const linkedOrder = targetStd ? data.orders.find((o) => o.id === targetStd.order_style_id) : null;
+    const tierEff = peakPlanEffByTier(linkedOrder?.complexity, newSum);
+
+    if (isSupabaseConfigured && supabase) {
+      const basePatch: Record<string, unknown> = {};
+      if (updates.name !== undefined) basePatch.name = updates.name;
+      if (updates.machine !== undefined) basePatch.machine = updates.machine;
+      if (updates.smv !== undefined) basePatch.smv = updates.smv;
+      if (updates.workers !== undefined) basePatch.workers = updates.workers;
+      if (updates.is_critical !== undefined) basePatch.is_critical = Boolean(updates.is_critical);
+
+      const fullPatch: Record<string, unknown> = { ...basePatch };
+      if (updates.helpers !== undefined) fullPatch.helpers = Math.max(0, Math.round(updates.helpers));
+      if (updates.ironmen !== undefined) fullPatch.ironmen = Math.max(0, Math.round(updates.ironmen));
+      if (updates.remarks !== undefined) fullPatch.remarks = updates.remarks;
+
+      let { error } = await supabase.from('ob_operations').update(fullPatch).eq('id', opId);
+      if (isMissingColumnError(error)) {
+        const { ironmen: _ir, ...withoutIron } = fullPatch;
+        const retry1 = await supabase.from('ob_operations').update(withoutIron).eq('id', opId);
+        error = retry1.error;
+        if (isMissingColumnError(error)) {
+          const retry2 = await supabase.from('ob_operations').update(basePatch).eq('id', opId);
+          error = retry2.error;
+        }
+      }
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      if (updates.smv !== undefined && Math.abs(newSum - (targetStd?.smv ?? 0)) > 1e-4) {
+        await supabase
+          .from('ie_style_standards')
+          .update({ smv: newSum, target_eff: tierEff, status: 'DRAFT', approved_by: null, approved_at: null })
+          .eq('id', standardId);
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => ({
+      ...prev,
+      operations: prev.operations.map((o) => (o.id === opId ? { ...o, ...updates } : o)),
+      standards:
+        updates.smv !== undefined
+          ? prev.standards.map((s) =>
+              s.id === standardId
+                ? { ...s, smv: newSum, target_eff: tierEff, status: 'DRAFT', approved_by: null, approved_at: null }
+                : s,
+            )
+          : prev.standards,
+      plans: linkedOrder && updates.smv !== undefined ? recomputeOrderPlansLocal(prev, linkedOrder.id, newSum) : prev.plans,
     }));
   };
 
@@ -2366,18 +2443,24 @@ export default function App() {
         smv: r.op.smv,
         workers: r.op.workers,
         helpers: Math.max(0, Math.round(r.op.helpers ?? 0)),
+        ironmen: Math.max(0, Math.round(r.op.ironmen ?? 0)),
         remarks: r.op.remarks ?? 'OK',
         is_critical: Boolean(r.op.is_critical),
       }));
       let { error } = await supabase.from('ob_operations').insert(payloads);
       if (isMissingColumnError(error)) {
-        const withoutHelperRemarks = payloads.map(({ helpers: _h, remarks: _r, ...rest }) => rest);
-        const retryCrit = await supabase.from('ob_operations').insert(withoutHelperRemarks);
-        error = retryCrit.error;
+        const withoutIron = payloads.map(({ ironmen: _ir, ...rest }) => rest);
+        const retryNoIron = await supabase.from('ob_operations').insert(withoutIron);
+        error = retryNoIron.error;
         if (isMissingColumnError(error)) {
-          const stripped = withoutHelperRemarks.map(({ is_critical: _ic, ...rest }) => rest);
-          const retry = await supabase.from('ob_operations').insert(stripped);
-          error = retry.error;
+          const withoutHelperRemarks = withoutIron.map(({ helpers: _h, remarks: _r, ...rest }) => rest);
+          const retryCrit = await supabase.from('ob_operations').insert(withoutHelperRemarks);
+          error = retryCrit.error;
+          if (isMissingColumnError(error)) {
+            const stripped = withoutHelperRemarks.map(({ is_critical: _ic, ...rest }) => rest);
+            const retry = await supabase.from('ob_operations').insert(stripped);
+            error = retry.error;
+          }
         }
       }
       if (error) {
@@ -2946,6 +3029,7 @@ export default function App() {
               efficiencyBasis={efficiencyBasis}
               cotCapMin={cotCapMin}
               onAddOp={handleAddOp}
+              onUpdateOp={handleUpdateOp}
               onDeleteOp={handleDeleteOp}
               onToggleCriticalOp={handleToggleCriticalOp}
               onApproveStd={handleApproveStd}

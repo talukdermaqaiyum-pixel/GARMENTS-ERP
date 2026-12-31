@@ -216,7 +216,8 @@ export function parseObMatrix(matrix: string[][]): ImportPreviewRow<ParsedObImpo
   const iName = findCol(headers, ['operationprocessname', 'operationname', 'operation', 'processname', 'process', 'name']);
   const iMachine = findCol(headers, ['machinetype', 'machine', 'mc']);
   const iWorkers = findCol(headers, ['noofoperator', 'operators', 'operator', 'workers', 'mp', 'manpower', 'allocatedmp']);
-  const iHelpers = findCol(headers, ['noofhelper', 'helpers', 'helper', 'hlp']);
+  const iHelpers = findCol(headers, ['noofhelper', 'helpers', 'helper', 'hlp', 'hp']);
+  const iIronmen = findCol(headers, ['noofironman', 'noofironmen', 'ironman', 'ironmen', 'iron', 'irn']);
   const iSmv = findCol(headers, ['smvmin', 'smv', 'sam']);
   const iRemarks = findCol(headers, ['remarks', 'remark', 'notes', 'note']);
   const iCrit = findCol(headers, ['critical', 'iscritical', 'qualityrisk']);
@@ -252,6 +253,7 @@ export function parseObMatrix(matrix: string[][]): ImportPreviewRow<ParsedObImpo
     const smv = Number(get(iSmv).replace(/,/g, ''));
     const workers = Number(get(iWorkers, '1').replace(/,/g, ''));
     const helpers = Number(get(iHelpers, '0').replace(/,/g, ''));
+    const ironmen = Number(get(iIronmen, '0').replace(/,/g, ''));
     const remarks = get(iRemarks);
     const critRaw = get(iCrit, 'NO').toUpperCase();
     const isCritical =
@@ -263,7 +265,8 @@ export function parseObMatrix(matrix: string[][]): ImportPreviewRow<ParsedObImpo
 
     const safeWorkers = Number.isFinite(workers) && workers > 0 ? Math.max(1, Math.round(workers)) : 1;
     const safeHelpers = Number.isFinite(helpers) && helpers >= 0 ? Math.round(helpers) : 0;
-    const rawSummary = `${name || '?'} · ${machine} · SMV ${Number.isFinite(smv) ? smv : '?'} · ${safeWorkers} Op / ${safeHelpers} Hlp`;
+    const safeIronmen = Number.isFinite(ironmen) && ironmen >= 0 ? Math.round(ironmen) : 0;
+    const rawSummary = `${name || '?'} · ${machine} · SMV ${Number.isFinite(smv) ? smv : '?'} · ${safeWorkers} Op / ${safeHelpers} Hlp / ${safeIronmen} Iron`;
     if (!name) {
       parsed.push({ rowNum, rawSummary, data: null, error: 'Missing Operation Name' });
       continue;
@@ -283,6 +286,7 @@ export function parseObMatrix(matrix: string[][]): ImportPreviewRow<ParsedObImpo
           smv,
           workers: safeWorkers,
           helpers: safeHelpers,
+          ironmen: safeIronmen,
           remarks,
           is_critical: isCritical,
         },
