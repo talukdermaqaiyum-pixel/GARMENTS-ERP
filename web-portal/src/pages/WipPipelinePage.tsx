@@ -867,7 +867,7 @@ export const WipPipelinePage: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => handleStartEdit(l)}
-                              className="mr-1 inline-flex min-h-[30px] min-w-[30px] items-center justify-center rounded border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+                              className="mr-1.5 inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"
                               aria-label="Edit WIP entry"
                             >
                               <Pencil className="h-3.5 w-3.5" />
@@ -876,7 +876,7 @@ export const WipPipelinePage: React.FC<Props> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDelete(l)}
-                                className="inline-flex min-h-[30px] min-w-[30px] items-center justify-center rounded border border-slate-200 text-red-600 hover:bg-red-50"
+                                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-200 text-red-600 hover:bg-red-50"
                                 aria-label="Delete WIP entry"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />

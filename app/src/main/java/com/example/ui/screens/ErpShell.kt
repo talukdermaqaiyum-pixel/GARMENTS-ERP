@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SyncProblem
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Badge
@@ -444,7 +445,52 @@ private fun ErpTopBar(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (state.isSupabaseConnected && state.isOnline) {
+                    val hasPendingOrConflict = state.pendingSyncCount > 0 || state.conflictCount > 0
+                    val badgeCount = if (state.conflictCount > 0) state.conflictCount else state.pendingSyncCount
+                    val badgeLabel = if (badgeCount > 99) "99+" else badgeCount.toString()
+
+                    if (showMenuButton) {
+                        // Compact phone layout: single badged sync IconButton to keep title/subtitle readable
+                        if (hasPendingOrConflict) {
+                            IconButton(
+                                onClick = onSyncClick,
+                                modifier = Modifier.testTag("topbar_sync_queue_btn"),
+                            ) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge(
+                                            containerColor = if (state.conflictCount > 0) StatusDanger else StatusWarning,
+                                            contentColor = Color.White,
+                                        ) {
+                                            Text(badgeLabel)
+                                        }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.conflictCount > 0) Icons.Filled.SyncProblem else Icons.Filled.Sync,
+                                        contentDescription = if (state.conflictCount > 0) {
+                                            "${state.conflictCount} sync conflicts — open sync queue"
+                                        } else {
+                                            "${state.pendingSyncCount} pending sync items — open sync queue"
+                                        },
+                                        tint = if (state.conflictCount > 0) StatusDanger else StatusWarning,
+                                    )
+                                }
+                            }
+                        } else if (state.isSupabaseConnected && state.isOnline) {
+                            IconButton(
+                                onClick = onSyncNow,
+                                enabled = !state.isSyncing,
+                                modifier = Modifier.testTag("topbar_sync_btn"),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Sync,
+                                    contentDescription = "Sync with Supabase now",
+                                    tint = TealPrimary,
+                                )
+                            }
+                        }
+                    } else if (state.isSupabaseConnected && state.isOnline) {
                         IconButton(
                             onClick = onSyncNow,
                             enabled = !state.isSyncing,
@@ -465,15 +511,16 @@ private fun ErpTopBar(
                             tint = if (state.isOnline) StatusSuccess else StatusWarning,
                         )
                     }
-                    // Sync status pill/icon with 48dp accessible touch height
-                    if (state.pendingSyncCount > 0 || state.conflictCount > 0) {
+                    // Wide sync status pill only on expanded/tablet screens
+                    if (!showMenuButton && hasPendingOrConflict) {
                         val tone = if (state.conflictCount > 0) PillTone.DANGER else PillTone.WARNING
                         Box(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(20.dp))
                                 .clickable(onClick = onSyncClick)
-                                .padding(horizontal = 4.dp),
+                                .padding(horizontal = 4.dp)
+                                .testTag("topbar_sync_pill"),
                             contentAlignment = Alignment.Center,
                         ) {
                             StatusPill(

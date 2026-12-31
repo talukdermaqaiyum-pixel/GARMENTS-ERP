@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -130,7 +132,8 @@ fun PlanningSopsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = if (isExpanded) 24.dp else 14.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         PageHeader(
@@ -220,9 +223,9 @@ fun PlanningSopsScreen(
                             if (!item.shipDateIso.isNullOrBlank()) append(" | Ship: ${item.shipDateIso}")
                         },
                         headerAction = {
-                            Row(
+                            FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 if (rowRiskCount > 0) {
                                     StatusPill("$rowRiskCount RISK", PillTone.DANGER)
@@ -434,22 +437,90 @@ private fun TaCalendarSection(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (isExpanded) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = offsetText,
+                        onValueChange = { offsetText = it },
+                        label = { Text("Offset Days") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = dateIso,
+                        onValueChange = { dateIso = it },
+                        label = { Text("Target Date (YYYY-MM-DD)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.4f),
+                    )
+                    IconButton(
+                        onClick = { dateIso = ErpDate.addDays(dateIso, -1) },
+                        modifier = Modifier.testTag("ta_date_prev"),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Previous day",
+                            tint = InkSecondary,
+                        )
+                    }
+                    IconButton(
+                        onClick = { dateIso = ErpDate.addDays(dateIso, 1) },
+                        modifier = Modifier.testTag("ta_date_next"),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Next day",
+                            tint = InkSecondary,
+                        )
+                    }
+                }
+            } else {
                 OutlinedTextField(
                     value = offsetText,
                     onValueChange = { offsetText = it },
                     label = { Text("Offset Days") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = dateIso,
-                    onValueChange = { dateIso = it },
-                    label = { Text("Target Date (YYYY-MM-DD)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1.4f),
-                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = { dateIso = ErpDate.addDays(dateIso, -1) },
+                        modifier = Modifier.testTag("ta_date_prev"),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Previous day",
+                            tint = InkSecondary,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = dateIso,
+                        onValueChange = { dateIso = it },
+                        label = { Text("Target Date (YYYY-MM-DD)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = { dateIso = ErpDate.addDays(dateIso, 1) },
+                        modifier = Modifier.testTag("ta_date_next"),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Next day",
+                            tint = InkSecondary,
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(10.dp))
             PrimaryActionButton(

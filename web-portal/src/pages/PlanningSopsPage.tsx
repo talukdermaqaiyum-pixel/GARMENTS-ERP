@@ -156,22 +156,22 @@ export const PlanningSopsPage: React.FC<Props> = ({
           </p>
         </div>
 
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-xs font-semibold shadow-sm">
+        <div className="inline-flex max-w-full flex-wrap gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs font-semibold shadow-sm">
           <button
             onClick={() => setTab('risk')}
-            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 ${tab === 'risk' ? 'bg-[#087F8C] text-white' : 'text-slate-600 hover:bg-slate-50'}`}
+            className={`flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-2 ${tab === 'risk' ? 'bg-[#087F8C] text-white' : 'text-slate-600 hover:bg-slate-50'}`}
           >
             <ShieldAlert className="h-3.5 w-3.5" /> Weekly Risk Analysis
           </button>
           <button
             onClick={() => setTab('ta')}
-            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 ${tab === 'ta' ? 'bg-[#087F8C] text-white' : 'text-slate-600 hover:bg-slate-50'}`}
+            className={`flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-2 ${tab === 'ta' ? 'bg-[#087F8C] text-white' : 'text-slate-600 hover:bg-slate-50'}`}
           >
             <CalendarCheck className="h-3.5 w-3.5" /> T&amp;A Calendar
           </button>
           <button
             onClick={() => setTab('sample')}
-            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 ${tab === 'sample' ? 'bg-[#087F8C] text-white' : 'text-slate-600 hover:bg-slate-50'}`}
+            className={`flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-2 ${tab === 'sample' ? 'bg-[#087F8C] text-white' : 'text-slate-600 hover:bg-slate-50'}`}
           >
             <ClipboardList className="h-3.5 w-3.5" /> Sample Plan
           </button>
@@ -189,7 +189,7 @@ export const PlanningSopsPage: React.FC<Props> = ({
             <table className="w-full text-left text-[11px]">
               <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                 <tr>
-                  <th className="px-3 py-3">Line / Slot</th>
+                  <th className="sticky left-0 z-20 bg-slate-50 px-3 py-3 shadow-[1px_0_0_#e2e8f0]">Line / Slot</th>
                   <th className="px-3 py-3">Style</th>
                   <th className="px-3 py-3">BPCD / PCD</th>
                   <th className="px-3 py-3">Sew Start → End</th>
@@ -230,8 +230,8 @@ export const PlanningSopsPage: React.FC<Props> = ({
                     { key: 'emb_print_status', val: rk.emb_print_status },
                   ];
                   return (
-                    <tr key={rk.id} className="hover:bg-slate-50">
-                      <td className="whitespace-nowrap px-3 py-3">
+                    <tr key={rk.id} className="group hover:bg-slate-50">
+                      <td className="sticky left-0 z-10 whitespace-nowrap bg-white px-3 py-3 shadow-[1px_0_0_#e2e8f0] group-hover:bg-slate-50">
                         <div className="font-bold text-slate-900">Line {line?.code}</div>
                         <StatusBadge
                           label={rk.slot_type === 'RUNNING' ? 'Running' : rk.slot_type === 'NEXT_1' ? 'Next 1' : 'Next 2'}
@@ -253,7 +253,7 @@ export const PlanningSopsPage: React.FC<Props> = ({
                           <button
                             disabled={!canEdit}
                             onClick={() => onCycleRiskGate(rk.id, g.key)}
-                            className={`rounded-md border px-2 py-1 text-[10px] font-bold transition ${gatePill(g.val)} ${canEdit ? 'cursor-pointer hover:opacity-80' : 'cursor-default'}`}
+                            className={`inline-flex min-h-[36px] min-w-[54px] items-center justify-center rounded-md border px-2.5 py-1.5 text-[11px] font-bold transition ${gatePill(g.val)} ${canEdit ? 'cursor-pointer hover:opacity-80' : 'cursor-default'}`}
                           >
                             {g.val}
                           </button>
@@ -340,7 +340,7 @@ export const PlanningSopsPage: React.FC<Props> = ({
                         <button
                           disabled={!canEdit}
                           onClick={() => onToggleTaStatus(m.id)}
-                          className={canEdit ? 'cursor-pointer' : 'cursor-default'}
+                          className={`inline-flex min-h-[36px] items-center ${canEdit ? 'cursor-pointer' : 'cursor-default'}`}
                         >
                           <StatusBadge
                             label={m.status}
@@ -355,7 +355,7 @@ export const PlanningSopsPage: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => onDeleteTa(m.id)}
-                            className="rounded-lg border border-red-200 p-1.5 text-red-600 hover:bg-red-50"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
                             aria-label="Delete milestone"
                             title="Delete milestone"
                           >
@@ -467,7 +467,7 @@ export const PlanningSopsPage: React.FC<Props> = ({
                           type="button"
                           disabled={!canEdit}
                           onClick={() => onCycleSampleStatus(sp.id)}
-                          className={canEdit ? 'cursor-pointer hover:opacity-80' : 'cursor-default'}
+                          className={`inline-flex min-h-[36px] items-center ${canEdit ? 'cursor-pointer hover:opacity-80' : 'cursor-default'}`}
                           title={canEdit ? 'Click to cycle status (PLANNED → SEWING → SUBMITTED → APPROVED)' : undefined}
                         >
                           <StatusBadge
@@ -482,7 +482,7 @@ export const PlanningSopsPage: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => onDeleteSample(sp.id)}
-                            className="rounded-lg border border-red-200 p-1.5 text-red-600 hover:bg-red-50"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
                             aria-label="Delete sample item"
                             title="Delete sample item"
                           >
