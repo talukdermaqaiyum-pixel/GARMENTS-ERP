@@ -134,9 +134,11 @@ export const WipPipelinePage: React.FC<Props> = ({
       const matrixQty = data.poColorSizes
         .filter((c) => c.order_style_id === ord.id)
         .reduce((s, c) => s + c.qty, 0);
-      return { ord, cut, input, sewing, finishing, packing, shipment, rejectQty, balances, matrixQty };
+      const isApproved = data.standards.some((s) => s.order_style_id === ord.id && s.status === 'APPROVED');
+      const isAllocated = data.plans.some((p) => p.order_style_id === ord.id);
+      return { ord, cut, input, sewing, finishing, packing, shipment, rejectQty, balances, matrixQty, isApproved, isAllocated };
     });
-  }, [data.orders, data.wipLogs, data.production, data.qc, data.poColorSizes]);
+  }, [data.orders, data.wipLogs, data.production, data.qc, data.poColorSizes, data.standards, data.plans]);
 
   const totals = useMemo(() => {
     const t = orderSummaries.reduce(
@@ -189,6 +191,7 @@ export const WipPipelinePage: React.FC<Props> = ({
     ],
     [totals],
   );
+  const hasAnyFlow = funnelData.some((d) => d.qty > 0);
 
   const filteredLogs = useMemo(() => {
     return [...data.wipLogs]
@@ -448,7 +451,7 @@ export const WipPipelinePage: React.FC<Props> = ({
             <PastelKpiCard
               title="Total Cut / Cut WIP"
               value={`${fmtInt(totals.cut)} pcs`}
-              subtitle={`Waiting input: ${fmtInt(totals.cuttingWip)} · Excess >105%: ${totals.excessCutCount}`}
+              subtitle={`Wait Input: ${fmtInt(totals.cuttingWip)} · >105%: ${totals.excessCutCount}`}
               icon={<Scissors className="h-5 w-5" />}
               tone="teal"
               graphic="bars"
@@ -495,34 +498,33 @@ export const WipPipelinePage: React.FC<Props> = ({
 
           {/* Full-width Stage Flow Chart */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Factory Stage Flow Summary</h3>
-                <p className="text-xs text-slate-500">
-                  Cumulative pieces across active orders (Sewing updates automatically from Floor Operations).
-                </p>
+            <div className="mb-3">
+              <h3 className="text-sm font-bold text-slate-900">Factory Stage Flow Summary</h3>
+              <p className="text-xs text-slate-500">
+                Cumulative pieces across active orders (Sewing updates automatically from Floor Operations).
+              </p>
+            </div>
+            {hasAnyFlow ? (
+              <div className="h-52 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={funnelData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis dataKey="stage" tick={{ fontSize: 11, fill: '#475569' }} />
+                    <YAxis tick={{ fontSize: 11, fill: '#64748B' }} />
+                    <Tooltip />
+                    <Bar dataKey="qty" name="Total Pcs" fill="#087F8C" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
               </div>
-              {canWriteWip && (
-                <button
-                  type="button"
-                  onClick={openCreateModal}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 text-xs font-bold text-teal-800 hover:bg-teal-100"
-                >
-                  <Plus className="h-3.5 w-3.5" /> Add Stage Entry
-                </button>
-              )}
-            </div>
-            <div className="h-52 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={funnelData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                  <XAxis dataKey="stage" tick={{ fontSize: 11, fill: '#475569' }} />
-                  <YAxis tick={{ fontSize: 11, fill: '#64748B' }} />
-                  <Tooltip />
-                  <Bar dataKey="qty" name="Total Pcs" fill="#087F8C" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+            ) : (
+              <div className="flex h-36 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 text-center">
+                <Package className="mb-2 h-6 w-6 text-slate-300" />
+                <div className="text-xs font-semibold text-slate-600">No WIP entries yet</div>
+                <div className="mt-0.5 text-[11px] text-slate-400">
+                  Use <strong className="text-slate-600">+ Log WIP Stage</strong> above to record Cutting or Line Input and view the stage flow.
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Log / Edit WIP Stage Modal */}
@@ -718,8 +720,24 @@ export const WipPipelinePage: React.FC<Props> = ({
                     return (
                       <tr key={r.ord.id} className="hover:bg-slate-50">
                         <td className="px-4 py-3">
-                          <div className="flex items-center gap-1.5 font-bold text-slate-900">
-                            {r.ord.style_id}
+                          <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900">
+                            <span>{r.ord.style_id}</span>
+                            {!r.isApproved && (
+                              <span
+                                title="IE SMV not approved yet"
+                                className="inline-flex items-center whitespace-nowrap rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-800"
+                              >
+                                Draft
+                              </span>
+                            )}
+                            {r.isApproved && !r.isAllocated && (
+                              <span
+                                title="Not allocated on Line Loading Gantt yet"
+                                className="inline-flex items-center whitespace-nowrap rounded-full border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-slate-600"
+                              >
+                                Unallocated
+                              </span>
+                            )}
                             {hasWarn && (
                               <span title="Downstream stage qty exceeds upstream stage qty">
                                 <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
