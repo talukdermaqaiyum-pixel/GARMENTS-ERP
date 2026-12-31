@@ -263,10 +263,11 @@ export function parseObMatrix(matrix: string[][]): ImportPreviewRow<ParsedObImpo
       critRaw.includes('CRIT') ||
       remarks.toUpperCase().includes('CRITICAL');
 
-    const safeWorkers = Number.isFinite(workers) && workers > 0 ? Math.max(1, Math.round(workers)) : 1;
+    const parsedWorkers = Number.isFinite(workers) && workers >= 0 ? Math.round(workers) : 1;
     const safeHelpers = Number.isFinite(helpers) && helpers >= 0 ? Math.round(helpers) : 0;
     const safeIronmen = Number.isFinite(ironmen) && ironmen >= 0 ? Math.round(ironmen) : 0;
-    const rawSummary = `${name || '?'} · ${machine} · SMV ${Number.isFinite(smv) ? smv : '?'} · ${safeWorkers} Op / ${safeHelpers} Hlp / ${safeIronmen} Iron`;
+    const safeWorkers = parsedWorkers === 0 && safeHelpers + safeIronmen === 0 ? 1 : parsedWorkers;
+    const rawSummary = `${name || '?'} · ${machine} · SMV ${Number.isFinite(smv) ? smv : '?'} · ${safeWorkers} Op / ${safeHelpers} H/P / ${safeIronmen} Iron`;
     if (!name) {
       parsed.push({ rowNum, rawSummary, data: null, error: 'Missing Operation Name' });
       continue;

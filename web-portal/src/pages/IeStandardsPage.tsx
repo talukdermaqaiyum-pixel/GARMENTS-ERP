@@ -172,9 +172,21 @@ export const IeStandardsPage: React.FC<Props> = ({
   const totalSmv = ops.length ? ops.reduce((s, o) => s + o.smv, 0) : selectedStd?.smv ?? 0;
   const criticalCount = ops.filter((o) => o.is_critical).length;
 
-  const bct = ops.length ? bottleneckCycleTime(ops) : 0;
-  const pitch = totalOperators > 0 ? pitchTime(totalSmv, totalOperators) : 0;
-  const lbe = bct > 0 && totalOperators > 0 ? lineBalancingEfficiency(totalSmv, totalOperators, bct) : 0;
+  // For standalone Helper/Ironman rows (Op = 0), compute row target & cycle time from H/P + Iron.
+  // For sewing rows (Op > 0), keep Op as the station headcount so assisting helpers don't double machine capacity.
+  const rowOutputMp = (op: Pick<ObOperation, 'workers' | 'helpers' | 'ironmen'>) =>
+    op.workers > 0 ? op.workers : Math.max(0, op.helpers ?? 0) + Math.max(0, op.ironmen ?? 0);
+
+  const rowStations = ops.map((o) => ({ smv: o.smv, workers: rowOutputMp(o) }));
+  const totalStationMp = rowStations.reduce((s, r) => s + r.workers, 0);
+  const bct = rowStations.length ? bottleneckCycleTime(rowStations) : 0;
+  const pitch = totalStationMp > 0 ? pitchTime(totalSmv, totalStationMp) : 0;
+  const lbe = bct > 0 && totalStationMp > 0 ? lineBalancingEfficiency(totalSmv, totalStationMp, bct) : 0;
+
+  const looksMixedSummaryAndOp =
+    ops.length >= 2 &&
+    ops.some((o) => o.smv >= 8 && o.workers >= 10) &&
+    ops.some((o) => o.smv < 3);
 
   const autoPeakEff = peakPlanEffByTier(selectedOrder?.complexity, totalSmv);
   const effectiveTargetEff = selectedStd?.target_eff && selectedStd.target_eff > 0 ? selectedStd.target_eff : autoPeakEff;
@@ -193,7 +205,7 @@ export const IeStandardsPage: React.FC<Props> = ({
   const effLineTargetDay = effLineTargetHr * workHrsPerDay;
 
   const pitchChart = ops.map((o) => {
-    const ct = operationCycleTime(o.smv, o.workers);
+    const ct = operationCycleTime(o.smv, rowOutputMp(o));
     return {
       name: `#${o.seq}`,
       op: o.name,
@@ -206,17 +218,25 @@ export const IeStandardsPage: React.FC<Props> = ({
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStd || !opName.trim()) return;
+    const cleanWorkers = Math.max(0, Math.round(Number(workers) || 0));
+    const cleanHelpers = Math.max(0, Math.round(Number(helpers) || 0));
+    const cleanIronmen = Math.max(0, Math.round(Number(ironmen) || 0));
+    if (cleanWorkers + cleanHelpers + cleanIronmen < 1) {
+      alert('Total manpower (Op + H/P + Iron) must be at least 1.');
+      return;
+    }
     onAddOp(selectedStd.id, {
       name: opName.trim(),
       machine: machine.trim() || 'SNLS',
       smv: Math.max(0.05, Number(smv) || 0.5),
-      workers: Math.max(1, Math.round(Number(workers) || 1)),
-      helpers: Math.max(0, Math.round(Number(helpers) || 0)),
-      ironmen: Math.max(0, Math.round(Number(ironmen) || 0)),
+      workers: cleanWorkers,
+      helpers: cleanHelpers,
+      ironmen: cleanIronmen,
       remarks: remarks.trim() || 'OK',
       is_critical: isCritical,
     });
     setOpName('');
+    setWorkers('1');
     setHelpers('0');
     setIronmen('0');
     setRemarks('OK');
@@ -236,12 +256,19 @@ export const IeStandardsPage: React.FC<Props> = ({
 
   const saveEditOp = async (opId: string) => {
     if (!selectedStd || !onUpdateOp) return;
+    const cleanWorkers = Math.max(0, Math.round(Number(editWorkers) || 0));
+    const cleanHelpers = Math.max(0, Math.round(Number(editHelpers) || 0));
+    const cleanIronmen = Math.max(0, Math.round(Number(editIronmen) || 0));
+    if (cleanWorkers + cleanHelpers + cleanIronmen < 1) {
+      alert('Total manpower (Op + H/P + Iron) must be at least 1.');
+      return;
+    }
     await onUpdateOp(selectedStd.id, opId, {
       name: editName.trim() || 'Operation',
       machine: editMachine.trim() || 'SNLS',
-      workers: Math.max(1, Math.round(Number(editWorkers) || 1)),
-      helpers: Math.max(0, Math.round(Number(editHelpers) || 0)),
-      ironmen: Math.max(0, Math.round(Number(editIronmen) || 0)),
+      workers: cleanWorkers,
+      helpers: cleanHelpers,
+      ironmen: cleanIronmen,
       smv: Math.max(0.05, Number(editSmv) || 0.5),
       remarks: editRemarks.trim() || 'OK',
     });
@@ -330,7 +357,8 @@ export const IeStandardsPage: React.FC<Props> = ({
       ],
     ];
     ops.forEach((op) => {
-      const rowTgtHr = op.smv > 0 ? (op.workers * 60) / op.smv : 0;
+      const mpForRow = rowOutputMp(op);
+      const rowTgtHr = op.smv > 0 ? (mpForRow * 60) / op.smv : 0;
       const rowTgtDay = rowTgtHr * workHrsPerDay;
       const effHr = rowTgtHr * (effectiveTargetEff / 100);
       const effDay = effHr * workHrsPerDay;
@@ -664,7 +692,7 @@ export const IeStandardsPage: React.FC<Props> = ({
                       Operation Bulletin — TMS Format ({ops.length} operations)
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Corrected IE formulas: Garment SMV = SUM(SMV) (no Op double-count) · Row Target/Hr = (Op × 60) ÷ SMV
+                      Corrected IE formulas: Garment SMV = SUM(SMV) · Row Target/Hr = (Op × 60) ÷ SMV (uses H/P + Iron when Op = 0)
                     </p>
                   </div>
 
@@ -712,6 +740,13 @@ export const IeStandardsPage: React.FC<Props> = ({
                     )}
                   </div>
                 </div>
+
+                {/* Possible Summary + Single-Op Double-Count Warning */}
+                {looksMixedSummaryAndOp && (
+                  <div className="mx-5 mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                    <strong>Possible double-count warning:</strong> One row looks like a full-garment summary (≥8 min SMV &amp; ≥10 Op) mixed with individual operations (&lt;3 min SMV). Delete the summary row if entering full OB, or use <strong>Quick SMV Mode</strong> for Total SMV only.
+                  </div>
+                )}
 
                 {/* Import Error / Preview Banner */}
                 {importError && (
@@ -771,7 +806,7 @@ export const IeStandardsPage: React.FC<Props> = ({
                     </label>
                     <label className="block w-full sm:w-16">
                       <span className="mb-0.5 block text-[10px] font-bold uppercase text-slate-400">Op</span>
-                      <input type="number" min={1} value={workers} onChange={(e) => setWorkers(e.target.value)} className="tnum w-full rounded-lg border border-slate-200 px-2 py-1.5" />
+                      <input type="number" min={0} value={workers} onChange={(e) => setWorkers(e.target.value)} title="Set 0 for standalone H/P or Ironman process" className="tnum w-full rounded-lg border border-slate-200 px-2 py-1.5" />
                     </label>
                     <label className="block w-full sm:w-16">
                       <span className="mb-0.5 block text-[10px] font-bold uppercase text-teal-700">H/P</span>
@@ -824,9 +859,11 @@ export const IeStandardsPage: React.FC<Props> = ({
                     <tbody className="divide-y divide-slate-100">
                       {ops.map((op) => {
                         const isEditing = editingOpId === op.id;
-                        const ct = operationCycleTime(op.smv, op.workers);
+                        const mpForRow = rowOutputMp(op);
+                        const isSupportOnly = op.workers === 0 && mpForRow > 0;
+                        const ct = operationCycleTime(op.smv, mpForRow);
                         const isBct = ops.length > 1 && Math.abs(ct - bct) < 1e-4;
-                        const rowTgtHr = op.smv > 0 ? (op.workers * 60) / op.smv : 0;
+                        const rowTgtHr = op.smv > 0 ? (mpForRow * 60) / op.smv : 0;
                         const rowTgtDay = rowTgtHr * workHrsPerDay;
                         const effHr = rowTgtHr * (effectiveTargetEff / 100);
                         const effDay = effHr * workHrsPerDay;
@@ -842,7 +879,7 @@ export const IeStandardsPage: React.FC<Props> = ({
                                 <input value={editMachine} onChange={(e) => setEditMachine(e.target.value)} className="w-20 rounded border border-teal-300 bg-white px-2 py-1 text-[11px]" />
                               </td>
                               <td className="px-1.5 py-1.5">
-                                <input type="number" min={1} value={editWorkers} onChange={(e) => setEditWorkers(e.target.value)} className="tnum w-14 rounded border border-teal-300 bg-white px-1.5 py-1 text-right text-[11px]" />
+                                <input type="number" min={0} value={editWorkers} onChange={(e) => setEditWorkers(e.target.value)} className="tnum w-14 rounded border border-teal-300 bg-white px-1.5 py-1 text-right text-[11px]" />
                               </td>
                               <td className="px-1.5 py-1.5">
                                 <input type="number" min={0} value={editHelpers} onChange={(e) => setEditHelpers(e.target.value)} className="tnum w-14 rounded border border-teal-400 bg-white px-1.5 py-1 text-right text-[11px]" />
@@ -887,11 +924,14 @@ export const IeStandardsPage: React.FC<Props> = ({
                               {isBct && <span className="ml-1.5 rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-bold text-red-700">BCT</span>}
                             </td>
                             <td className="px-3 py-2.5 text-slate-600">{op.machine}</td>
-                            <td className="tnum px-2 py-2.5 text-right font-semibold">{op.workers}</td>
+                            <td className={`tnum px-2 py-2.5 text-right font-semibold ${isSupportOnly ? 'text-slate-400' : ''}`}>{op.workers}</td>
                             <td className="tnum px-2 py-2.5 text-right font-semibold text-teal-700">{op.helpers ?? 0}</td>
                             <td className="tnum px-2 py-2.5 text-right font-semibold text-amber-700">{op.ironmen ?? 0}</td>
                             <td className="tnum px-2 py-2.5 text-right font-bold">{fmtNum(op.smv)}</td>
-                            <td className="tnum px-2 py-2.5 text-right">{fmtNum(rowTgtHr, 1)}</td>
+                            <td className="tnum px-2 py-2.5 text-right" title={isSupportOnly ? 'Calculated using H/P + Iron (Op = 0)' : 'Calculated using Op'}>
+                              {fmtNum(rowTgtHr, 1)}
+                              {isSupportOnly && <span className="ml-1 rounded bg-amber-50 px-1 py-0.5 text-[9px] font-semibold text-amber-700">H/I</span>}
+                            </td>
                             <td className="tnum px-2 py-2.5 text-right text-slate-600">{Math.round(rowTgtDay)}</td>
                             <td className="tnum px-2 py-2.5 text-right font-semibold text-teal-700">{fmtNum(effHr, 1)}</td>
                             <td className="tnum px-2 py-2.5 text-right text-slate-600">{Math.round(effDay)}</td>

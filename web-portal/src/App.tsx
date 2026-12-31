@@ -1224,7 +1224,10 @@ export default function App() {
         }
       }
       if (opErr) {
-        alert(opErr.message);
+        const msg = opErr.message.includes('ob_operations_workers_check')
+          ? 'Database still requires Op > 0. Run supabase/migrations/018_ob_allow_zero_operators.sql in Supabase SQL Editor to allow standalone H/P or Ironman rows (Op = 0).'
+          : opErr.message;
+        alert(msg);
         return;
       }
       const tierEff = peakPlanEffByTier(linkedOrder?.complexity, newSum);
@@ -1338,7 +1341,10 @@ export default function App() {
         }
       }
       if (error) {
-        alert(error.message);
+        const msg = error.message.includes('ob_operations_workers_check')
+          ? 'Database still requires Op > 0. Run supabase/migrations/018_ob_allow_zero_operators.sql in Supabase SQL Editor to allow standalone H/P or Ironman rows (Op = 0).'
+          : error.message;
+        alert(msg);
         return;
       }
       if (updates.smv !== undefined && Math.abs(newSum - (targetStd?.smv ?? 0)) > 1e-4) {
@@ -2464,7 +2470,10 @@ export default function App() {
         }
       }
       if (error) {
-        alert(error.message);
+        const msg = error.message.includes('ob_operations_workers_check')
+          ? 'Database still requires Op > 0. Run supabase/migrations/018_ob_allow_zero_operators.sql in Supabase SQL Editor to allow standalone H/P or Ironman rows (Op = 0).'
+          : error.message;
+        alert(msg);
         return;
       }
       const newSum = [...existing, ...rows.map((r) => r.op)].reduce((s, o) => s + o.smv, 0);
