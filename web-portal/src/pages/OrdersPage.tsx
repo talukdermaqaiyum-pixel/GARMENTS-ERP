@@ -23,7 +23,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { ErpDataset, OrderStyle, StyleComplexity, UserRole, WebRoute } from '../types/erp';
+import { isAdminRole, type ErpDataset, type OrderStyle, type StyleComplexity, type UserRole, type WebRoute } from '../types/erp';
 import {
   addDaysIso,
   evaluateOrderExFactoryRisk,
@@ -181,7 +181,7 @@ export const OrdersPage: React.FC<Props> = ({
   onOpenImport,
   onNavigate,
 }) => {
-  const canWrite = role === 'admin' || role === 'planner';
+  const canWrite = isAdminRole(role) || role === 'planner';
   const [quickTab, setQuickTab] = useState<QuickTab>('ALL');
   const [query, setQuery] = useState('');
   const [buyerFilter, setBuyerFilter] = useState('ALL');

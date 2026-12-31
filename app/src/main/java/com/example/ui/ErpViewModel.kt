@@ -286,7 +286,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val role = UserRole.fromCode(supa.profile.roleCode)
-                val pulled = repo.pullFromSupabase(supa.accessToken, role == UserRole.ADMIN, supa.profile.fullName)
+                val pulled = repo.pullFromSupabase(supa.accessToken, RbacPolicy.isAdmin(role), supa.profile.fullName)
                 _authError.value = null
                 session.update {
                     it.copy(
@@ -1029,7 +1029,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         val actor = state.currentUser?.fullName ?: "User"
         viewModelScope.launch {
             session.update { it.copy(isSyncing = true) }
-            val result = repo.pullFromSupabase(token, state.currentRole == UserRole.ADMIN, actor)
+            val result = repo.pullFromSupabase(token, RbacPolicy.isAdmin(state.currentRole), actor)
             session.update {
                 it.copy(
                     isSyncing = false,
@@ -1057,7 +1057,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             val summary = repo.syncPendingQueue(true, actor, token)
             var pulledOk = false
             if (SupabaseRemoteClient.isConfigured && !token.isNullOrBlank()) {
-                pulledOk = repo.pullFromSupabase(token, state.currentRole == UserRole.ADMIN, actor).isSuccess
+                pulledOk = repo.pullFromSupabase(token, RbacPolicy.isAdmin(state.currentRole), actor).isSuccess
             }
             val msg = when {
                 summary.failed > 0 -> "Synced ${summary.synced}; ${summary.failed} failed (check connection/RLS)."

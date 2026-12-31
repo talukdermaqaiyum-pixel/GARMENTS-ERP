@@ -26,7 +26,7 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
-import type { EfficiencyBasis, ErpDataset, Profile, WebRoute } from '../types/erp';
+import { isAdminRole, type EfficiencyBasis, type ErpDataset, type Profile, type WebRoute } from '../types/erp';
 import {
   addDaysIso,
   calculateRampUp,
@@ -76,7 +76,7 @@ export const DashboardPage: React.FC<Props> = ({
   const [floorFilter, setFloorFilter] = useState('ALL');
   const [daysWindow, setDaysWindow] = useState<6 | 10 | 14>(6);
 
-  const canImport = profile.role === 'admin' || profile.role === 'planner' || profile.role === 'ie';
+  const canImport = isAdminRole(profile.role) || profile.role === 'planner' || profile.role === 'ie';
 
   const filteredLines = useMemo(
     () => data.lines.filter((l) => floorFilter === 'ALL' || l.floor_id === floorFilter),
@@ -600,7 +600,7 @@ export const DashboardPage: React.FC<Props> = ({
       </div>
 
       {/* Step 0 First-Time Factory Setup Guide (auto-hides once >=1 active Line & Shift exist) */}
-      {profile.role === 'admin' &&
+      {isAdminRole(profile.role) &&
         (data.lines.filter((l) => l.active).length === 0 || data.shifts.filter((s) => s.active).length === 0) && (
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50/90 px-5 py-4 shadow-xs">
             <div className="min-w-0">

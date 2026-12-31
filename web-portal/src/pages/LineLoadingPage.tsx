@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Download, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import type { ChangeoverType, EfficiencyBasis, ErpDataset, LineLoadingPlan, UserRole } from '../types/erp';
+import { isAdminRole, type ChangeoverType, type EfficiencyBasis, type ErpDataset, type LineLoadingPlan, type UserRole } from '../types/erp';
 import {
   DEFAULT_COT_CAP_MIN,
   addDaysIso,
@@ -59,7 +59,7 @@ export const LineLoadingPage: React.FC<Props> = ({
   preselectedOrderId,
   onClearPreselect,
 }) => {
-  const canWrite = role === 'admin' || role === 'planner';
+  const canWrite = isAdminRole(role) || role === 'planner';
   const holidaySet = useMemo(() => new Set(data.holidays.map((h) => h.date)), [data.holidays]);
   const startHorizon = addDaysIso(TODAY_ISO, -4);
   const totalDays = 30;

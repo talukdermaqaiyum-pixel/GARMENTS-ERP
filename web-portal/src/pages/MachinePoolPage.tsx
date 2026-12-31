@@ -22,11 +22,12 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type {
-  ErpDataset,
-  MachineAsset,
-  MachineAssetCategory,
-  UserRole,
+import {
+  isAdminRole,
+  type ErpDataset,
+  type MachineAsset,
+  type MachineAssetCategory,
+  type UserRole,
 } from '../types/erp';
 import { computeMachinePoolStatus, fmtInt, fmtPct } from '../lib/ieFormulas';
 import { downloadCsv } from '../lib/exportCsv';
@@ -65,7 +66,7 @@ export const MachinePoolPage: React.FC<Props> = ({
   onDeleteMachine,
   onOpenImport,
 }) => {
-  const canWrite = role === 'admin' || role === 'planner' || role === 'ie';
+  const canWrite = isAdminRole(role) || role === 'planner' || role === 'ie';
   const [query, setQuery] = useState('');
   const [filterCat, setFilterCat] = useState<'ALL' | 'MACHINE' | 'FOLDER' | 'SHORTAGE'>('ALL');
   const [showModal, setShowModal] = useState(false);

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarCheck, CheckCircle2, ClipboardList, Plus, ShieldAlert, Trash2 } from 'lucide-react';
-import type { ErpDataset, GateStatus, SamplePlanItem, TaMilestone, UserRole } from '../types/erp';
+import { isAdminRole, type ErpDataset, type GateStatus, type SamplePlanItem, type TaMilestone, type UserRole } from '../types/erp';
 import { StatusBadge } from '../components/StatusBadge';
 import { TODAY_ISO } from '../data/seedData';
 
@@ -40,7 +40,7 @@ export const PlanningSopsPage: React.FC<Props> = ({
   onCycleSampleStatus,
   onDeleteSample,
 }) => {
-  const canEdit = role === 'admin' || role === 'planner';
+  const canEdit = isAdminRole(role) || role === 'planner';
   const [tab, setTab] = useState<'ta' | 'risk' | 'sample'>('risk');
 
   // T&A state

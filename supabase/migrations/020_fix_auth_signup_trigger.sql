@@ -112,7 +112,8 @@ BEGIN
 END;
 $$;
 
--- 4. Re-bind auth.users trigger cleanly
+-- 4. Re-bind auth.users trigger cleanly (and remove legacy conflicting trigger)
+DROP TRIGGER IF EXISTS t_new_user ON auth.users;
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users

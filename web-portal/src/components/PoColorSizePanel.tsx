@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, Plus, Trash2 } from 'lucide-react';
-import type { ErpDataset, PoColorSize, UserRole } from '../types/erp';
+import { isAdminRole, type ErpDataset, type PoColorSize, type UserRole } from '../types/erp';
 import { fmtInt } from '../lib/ieFormulas';
 import { downloadCsv } from '../lib/exportCsv';
 import { StatusBadge } from './StatusBadge';
@@ -24,7 +24,7 @@ export const PoColorSizePanel: React.FC<Props> = ({
   onSaveColorSize,
   onDeleteColorSize,
 }) => {
-  const canWrite = role === 'admin' || role === 'planner';
+  const canWrite = isAdminRole(role) || role === 'planner';
   const [colorInput, setColorInput] = useState('');
   const [sizeInput, setSizeInput] = useState('M');
   const [qtyInput, setQtyInput] = useState(500);

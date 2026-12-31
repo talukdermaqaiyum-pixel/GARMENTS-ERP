@@ -9,11 +9,12 @@ import {
   UserX,
   Users,
 } from 'lucide-react';
-import type { Profile, SewingLine, UserLineAssignment, UserRole } from '../types/erp';
+import { isSuperAdminRole, type Profile, type SewingLine, type UserLineAssignment, type UserRole } from '../types/erp';
 import { StatusBadge } from './StatusBadge';
 
 interface Props {
   currentUserId: string;
+  currentUserRole: UserRole;
   profiles: Profile[];
   lines: SewingLine[];
   userLines: UserLineAssignment[];
@@ -22,8 +23,9 @@ interface Props {
   onRefreshUsers?: () => Promise<void> | void;
 }
 
-const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
-  { value: 'admin', label: 'Admin (Full Access)' },
+const ALL_ROLE_OPTIONS: { value: UserRole; label: string }[] = [
+  { value: 'super_admin', label: 'Owner (Super Admin)' },
+  { value: 'admin', label: 'Admin (Factory Admin)' },
   { value: 'planner', label: 'Planner (Orders, Loading, WIP)' },
   { value: 'ie', label: 'IE (SMV, OB, Machines)' },
   { value: 'supervisor', label: 'Supervisor (Assigned Lines Floor)' },
@@ -31,8 +33,18 @@ const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
   { value: 'viewer', label: 'Viewer (Read-Only)' },
 ];
 
+const STAFF_ROLE_OPTIONS: { value: UserRole; label: string }[] = ALL_ROLE_OPTIONS.filter(
+  (opt) => opt.value !== 'super_admin' && opt.value !== 'admin',
+);
+
+const ROLE_LABEL_MAP: Record<UserRole, string> = ALL_ROLE_OPTIONS.reduce(
+  (acc, item) => ({ ...acc, [item.value]: item.label }),
+  {} as Record<UserRole, string>,
+);
+
 export const UserManagementPanel: React.FC<Props> = ({
   currentUserId,
+  currentUserRole,
   profiles,
   lines,
   userLines,
@@ -40,12 +52,18 @@ export const UserManagementPanel: React.FC<Props> = ({
   onToggleUserLine,
   onRefreshUsers,
 }) => {
+  const isOwner = isSuperAdminRole(currentUserRole);
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'ACTIVE'>('ALL');
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  const pendingUsers = useMemo(() => profiles.filter((p) => !p.active), [profiles]);
+  const visibleProfiles = useMemo(
+    () => (isOwner ? profiles : profiles.filter((p) => p.role !== 'super_admin')),
+    [profiles, isOwner],
+  );
+
+  const pendingUsers = useMemo(() => visibleProfiles.filter((p) => !p.active), [visibleProfiles]);
 
   const assignedMap = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -59,7 +77,7 @@ export const UserManagementPanel: React.FC<Props> = ({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return [...profiles]
+    return [...visibleProfiles]
       .sort((a, b) => Number(a.active) - Number(b.active) || a.email.localeCompare(b.email))
       .filter((p) => {
         if (statusFilter === 'PENDING' && p.active) return false;
@@ -71,7 +89,7 @@ export const UserManagementPanel: React.FC<Props> = ({
           p.role.toLowerCase().includes(q)
         );
       });
-  }, [profiles, query, statusFilter]);
+  }, [visibleProfiles, query, statusFilter]);
 
   const runUpdate = async (userId: string, updates: { role?: UserRole; active?: boolean }) => {
     setBusyUserId(userId);
@@ -113,13 +131,15 @@ export const UserManagementPanel: React.FC<Props> = ({
               <h3 className="text-sm font-bold text-slate-900">
                 User Approval, Roles &amp; Line Access Control
               </h3>
-              <StatusBadge label={`${profiles.length} Users`} tone="info" />
+              <StatusBadge label={`${visibleProfiles.length} Users`} tone="info" />
               {pendingUsers.length > 0 && (
                 <StatusBadge label={`${pendingUsers.length} Pending Approval`} tone="warning" />
               )}
             </div>
             <p className="mt-0.5 text-xs text-slate-500">
-              Approve new signups, assign PostgreSQL RLS roles, and restrict Supervisors / QC Inspectors to specific sewing lines—no SQL required.
+              {isOwner
+                ? 'Owner (Super Admin) mode: full control over Admin accounts, staff roles, line access, and factory license.'
+                : 'Factory Admin mode: approve staff and assign Planner / IE / Supervisor / QC / Viewer roles only. Admin creation is restricted to the Owner.'}
             </p>
           </div>
         </div>
@@ -171,9 +191,9 @@ export const UserManagementPanel: React.FC<Props> = ({
         <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
           {(
             [
-              ['ALL', `All (${profiles.length})`],
+              ['ALL', `All (${visibleProfiles.length})`],
               ['PENDING', `Pending (${pendingUsers.length})`],
-              ['ACTIVE', `Active (${profiles.length - pendingUsers.length})`],
+              ['ACTIVE', `Active (${visibleProfiles.length - pendingUsers.length})`],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -205,6 +225,8 @@ export const UserManagementPanel: React.FC<Props> = ({
           <tbody className="divide-y divide-slate-100">
             {filtered.map((user) => {
               const isSelf = user.user_id === currentUserId;
+              const isTargetProtected =
+                isSelf || (!isOwner && (user.role === 'super_admin' || user.role === 'admin'));
               const isLineScoped = user.role === 'supervisor' || user.role === 'qc';
               const userLineSet = assignedMap.get(user.user_id) ?? new Set<string>();
               const isBusy = busyUserId === user.user_id;
@@ -212,8 +234,13 @@ export const UserManagementPanel: React.FC<Props> = ({
               return (
                 <tr key={user.user_id} className={!user.active ? 'bg-amber-50/40' : 'hover:bg-slate-50'}>
                   <td className="px-3.5 py-3">
-                    <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                    <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900">
                       <span>{user.full_name || 'Unnamed User'}</span>
+                      {user.role === 'super_admin' && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                          <ShieldCheck className="h-3 w-3" /> Owner
+                        </span>
+                      )}
                       {isSelf && (
                         <span className="inline-flex items-center gap-0.5 rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-bold text-teal-800">
                           <ShieldCheck className="h-3 w-3" /> You
@@ -231,18 +258,24 @@ export const UserManagementPanel: React.FC<Props> = ({
                   </td>
 
                   <td className="px-3.5 py-3">
-                    <select
-                      disabled={isSelf || isBusy}
-                      value={user.role}
-                      onChange={(e) => runUpdate(user.user_id, { role: e.target.value as UserRole })}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
-                    >
-                      {ROLE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                    {isTargetProtected ? (
+                      <span className="inline-flex rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-600">
+                        {ROLE_LABEL_MAP[user.role] ?? user.role}
+                      </span>
+                    ) : (
+                      <select
+                        disabled={isBusy}
+                        value={user.role}
+                        onChange={(e) => runUpdate(user.user_id, { role: e.target.value as UserRole })}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
+                      >
+                        {(isOwner ? ALL_ROLE_OPTIONS : STAFF_ROLE_OPTIONS).map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </td>
 
                   <td className="px-3.5 py-3">
@@ -282,8 +315,8 @@ export const UserManagementPanel: React.FC<Props> = ({
                   </td>
 
                   <td className="px-3.5 py-3 text-right">
-                    {isSelf ? (
-                      <span className="text-[11px] text-slate-400">Protected</span>
+                    {isTargetProtected ? (
+                      <span className="text-[11px] font-medium text-slate-400">Protected</span>
                     ) : user.active ? (
                       <button
                         type="button"

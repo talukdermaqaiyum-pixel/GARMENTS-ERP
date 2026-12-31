@@ -114,6 +114,23 @@ object SupabaseRemoteClient {
                 val active = pObj?.optBoolean("active", false) ?: false
                 val fullName = pObj?.optString("full_name").orEmpty().ifBlank { userEmail.substringBefore("@") }
 
+                // Enforce Owner-controlled factory license pause on Android (migration 021)
+                if (!roleCode.equals("super_admin", ignoreCase = true)) {
+                    val fsArr = runCatching {
+                        getJsonArray("$baseUrl/rest/v1/factory_settings?id=eq.default&select=factory_active,suspended_reason", token)
+                    }.getOrNull()
+                    if (fsArr != null && fsArr.length() > 0) {
+                        val fs = fsArr.getJSONObject(0)
+                        val factoryActive = fs.optBoolean("factory_active", true)
+                        if (!factoryActive) {
+                            val reason = fs.optString("suspended_reason").ifBlank {
+                                "Factory access is currently paused by the system owner."
+                            }
+                            error(reason)
+                        }
+                    }
+                }
+
                 val assignedCsv = if (active) {
                     val ulRows = runCatching {
                         getJsonArray("$baseUrl/rest/v1/user_lines?user_id=eq.${enc(userId)}&select=line_id", token)

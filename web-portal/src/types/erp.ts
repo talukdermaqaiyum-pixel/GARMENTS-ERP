@@ -1,4 +1,15 @@
-export type UserRole = 'admin' | 'planner' | 'ie' | 'supervisor' | 'qc' | 'viewer';
+export type UserRole =
+  | 'super_admin'
+  | 'admin'
+  | 'planner'
+  | 'ie'
+  | 'supervisor'
+  | 'qc'
+  | 'viewer';
+
+export const isSuperAdminRole = (role: UserRole): boolean => role === 'super_admin';
+export const isAdminRole = (role: UserRole): boolean =>
+  role === 'super_admin' || role === 'admin';
 
 export type WebRoute =
   | 'dashboard'

@@ -12,7 +12,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import type { EfficiencyBasis, ErpDataset, HourlyProduction, UserRole } from '../types/erp';
+import { isAdminRole, type EfficiencyBasis, type ErpDataset, type HourlyProduction, type UserRole } from '../types/erp';
 import {
   FULL_DAY_SLOT,
   activeLineDailyTarget,
@@ -82,7 +82,7 @@ export const FloorOpsPage: React.FC<Props> = ({
   onSyncPending,
   onRefreshLive,
 }) => {
-  const canWrite = role === 'admin' || role === 'supervisor';
+  const canWrite = isAdminRole(role) || role === 'supervisor';
   const formRef = useRef<HTMLFormElement | null>(null);
 
   const [offlineMode, setOfflineMode] = useState(false);

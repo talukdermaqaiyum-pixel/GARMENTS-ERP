@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Lock, Search } from 'lucide-react';
-import type { ErpDataset, UserRole } from '../types/erp';
+import { isAdminRole, type ErpDataset, type UserRole } from '../types/erp';
 import { StatusBadge } from '../components/StatusBadge';
 import { downloadCsv } from '../lib/exportCsv';
 
@@ -29,7 +29,7 @@ export const AuditLogPage: React.FC<{ data: ErpDataset; role: UserRole }> = ({ d
     [data.auditLogs, query, tableFilter],
   );
 
-  if (role !== 'admin') {
+  if (!isAdminRole(role)) {
     return (
       <div className="mx-auto max-w-md rounded-2xl border border-red-200 bg-red-50 p-8 text-center">
         <Lock className="mx-auto mb-3 h-8 w-8 text-red-600" />

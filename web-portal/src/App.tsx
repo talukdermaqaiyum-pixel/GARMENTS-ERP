@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { Clock } from 'lucide-react';
+import { Clock, Lock } from 'lucide-react';
 import { Layout } from './components/Layout';
 import { SignInPage } from './pages/SignInPage';
 import type {
@@ -34,29 +34,31 @@ import {
   validateWipStageDelete,
   validateWipStageSave,
 } from './lib/orderLifecycle';
-import type {
-  AuditLog,
-  EfficiencyBasis,
-  ErpDataset,
-  GateStatus,
-  HourlyProduction,
-  IeStyleStandard,
-  LineLoadingPlan,
-  MachineAsset,
-  ObOperation,
-  OrderStyle,
-  PoColorSize,
-  Profile,
-  QcInspection,
-  RiskAnalysisItem,
-  SamplePlanItem,
-  SewingLine,
-  Shift,
-  TaMilestone,
-  UserLineAssignment,
-  UserRole,
-  WebRoute,
-  WipStageLog,
+import {
+  isAdminRole,
+  isSuperAdminRole,
+  type AuditLog,
+  type EfficiencyBasis,
+  type ErpDataset,
+  type GateStatus,
+  type HourlyProduction,
+  type IeStyleStandard,
+  type LineLoadingPlan,
+  type MachineAsset,
+  type ObOperation,
+  type OrderStyle,
+  type PoColorSize,
+  type Profile,
+  type QcInspection,
+  type RiskAnalysisItem,
+  type SamplePlanItem,
+  type SewingLine,
+  type Shift,
+  type TaMilestone,
+  type UserLineAssignment,
+  type UserRole,
+  type WebRoute,
+  type WipStageLog,
 } from './types/erp';
 import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
 
@@ -157,6 +159,8 @@ export default function App() {
   const [defectTypeIdByName, setDefectTypeIdByName] = useState<Record<string, string>>({});
   const [wipTablesMissing, setWipTablesMissing] = useState(false);
   const [machineTableMissing, setMachineTableMissing] = useState(false);
+  const [factoryActive, setFactoryActive] = useState<boolean>(true);
+  const [suspendedReason, setSuspendedReason] = useState<string>('');
   const [importTarget, setImportTarget] = useState<ImportTargetType | null>(null);
 
   const loadSeqRef = useRef(0);
@@ -232,7 +236,7 @@ export default function App() {
       fetchAllRows<any>('qc_inspections', '*', [{ column: 'date', ascending: true }, { column: 'id', ascending: true }]),
       fetchAllRows<any>('qc_defects', 'inspection_id, defect_type_id, qty', [{ column: 'inspection_id', ascending: true }, { column: 'defect_type_id', ascending: true }]),
       supabase.from('defect_types').select('id, name'),
-      activeProfile.role === 'admin'
+      isAdminRole(activeProfile.role)
         ? supabase.from('audit_logs').select('*').order('occurred_at', { ascending: false }).limit(150)
         : Promise.resolve({ data: [], error: null }),
       fetchAllRows<any>('ta_milestones', '*', [{ column: 'seq', ascending: true }, { column: 'id', ascending: true }]),
@@ -241,10 +245,10 @@ export default function App() {
       fetchAllRows<any>('po_color_sizes', '*', [{ column: 'id', ascending: true }]),
       fetchAllRows<any>('wip_stage_logs', '*', [{ column: 'date', ascending: false }, { column: 'id', ascending: true }]),
       fetchAllRows<any>('machine_pool', '*', [{ column: 'code', ascending: true }, { column: 'id', ascending: true }]),
-      activeProfile.role === 'admin'
+      isAdminRole(activeProfile.role)
         ? supabase.from('profiles').select('user_id, email, full_name, role, active').order('email')
         : Promise.resolve({ data: [activeProfile], error: null }),
-      activeProfile.role === 'admin'
+      isAdminRole(activeProfile.role)
         ? supabase.from('user_lines').select('id, user_id, line_id')
         : Promise.resolve({ data: [], error: null }),
     ]);
@@ -262,17 +266,38 @@ export default function App() {
     setWipTablesMissing(isMissingTableErr(poCsRes.error) || isMissingTableErr(wipRes.error));
     setMachineTableMissing(isMissingTableErr(machineRes.error));
 
-    // Load singleton factory_settings gracefully (migration 016)
-    const fsRes = await supabase
+    // Load singleton factory_settings gracefully (migrations 016 + 021)
+    let fsRes = await supabase
       .from('factory_settings')
-      .select('efficiency_basis, default_cot_cap_min')
+      .select('efficiency_basis, default_cot_cap_min, factory_active, suspended_reason')
       .eq('id', 'default')
       .maybeSingle();
+    if (fsRes.error && isMissingColumnError(fsRes.error)) {
+      const legacy = await supabase
+        .from('factory_settings')
+        .select('efficiency_basis, default_cot_cap_min')
+        .eq('id', 'default')
+        .maybeSingle();
+      fsRes = {
+        ...legacy,
+        data: legacy.data
+          ? { ...legacy.data, factory_active: true, suspended_reason: '' }
+          : null,
+      } as typeof fsRes;
+    }
     if (!fsRes.error && fsRes.data) {
+      const row = fsRes.data as {
+        efficiency_basis?: string;
+        default_cot_cap_min?: number;
+        factory_active?: boolean;
+        suspended_reason?: string;
+      };
       const nextBasis: EfficiencyBasis =
-        fsRes.data.efficiency_basis === 'OPERATOR_ONLY' ? 'OPERATOR_ONLY' : 'HELPER_INCLUSIVE';
-      const nextCap = Number(fsRes.data.default_cot_cap_min);
+        row.efficiency_basis === 'OPERATOR_ONLY' ? 'OPERATOR_ONLY' : 'HELPER_INCLUSIVE';
+      const nextCap = Number(row.default_cot_cap_min);
       setEfficiencyBasis(nextBasis);
+      setFactoryActive(row.factory_active !== false);
+      setSuspendedReason(String(row.suspended_reason ?? ''));
       try {
         localStorage.setItem('mes_eff_basis', nextBasis);
       } catch {
@@ -417,6 +442,15 @@ export default function App() {
           .select('user_id, email, full_name, role, active')
           .eq('user_id', userId)
           .single();
+        const licRes = await supabase!
+          .from('factory_settings')
+          .select('factory_active, suspended_reason')
+          .eq('id', 'default')
+          .maybeSingle();
+        if (!licRes.error && licRes.data && active) {
+          setFactoryActive(licRes.data.factory_active !== false);
+          setSuspendedReason(String(licRes.data.suspended_reason ?? ''));
+        }
         if (prof && active) {
           const next = prof as Profile;
           setProfile((prev) => (isSameProfile(prev, next) ? prev : next));
@@ -527,6 +561,35 @@ export default function App() {
           >
             Back to Sign In
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!factoryActive && !isSuperAdminRole(profile.role)) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#162238] p-6">
+        <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-8 text-center shadow-2xl">
+          <Lock className="mx-auto mb-3 h-10 w-10 text-red-600" />
+          <h2 className="text-lg font-bold text-slate-900">Factory Access Paused</h2>
+          <p className="mt-2 text-xs text-slate-600">
+            {suspendedReason ||
+              'Access to this Garments MES workspace has been temporarily paused by the system owner.'}
+          </p>
+          <div className="mt-6 flex flex-col gap-2">
+            <button
+              onClick={handleRefreshLive}
+              className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              Check Status Again
+            </button>
+            <button
+              onClick={handleSignOut}
+              className="min-h-[42px] w-full rounded-lg bg-[#087F8C] text-xs font-bold text-white"
+            >
+              Back to Sign In
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -1517,7 +1580,7 @@ export default function App() {
       // ignore storage errors
     }
 
-    if (isSupabaseConfigured && supabase && profile.role === 'admin') {
+    if (isSupabaseConfigured && supabase && isAdminRole(profile.role)) {
       const { error } = await supabase
         .from('factory_settings')
         .upsert({
@@ -1532,6 +1595,33 @@ export default function App() {
         alert(error.message);
       }
     }
+  };
+
+  const handleUpdateFactoryLicense = async (nextActive: boolean, nextReason: string) => {
+    if (!isSuperAdminRole(profile.role)) return;
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase
+        .from('factory_settings')
+        .upsert({
+          id: 'default',
+          efficiency_basis: efficiencyBasis,
+          default_cot_cap_min: cotCapMin,
+          factory_active: nextActive,
+          suspended_reason: nextActive ? '' : nextReason.trim(),
+          updated_by: profile.user_id,
+          updated_at: new Date().toISOString(),
+        });
+      if (error) {
+        if (isMissingColumnError(error)) {
+          alert('Run supabase/migrations/021_super_admin_and_system_license.sql in Supabase SQL Editor first to enable the Factory License Lock.');
+        } else {
+          alert(error.message);
+        }
+        return;
+      }
+    }
+    setFactoryActive(nextActive);
+    setSuspendedReason(nextActive ? '' : nextReason.trim());
   };
 
   const handleAddProduction = async (
@@ -2753,7 +2843,7 @@ export default function App() {
     lineId: string,
     updates: Partial<Pick<SewingLine, 'machines' | 'std_operators' | 'std_helpers' | 'active'>>,
   ) => {
-    if (profile.role !== 'admin') return;
+    if (!isAdminRole(profile.role)) return;
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase.from('sewing_lines').update(updates).eq('id', lineId);
       if (error) {
@@ -2770,7 +2860,7 @@ export default function App() {
   };
 
   const handleDeleteLine = async (lineId: string) => {
-    if (profile.role !== 'admin') return;
+    if (!isAdminRole(profile.role)) return;
     const target = data.lines.find((l) => l.id === lineId);
     if (!target) return;
     const linkedPlans = data.plans.filter((p) => p.line_id === lineId).length;
@@ -2808,7 +2898,7 @@ export default function App() {
   };
 
   const handleToggleShiftActive = async (shiftId: string, active: boolean) => {
-    if (profile.role !== 'admin') return;
+    if (!isAdminRole(profile.role)) return;
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase.from('shifts').update({ active }).eq('id', shiftId);
       if (error) {
@@ -2825,7 +2915,7 @@ export default function App() {
   };
 
   const handleDeleteShift = async (shiftId: string) => {
-    if (profile.role !== 'admin') return;
+    if (!isAdminRole(profile.role)) return;
     const target = data.shifts.find((s) => s.id === shiftId);
     if (!target) return;
     const linkedPlans = data.plans.filter((p) => p.shift_id === shiftId).length;
@@ -2887,12 +2977,22 @@ export default function App() {
     targetUserId: string,
     updates: { role?: UserRole; active?: boolean },
   ) => {
-    if (profile.role !== 'admin') return;
+    if (!isAdminRole(profile.role)) return;
     if (targetUserId === profile.user_id) {
-      alert('You cannot modify your own admin role or deactivate your own account.');
+      alert('You cannot modify your own role or deactivate your own account.');
       return;
     }
     const oldUser = data.profiles.find((p) => p.user_id === targetUserId);
+    if (!isSuperAdminRole(profile.role)) {
+      if (oldUser?.role === 'super_admin' || oldUser?.role === 'admin') {
+        alert('Only the Owner (Super Admin) can modify Admin or Owner accounts.');
+        return;
+      }
+      if (updates.role === 'super_admin' || updates.role === 'admin') {
+        alert('Only the Owner (Super Admin) can promote users to Admin.');
+        return;
+      }
+    }
 
     if (isSupabaseConfigured && supabase) {
       const { error } = await supabase
@@ -2928,7 +3028,12 @@ export default function App() {
     lineId: string,
     assign: boolean,
   ) => {
-    if (profile.role !== 'admin') return;
+    if (!isAdminRole(profile.role)) return;
+    const targetUser = data.profiles.find((p) => p.user_id === targetUserId);
+    if (!isSuperAdminRole(profile.role) && (targetUser?.role === 'super_admin' || targetUser?.role === 'admin')) {
+      alert('Only the Owner (Super Admin) can change Admin or Owner line access.');
+      return;
+    }
 
     if (isSupabaseConfigured && supabase) {
       if (assign) {
@@ -2988,6 +3093,23 @@ export default function App() {
       onSignOut={handleSignOut}
       onOpenImport={() => setImportTarget(defaultImportTargetForRoute)}
     >
+      {!factoryActive && isSuperAdminRole(profile.role) && (
+        <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-900">
+          <div className="flex items-center gap-2">
+            <Lock className="h-4 w-4 text-red-600" />
+            <span>
+              Factory Access is currently <strong>PAUSED</strong> for all non-owner accounts. Only you (Owner) can access the system.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRoute('master')}
+            className="rounded-lg bg-red-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-red-700"
+          >
+            Manage License
+          </button>
+        </div>
+      )}
       {syncError && (
         <div className="no-print mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
           Supabase notice: {syncError}
@@ -3138,7 +3260,10 @@ export default function App() {
               currentUserId={profile.user_id}
               efficiencyBasis={efficiencyBasis}
               cotCapMin={cotCapMin}
+              factoryActive={factoryActive}
+              suspendedReason={suspendedReason}
               onUpdateFactorySettings={handleUpdateFactorySettings}
+              onUpdateFactoryLicense={handleUpdateFactoryLicense}
               onAddLine={handleAddLine}
               onUpdateLine={handleUpdateLine}
               onDeleteLine={handleDeleteLine}

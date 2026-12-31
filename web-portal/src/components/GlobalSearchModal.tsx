@@ -20,7 +20,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { ErpDataset, UserRole, WebRoute } from '../types/erp';
+import { isAdminRole, type ErpDataset, type UserRole, type WebRoute } from '../types/erp';
 
 interface Props {
   open: boolean;
@@ -101,7 +101,7 @@ export const GlobalSearchModal: React.FC<Props> = ({
         onSelect: () => { onNavigate('andon'); onClose(); },
       },
     ];
-    if (onOpenImport && (role === 'admin' || role === 'planner' || role === 'ie')) {
+    if (onOpenImport && (isAdminRole(role) || role === 'planner' || role === 'ie')) {
       actions.push({
         id: 'act-import',
         group: 'Quick Actions',
@@ -154,7 +154,7 @@ export const GlobalSearchModal: React.FC<Props> = ({
 
     // Pages
     ROUTE_LIST
-      .filter((r) => !r.adminOnly || role === 'admin')
+      .filter((r) => !r.adminOnly || isAdminRole(role))
       .filter((r) => !q || r.title.toLowerCase().includes(q) || r.subtitle.toLowerCase().includes(q))
       .forEach((r) => {
         result.push({

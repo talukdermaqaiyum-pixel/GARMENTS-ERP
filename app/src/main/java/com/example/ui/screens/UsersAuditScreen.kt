@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.UserProfileEntity
 import com.example.domain.ErpDate
+import com.example.domain.RbacPolicy
 import com.example.domain.UserRole
 import com.example.ui.ErpUiState
 import com.example.ui.components.CsvExporter
@@ -90,9 +91,13 @@ fun UsersAuditScreen(
         )
 
         // Users List
-        ErpPanel(title = "User Profiles (${state.profiles.size})", subtitle = "Activate pending sign-ups and assign roles & sewing lines") {
+        val callerIsOwner = RbacPolicy.isSuperAdmin(state.currentRole)
+        val visibleProfiles = if (callerIsOwner) state.profiles else state.profiles.filter { !it.roleCode.equals("super_admin", true) }
+        ErpPanel(title = "User Profiles (${visibleProfiles.size})", subtitle = if (callerIsOwner) "Owner mode: manage Admins, staff roles & sewing lines" else "Factory Admin mode: manage staff roles (Admin & Owner protected)") {
             Column {
-                state.profiles.forEachIndexed { idx, u ->
+                visibleProfiles.forEachIndexed { idx, u ->
+                    val targetRole = UserRole.fromCode(u.roleCode)
+                    val isProtected = !callerIsOwner && RbacPolicy.isAdmin(targetRole)
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -102,19 +107,26 @@ fun UsersAuditScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(u.fullName, style = MaterialTheme.typography.titleSmall, color = InkPrimary)
                                 StatusPill(if (u.active) "Active" else "Pending", if (u.active) PillTone.SUCCESS else PillTone.WARNING)
+                                if (targetRole == UserRole.SUPER_ADMIN) {
+                                    StatusPill("Owner", PillTone.INFO)
+                                }
                             }
                             Text("${u.email} · ${u.authProvider}", style = MaterialTheme.typography.bodySmall, color = InkMuted)
                             Text(
-                                "Role: ${UserRole.fromCode(u.roleCode).label}${if (u.assignedLineCodesCsv.isNotBlank()) " · Lines: ${u.assignedLineCodesCsv}" else ""}",
+                                "Role: ${targetRole.label}${if (u.assignedLineCodesCsv.isNotBlank()) " · Lines: ${u.assignedLineCodesCsv}" else ""}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = InkSecondary,
                             )
                         }
-                        IconButton(onClick = { editingUser = u }) {
-                            Icon(Icons.Filled.Edit, contentDescription = "Edit ${u.fullName}", tint = TealPrimary)
+                        if (!isProtected) {
+                            IconButton(onClick = { editingUser = u }) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Edit ${u.fullName}", tint = TealPrimary)
+                            }
+                        } else {
+                            Text("Protected", style = MaterialTheme.typography.labelSmall, color = InkMuted)
                         }
                     }
-                    if (idx < state.profiles.lastIndex) HorizontalDivider(color = BorderLine)
+                    if (idx < visibleProfiles.lastIndex) HorizontalDivider(color = BorderLine)
                 }
             }
         }
@@ -129,6 +141,7 @@ fun UsersAuditScreen(
                         }
                     }
                     listOf(
+                        listOf("super_admin", "W+L", "W", "W+A", "W", "W", "R"),
                         listOf("admin", "W", "W", "W+A", "W", "W", "R"),
                         listOf("planner", "R", "W", "R", "R", "R", "—"),
                         listOf("ie", "R", "R", "W+A", "R", "R", "—"),
@@ -191,8 +204,13 @@ fun UsersAuditScreen(
                         Switch(checked = active, onCheckedChange = { active = it })
                     }
                     Text("Assigned Role", style = MaterialTheme.typography.labelMedium, color = InkSecondary)
+                    val selectableRoles = if (RbacPolicy.isSuperAdmin(state.currentRole)) {
+                        UserRole.entries
+                    } else {
+                        UserRole.entries.filter { !RbacPolicy.isAdmin(it) }
+                    }
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        UserRole.entries.forEach { r ->
+                        selectableRoles.forEach { r ->
                             FilterChip(selected = roleCode == r.code, onClick = { roleCode = r.code }, label = { Text(r.code) })
                         }
                     }

@@ -22,7 +22,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { EfficiencyBasis, ErpDataset, ObOperation, UserRole } from '../types/erp';
+import { isAdminRole, type EfficiencyBasis, type ErpDataset, type ObOperation, type UserRole } from '../types/erp';
 import {
   DEFAULT_COT_CAP_MIN,
   balanceLossPct,
@@ -81,7 +81,7 @@ export const IeStandardsPage: React.FC<Props> = ({
   preselectedOrderId,
   onClearPreselect,
 }) => {
-  const canEdit = role === 'admin' || role === 'ie';
+  const canEdit = isAdminRole(role) || role === 'ie';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState(data.orders[0]?.id ?? '');
   const [mode, setMode] = useState<'quick' | 'ob'>('ob');

@@ -2,6 +2,7 @@ package com.example.domain
 
 /** Roles matching TRD v1.1 Section 5. Role always comes from server/profile, never client dropdown. */
 enum class UserRole(val code: String, val label: String) {
+    SUPER_ADMIN("super_admin", "Owner / Super Admin"),
     ADMIN("admin", "Admin / DGM"),
     PLANNER("planner", "Planner"),
     IE("ie", "IE Engineer"),
@@ -47,22 +48,24 @@ enum class ErpModule(val title: String, val section: ErpNavSection) {
     USERS_AUDIT("Users & Audit", ErpNavSection.ADMINISTRATION),
 }
 
-/** Exact RBAC matrix from TRD v1.1 Section 5. */
+/** Exact RBAC matrix from TRD v1.1 Section 5 + Owner (Super Admin) hierarchy. */
 object RbacPolicy {
-    fun canWriteMasters(role: UserRole): Boolean = role == UserRole.ADMIN
-    fun canWriteOrders(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER
-    fun canWritePlans(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER
-    fun canWritePlanningSops(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER
-    fun canWriteAndApproveIe(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.IE
-    fun canWriteProduction(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.SUPERVISOR
-    fun canWriteWip(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER || role == UserRole.SUPERVISOR
-    fun canDeleteWip(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER
-    fun canWriteQuality(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.QC
-    fun canViewAudit(role: UserRole): Boolean = role == UserRole.ADMIN
+    fun isSuperAdmin(role: UserRole): Boolean = role == UserRole.SUPER_ADMIN
+    fun isAdmin(role: UserRole): Boolean = role == UserRole.SUPER_ADMIN || role == UserRole.ADMIN
+    fun canWriteMasters(role: UserRole): Boolean = isAdmin(role)
+    fun canWriteOrders(role: UserRole): Boolean = isAdmin(role) || role == UserRole.PLANNER
+    fun canWritePlans(role: UserRole): Boolean = isAdmin(role) || role == UserRole.PLANNER
+    fun canWritePlanningSops(role: UserRole): Boolean = isAdmin(role) || role == UserRole.PLANNER
+    fun canWriteAndApproveIe(role: UserRole): Boolean = isAdmin(role) || role == UserRole.IE
+    fun canWriteProduction(role: UserRole): Boolean = isAdmin(role) || role == UserRole.SUPERVISOR
+    fun canWriteWip(role: UserRole): Boolean = isAdmin(role) || role == UserRole.PLANNER || role == UserRole.SUPERVISOR
+    fun canDeleteWip(role: UserRole): Boolean = isAdmin(role) || role == UserRole.PLANNER
+    fun canWriteQuality(role: UserRole): Boolean = isAdmin(role) || role == UserRole.QC
+    fun canViewAudit(role: UserRole): Boolean = isAdmin(role)
     fun isLineScoped(role: UserRole): Boolean = role == UserRole.SUPERVISOR || role == UserRole.QC
 
     fun visibleModules(role: UserRole): List<ErpModule> = when (role) {
-        UserRole.ADMIN -> ErpModule.entries
+        UserRole.SUPER_ADMIN, UserRole.ADMIN -> ErpModule.entries
         UserRole.PLANNER -> listOf(
             ErpModule.DASHBOARD,
             ErpModule.ORDERS,

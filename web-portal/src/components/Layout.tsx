@@ -26,7 +26,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
-import type { ErpDataset, Profile, WebRoute } from '../types/erp';
+import { isAdminRole, type ErpDataset, type Profile, type WebRoute } from '../types/erp';
 import { GlobalSearchModal } from './GlobalSearchModal';
 
 interface LayoutProps {
@@ -150,7 +150,7 @@ export const Layout: React.FC<LayoutProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, []);
 
-  const visibleItems = NAV_ITEMS.filter((item) => !item.adminOnly || profile.role === 'admin');
+  const visibleItems = NAV_ITEMS.filter((item) => !item.adminOnly || isAdminRole(profile.role));
   const currentItem = NAV_ITEMS.find((i) => i.id === activeRoute);
 
   const alertCount = useMemo(() => {
@@ -170,14 +170,17 @@ export const Layout: React.FC<LayoutProps> = ({
   }, [data.standards, data.plans, data.riskAnalysis]);
 
   const needsFactorySetup = useMemo(() => {
-    if (profile.role !== 'admin') return false;
+    if (!isAdminRole(profile.role)) return false;
     const activeLines = data.lines.filter((l) => l.active).length;
     const activeShifts = data.shifts.filter((s) => s.active).length;
     return activeLines === 0 || activeShifts === 0;
   }, [profile.role, data.lines, data.shifts]);
 
   const userInitial = (profile.full_name || profile.email || 'M').trim().charAt(0).toUpperCase();
-  const rolePretty = profile.role.charAt(0).toUpperCase() + profile.role.slice(1);
+  const rolePretty =
+    profile.role === 'super_admin'
+      ? 'Owner · Super Admin'
+      : profile.role.charAt(0).toUpperCase() + profile.role.slice(1);
 
   const renderSection = (title: string, items: NavItem[], isCollapsed: boolean) => (
     <div key={title} className="mb-3">

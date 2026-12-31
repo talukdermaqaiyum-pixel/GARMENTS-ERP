@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { ErpDataset, QcInspection, UserRole } from '../types/erp';
+import { isAdminRole, type ErpDataset, type QcInspection, type UserRole } from '../types/erp';
 import { addDaysIso, alterPct, dhuPct, fmtInt, fmtPct, rejectPct, rftPct } from '../lib/ieFormulas';
 import { DEFECT_CATALOG, TODAY_ISO } from '../data/seedData';
 import { StatusBadge } from '../components/StatusBadge';
@@ -46,7 +46,7 @@ const QC_SLOTS = [
 ];
 
 export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }) => {
-  const canWrite = role === 'admin' || role === 'qc';
+  const canWrite = isAdminRole(role) || role === 'qc';
   const formRef = useRef<HTMLFormElement | null>(null);
 
   const [selectedDate, setSelectedDate] = useState(TODAY_ISO);

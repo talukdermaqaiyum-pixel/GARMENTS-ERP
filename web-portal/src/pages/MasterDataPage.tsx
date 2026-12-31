@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, CalendarOff, Check, Pencil, Plus, Trash2, X } from 'lucide-react';
-import type { EfficiencyBasis, ErpDataset, SewingLine, Shift, UserRole } from '../types/erp';
+import { BookOpen, CalendarOff, Check, Lock, Pencil, PlayCircle, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
+import { isAdminRole, isSuperAdminRole, type EfficiencyBasis, type ErpDataset, type SewingLine, type Shift, type UserRole } from '../types/erp';
 import { DEFAULT_COT_CAP_MIN, computeShiftNetHours, directManpower } from '../lib/ieFormulas';
 import { StatusBadge } from '../components/StatusBadge';
 import { UserManagementPanel } from '../components/UserManagementPanel';
@@ -11,7 +11,10 @@ interface Props {
   currentUserId: string;
   efficiencyBasis?: EfficiencyBasis;
   cotCapMin?: number;
+  factoryActive?: boolean;
+  suspendedReason?: string;
   onUpdateFactorySettings?: (updates: { efficiencyBasis?: EfficiencyBasis; cotCapMin?: number }) => Promise<void> | void;
+  onUpdateFactoryLicense?: (active: boolean, reason: string) => Promise<void> | void;
   onAddLine: (line: Omit<SewingLine, 'id'>) => void;
   onUpdateLine?: (
     lineId: string,
@@ -34,7 +37,10 @@ export const MasterDataPage: React.FC<Props> = ({
   currentUserId,
   efficiencyBasis = 'HELPER_INCLUSIVE',
   cotCapMin = DEFAULT_COT_CAP_MIN,
+  factoryActive = true,
+  suspendedReason = '',
   onUpdateFactorySettings,
+  onUpdateFactoryLicense,
   onAddLine,
   onUpdateLine,
   onDeleteLine,
@@ -47,7 +53,13 @@ export const MasterDataPage: React.FC<Props> = ({
   onToggleUserLine,
   onRefreshUsers,
 }) => {
-  const isAdmin = role === 'admin';
+  const isOwner = isSuperAdminRole(role);
+  const isAdmin = isAdminRole(role);
+  const [licenseReasonDraft, setLicenseReasonDraft] = useState(suspendedReason);
+  const [licenseBusy, setLicenseBusy] = useState(false);
+  useEffect(() => {
+    setLicenseReasonDraft(suspendedReason);
+  }, [suspendedReason]);
   const [lineCode, setLineCode] = useState('');
   const [floorId, setFloorId] = useState(data.floors[0]?.id ?? '');
   useEffect(() => {
@@ -154,10 +166,108 @@ export const MasterDataPage: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Owner-Only Factory License & Subscription Kill-Switch */}
+      {isOwner && onUpdateFactoryLicense && (
+        <div
+          className={`rounded-2xl border p-5 shadow-sm ${
+            factoryActive
+              ? 'border-indigo-200 bg-gradient-to-r from-indigo-50/80 via-white to-white'
+              : 'border-red-300 bg-red-50'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div
+                className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${
+                  factoryActive ? 'bg-indigo-600 text-white' : 'bg-red-600 text-white'
+                }`}
+              >
+                {factoryActive ? <ShieldCheck className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Owner License &amp; Factory Access Control
+                  </h3>
+                  <StatusBadge
+                    label={factoryActive ? 'FACTORY ACTIVE' : 'FACTORY PAUSED'}
+                    tone={factoryActive ? 'success' : 'danger'}
+                  />
+                  <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                    Owner Only
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  {factoryActive
+                    ? 'Pause factory access with 1 click if subscription/payment stops. Blocks all non-owner accounts on Web & Android immediately via PostgreSQL RLS.'
+                    : 'All Factory Admin, Planner, IE, Supervisor, QC, and Viewer accounts are currently BLOCKED on Web & Android. Only you (Owner) can access.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+              <input
+                value={licenseReasonDraft}
+                onChange={(e) => setLicenseReasonDraft(e.target.value)}
+                placeholder="Reason shown when paused (e.g., Payment overdue)"
+                className="min-w-[240px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs outline-none focus:border-indigo-600"
+              />
+              {factoryActive ? (
+                <button
+                  type="button"
+                  disabled={licenseBusy}
+                  onClick={async () => {
+                    if (
+                      !window.confirm(
+                        'Pause access for ALL factory users on Web & Android? Only Owner (Super Admin) will be able to log in.',
+                      )
+                    ) {
+                      return;
+                    }
+                    setLicenseBusy(true);
+                    try {
+                      await onUpdateFactoryLicense(
+                        false,
+                        licenseReasonDraft.trim() ||
+                          'Factory subscription is paused. Please contact the system owner.',
+                      );
+                    } finally {
+                      setLicenseBusy(false);
+                    }
+                  }}
+                  className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-red-600 px-4 text-xs font-bold text-white shadow-sm hover:bg-red-700 disabled:opacity-50"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  Pause Factory Access
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={licenseBusy}
+                  onClick={async () => {
+                    setLicenseBusy(true);
+                    try {
+                      await onUpdateFactoryLicense(true, '');
+                    } finally {
+                      setLicenseBusy(false);
+                    }
+                  }}
+                  className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <PlayCircle className="h-3.5 w-3.5" />
+                  Resume Factory Access
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Admin User Approval, Role & Line Access Manager */}
       {isAdmin && (
         <UserManagementPanel
           currentUserId={currentUserId}
+          currentUserRole={role}
           profiles={data.profiles}
           lines={data.lines}
           userLines={data.userLines}

@@ -21,12 +21,13 @@ import {
   Truck,
   X,
 } from 'lucide-react';
-import type {
-  ErpDataset,
-  ManualWipStage,
-  PoColorSize,
-  UserRole,
-  WipStageLog,
+import {
+  isAdminRole,
+  type ErpDataset,
+  type ManualWipStage,
+  type PoColorSize,
+  type UserRole,
+  type WipStageLog,
 } from '../types/erp';
 import { EXCESS_CUT_WARNING_PCT, computeWipBalances, fmtInt, fmtPct } from '../lib/ieFormulas';
 import { validateWipStageSave } from '../lib/orderLifecycle';
@@ -63,8 +64,8 @@ export const WipPipelinePage: React.FC<Props> = ({
   onSaveColorSize,
   onDeleteColorSize,
 }) => {
-  const canWriteWip = role === 'admin' || role === 'planner' || role === 'supervisor';
-  const canDeleteWip = role === 'admin' || role === 'planner';
+  const canWriteWip = isAdminRole(role) || role === 'planner' || role === 'supervisor';
+  const canDeleteWip = isAdminRole(role) || role === 'planner';
 
   const [tab, setTab] = useState<'pipeline' | 'matrix'>('pipeline');
   const [matrixOrderId, setMatrixOrderId] = useState(data.orders[0]?.id ?? '');
