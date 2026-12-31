@@ -1208,11 +1208,13 @@ export function computeMonthlyFactoryCapacity(params: {
   asOfIso: string;
   horizonMonths: number;
   plans: CapacityPlanInput[];
+  efficiencyBasis?: 'HELPER_INCLUSIVE' | 'OPERATOR_ONLY';
 }): MonthlyCapacityRow[] {
+  const basis = params.efficiencyBasis ?? 'HELPER_INCLUSIVE';
   const activeLines = params.lines.filter((l) => l.active);
   const lineById = new Map(params.lines.map((l) => [l.id, l]));
   const totalManpower = activeLines.reduce(
-    (s, l) => s + directManpower(l.stdOperators, l.stdHelpers),
+    (s, l) => s + effectiveManpower(l.stdOperators, l.stdHelpers, basis),
     0,
   );
   const shiftHours = params.defaultShiftHours > 0 ? params.defaultShiftHours : 10;
@@ -1223,7 +1225,7 @@ export function computeMonthlyFactoryCapacity(params: {
   for (const plan of params.plans) {
     if (plan.qty <= 0 || plan.smvMin <= 0) continue;
     const line = lineById.get(plan.lineId);
-    const mp = line ? directManpower(line.stdOperators, line.stdHelpers) : 0;
+    const mp = line ? effectiveManpower(line.stdOperators, line.stdHelpers, basis) : 0;
     if (mp <= 0) continue;
     const ramp = calculateRampUp({
       orderQty: plan.qty,

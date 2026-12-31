@@ -292,6 +292,7 @@ export function validateWipStageDelete(params: {
   cutAfterDelete: number;
   inputAfterDelete: number;
   sewingTotal: number;
+  qcRejectQty?: number;
   finishingAfterDelete: number;
   packingAfterDelete: number;
   shipmentAfterDelete: number;
@@ -312,8 +313,12 @@ export function validateWipStageDelete(params: {
   if (params.shipmentAfterDelete > params.packingAfterDelete) {
     return `Cannot delete Packing entry: remaining Packing (${params.packingAfterDelete.toLocaleString()} pcs) would fall below Shipment (${params.shipmentAfterDelete.toLocaleString()} pcs).`;
   }
-  if (params.finishingAfterDelete > params.sewingTotal) {
-    return `WIP sequence violation: Finishing (${params.finishingAfterDelete.toLocaleString()} pcs) exceeds Sewing Output (${params.sewingTotal.toLocaleString()} pcs).`;
+  const rejectQty = Math.max(0, params.qcRejectQty ?? 0);
+  const netSewingAvailable = Math.max(0, params.sewingTotal - rejectQty);
+  if (params.finishingAfterDelete > netSewingAvailable) {
+    return rejectQty > 0
+      ? `WIP sequence violation: Finishing (${params.finishingAfterDelete.toLocaleString()} pcs) exceeds Net Sewing (${netSewingAvailable.toLocaleString()} pcs = ${params.sewingTotal.toLocaleString()} Good − ${rejectQty.toLocaleString()} QC Reject).`
+      : `WIP sequence violation: Finishing (${params.finishingAfterDelete.toLocaleString()} pcs) exceeds Sewing Output (${params.sewingTotal.toLocaleString()} pcs).`;
   }
   return null;
 }

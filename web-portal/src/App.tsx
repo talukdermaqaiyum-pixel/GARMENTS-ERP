@@ -14,7 +14,7 @@ import {
   DEFAULT_COT_CAP_MIN,
   calculateRampUp,
   capacityUtilizationPct,
-  directManpower,
+  effectiveManpower,
   isFullDaySlot,
   lineFeedingTimeMinutes,
   peakPlanEffByTier,
@@ -562,7 +562,7 @@ export default function App() {
       order.status === 'Running' || order.status === 'Completed' ? 'Open' : order.status;
     const peakEff = peakPlanEffByTier(order.complexity, initialSmv);
     const ladder = standardPlanningLadder(initialSmv, false);
-    const feedMin = Math.round(lineFeedingTimeMinutes(initialSmv, order.complexity === 'CRITICAL'));
+    const feedMin = Math.round(lineFeedingTimeMinutes(initialSmv, order.complexity === 'CRITICAL', cotCapMin));
 
     if (isSupabaseConfigured && supabase) {
       const basePayload = {
@@ -1139,11 +1139,11 @@ export default function App() {
       const smv = overrideSmv ?? std.smv;
       const eff = peakPlanEffByTier(order.complexity, smv);
       const ladder = standardPlanningLadder(smv, Boolean(pl.is_repeat_style));
-      const manpower = directManpower(line.std_operators, line.std_helpers);
+      const manpower = effectiveManpower(line.std_operators, line.std_helpers, efficiencyBasis);
       const qty = overrideOrderQty !== undefined && prev.plans.filter((x) => x.order_style_id === orderId).length === 1
         ? overrideOrderQty
         : pl.qty;
-      const feedingMin = Math.round(lineFeedingTimeMinutes(smv, pl.changeover_type === 'EASY_TO_CRITICAL'));
+      const feedingMin = Math.round(lineFeedingTimeMinutes(smv, pl.changeover_type === 'EASY_TO_CRITICAL', cotCapMin));
       const ramp = calculateRampUp({
         orderQty: qty,
         manpower,
@@ -2245,10 +2245,15 @@ export default function App() {
       .filter((p) => p.order_style_id === old.order_style_id)
       .reduce((s, p) => s + p.good_qty, 0);
 
+    const qcRejectQty = data.qc
+      .filter((q) => q.order_style_id === old.order_style_id)
+      .reduce((s, q) => s + q.reject_qty, 0);
+
     const delError = validateWipStageDelete({
       cutAfterDelete: sumRemaining('CUTTING'),
       inputAfterDelete: sumRemaining('INPUT'),
       sewingTotal,
+      qcRejectQty,
       finishingAfterDelete: sumRemaining('FINISHING'),
       packingAfterDelete: sumRemaining('PACKING'),
       shipmentAfterDelete: sumRemaining('SHIPMENT'),
@@ -3001,6 +3006,7 @@ export default function App() {
             <DashboardPage
               data={data}
               profile={profile}
+              efficiencyBasis={efficiencyBasis}
               onNavigate={setRoute}
               onOpenImport={() => setImportTarget(defaultImportTargetForRoute)}
             />
@@ -3019,11 +3025,19 @@ export default function App() {
               onNavigate={setRoute}
             />
           )}
-          {route === 'capacity' && <CapacityPage data={data} />}
+          {route === 'capacity' && (
+            <CapacityPage
+              data={data}
+              efficiencyBasis={efficiencyBasis}
+              cotCapMin={cotCapMin}
+            />
+          )}
           {route === 'loading' && (
             <LineLoadingPage
               data={data}
               role={profile.role}
+              efficiencyBasis={efficiencyBasis}
+              cotCapMin={cotCapMin}
               onAddPlan={handleAddPlan}
               onUpdatePlan={handleUpdatePlan}
               onDeletePlan={handleDeletePlan}
@@ -3065,6 +3079,7 @@ export default function App() {
             <FloorOpsPage
               data={data}
               role={profile.role}
+              efficiencyBasis={efficiencyBasis}
               onAddProduction={handleAddProduction}
               onDeleteProduction={handleDeleteProduction}
               onSyncPending={handleSyncPending}
@@ -3074,11 +3089,18 @@ export default function App() {
           {route === 'andon' && (
             <AndonBoardPage
               data={data}
+              efficiencyBasis={efficiencyBasis}
               onNavigate={setRoute}
               onRefreshLive={isSupabaseConfigured ? handleRefreshLive : undefined}
             />
           )}
-          {route === 'catchup' && <PlanVsActualPage data={data} onNavigate={setRoute} />}
+          {route === 'catchup' && (
+            <PlanVsActualPage
+              data={data}
+              efficiencyBasis={efficiencyBasis}
+              onNavigate={setRoute}
+            />
+          )}
           {route === 'wip' && (
             <WipPipelinePage
               data={data}
@@ -3108,7 +3130,7 @@ export default function App() {
               onDeleteQc={handleDeleteQc}
             />
           )}
-          {route === 'reports' && <ReportsPage data={data} />}
+          {route === 'reports' && <ReportsPage data={data} efficiencyBasis={efficiencyBasis} />}
           {route === 'master' && (
             <MasterDataPage
               data={data}

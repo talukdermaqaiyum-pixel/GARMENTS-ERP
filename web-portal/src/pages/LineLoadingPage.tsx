@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Download, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import type { ChangeoverType, ErpDataset, LineLoadingPlan, UserRole } from '../types/erp';
+import type { ChangeoverType, EfficiencyBasis, ErpDataset, LineLoadingPlan, UserRole } from '../types/erp';
 import {
+  DEFAULT_COT_CAP_MIN,
   addDaysIso,
   calculateRampUp,
   capacityUtilizationPct,
@@ -9,6 +10,7 @@ import {
   dailyTarget,
   daysDiffIso,
   directManpower,
+  effectiveManpower,
   findOverlappingPlans,
   fmtInt,
   fmtNum,
@@ -37,6 +39,8 @@ import {
 interface Props {
   data: ErpDataset;
   role: UserRole;
+  efficiencyBasis?: EfficiencyBasis;
+  cotCapMin?: number;
   onAddPlan: (plan: LineLoadingPlan) => void;
   onUpdatePlan: (plan: LineLoadingPlan) => void;
   onDeletePlan: (id: string) => void;
@@ -47,6 +51,8 @@ interface Props {
 export const LineLoadingPage: React.FC<Props> = ({
   data,
   role,
+  efficiencyBasis = 'HELPER_INCLUSIVE',
+  cotCapMin = DEFAULT_COT_CAP_MIN,
   onAddPlan,
   onUpdatePlan,
   onDeletePlan,
@@ -83,7 +89,7 @@ export const LineLoadingPage: React.FC<Props> = ({
       const shift = shiftMap.get(p.shift_id);
       const std = stdMap.get(p.standard_id) ?? data.standards.find((s) => s.order_style_id === p.order_style_id);
       const smv = std?.smv ?? 18;
-      const manpower = line ? directManpower(line.std_operators, line.std_helpers) : 0;
+      const manpower = line ? effectiveManpower(line.std_operators, line.std_helpers, efficiencyBasis) : 0;
       const workingHours = shift?.net_hours ?? 10;
       const targetEffPct = peakPlanEffByTier(ord?.complexity, smv);
       const learningCurve =
@@ -142,7 +148,7 @@ export const LineLoadingPage: React.FC<Props> = ({
     });
 
     return map;
-  }, [data.plans, data.lines, data.orders, data.shifts, data.standards, data.production, holidaySet]);
+  }, [data.plans, data.lines, data.orders, data.shifts, data.standards, data.production, holidaySet, efficiencyBasis]);
 
   const [showModal, setShowModal] = useState(false);
   const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
@@ -261,7 +267,7 @@ export const LineLoadingPage: React.FC<Props> = ({
     const peakTarget =
       prevLine && prevShift
         ? dailyTarget(
-            directManpower(prevLine.std_operators, prevLine.std_helpers),
+            effectiveManpower(prevLine.std_operators, prevLine.std_helpers, efficiencyBasis),
             prevShift.net_hours,
             peakPlanEffByTier(prevOrd?.complexity, smv),
             100,
@@ -275,7 +281,7 @@ export const LineLoadingPage: React.FC<Props> = ({
       dailyOutput: avgLoggedDaily > 0 ? avgLoggedDaily : Math.max(1, peakTarget),
       fromLogs: avgLoggedDaily > 0,
     };
-  }, [plansExcludingEditing, lineId, startDate, data.orders, data.lines, data.shifts, data.standards, data.production]);
+  }, [plansExcludingEditing, lineId, startDate, data.orders, data.lines, data.shifts, data.standards, data.production, efficiencyBasis]);
 
   const applyAutoWip = () => {
     if (!autoPrevWip) {
@@ -300,7 +306,7 @@ export const LineLoadingPage: React.FC<Props> = ({
   const activeSmv = selectedStd?.smv ?? 18;
   const peakEff = peakPlanEffByTier(selectedOrder?.complexity, activeSmv);
   const activeLadder = standardPlanningLadder(activeSmv, effectiveRepeat);
-  const feedingMin = Math.round(lineFeedingTimeMinutes(activeSmv, changeoverType === 'EASY_TO_CRITICAL'));
+  const feedingMin = Math.round(lineFeedingTimeMinutes(activeSmv, changeoverType === 'EASY_TO_CRITICAL', cotCapMin));
 
   const firstDayInfo = useMemo(
     () =>
@@ -317,7 +323,7 @@ export const LineLoadingPage: React.FC<Props> = ({
     if (!selectedLine || !selectedShift || !selectedStd) return null;
     return calculateRampUp({
       orderQty: qty,
-      manpower: directManpower(selectedLine.std_operators, selectedLine.std_helpers),
+      manpower: effectiveManpower(selectedLine.std_operators, selectedLine.std_helpers, efficiencyBasis),
       workingHours: selectedShift.net_hours,
       targetEffPct: peakEff,
       smvMin: selectedStd.smv,
@@ -326,21 +332,21 @@ export const LineLoadingPage: React.FC<Props> = ({
       holidays: holidaySet,
       feedingTimeMin: feedingMin,
     });
-  }, [selectedLine, selectedShift, selectedStd, qty, peakEff, activeLadder, firstDayInfo.effectiveStartIso, holidaySet, feedingMin]);
+  }, [selectedLine, selectedShift, selectedStd, qty, peakEff, activeLadder, firstDayInfo.effectiveStartIso, holidaySet, feedingMin, efficiencyBasis]);
 
   const capacityBeforeExFactory = useMemo(() => {
     if (!selectedLine || !selectedShift || !selectedStd || !selectedOrder) return 0;
     return planCapacityBeforeExFactoryMin({
       startDate: firstDayInfo.effectiveStartIso,
       exFactory: selectedOrder.ex_factory,
-      manpower: directManpower(selectedLine.std_operators, selectedLine.std_helpers),
+      manpower: effectiveManpower(selectedLine.std_operators, selectedLine.std_helpers, efficiencyBasis),
       workingHours: selectedShift.net_hours,
       targetEffPct: peakEff,
       learningCurve: activeLadder,
       holidays: holidaySet,
       feedingTimeMin: feedingMin,
     });
-  }, [selectedLine, selectedShift, selectedStd, selectedOrder, firstDayInfo.effectiveStartIso, peakEff, activeLadder, holidaySet, feedingMin]);
+  }, [selectedLine, selectedShift, selectedStd, selectedOrder, firstDayInfo.effectiveStartIso, peakEff, activeLadder, holidaySet, feedingMin, efficiencyBasis]);
 
   const previewUtil = useMemo(() => {
     if (!selectedStd || !previewRamp) return 0;

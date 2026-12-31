@@ -26,7 +26,7 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
-import type { ErpDataset, Profile, WebRoute } from '../types/erp';
+import type { EfficiencyBasis, ErpDataset, Profile, WebRoute } from '../types/erp';
 import {
   addDaysIso,
   calculateRampUp,
@@ -36,6 +36,7 @@ import {
   dhuPct,
   directManpower,
   earnedMinutes,
+  effectiveManpower,
   entryWorkingHours,
   evaluateOrderExFactoryRisk,
   fmtInt,
@@ -60,11 +61,18 @@ import { sumOrderShippedQty } from '../lib/orderLifecycle';
 interface Props {
   data: ErpDataset;
   profile: Profile;
+  efficiencyBasis?: EfficiencyBasis;
   onNavigate?: (route: WebRoute) => void;
   onOpenImport?: () => void;
 }
 
-export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOpenImport }) => {
+export const DashboardPage: React.FC<Props> = ({
+  data,
+  profile,
+  efficiencyBasis = 'HELPER_INCLUSIVE',
+  onNavigate,
+  onOpenImport,
+}) => {
   const [floorFilter, setFloorFilter] = useState('ALL');
   const [daysWindow, setDaysWindow] = useState<6 | 10 | 14>(6);
 
@@ -114,7 +122,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
       (s, e) =>
         s +
         grossAvailableMinutes(
-          directManpower(e.operators, e.helpers),
+          effectiveManpower(e.operators, e.helpers, efficiencyBasis),
           entryWorkingHours(e.hour_slot, getShiftHours(e.line_id, e.order_style_id), e.actual_hours),
         ),
       0,
@@ -144,7 +152,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         std?.learning_curve && std.learning_curve.length > 0
           ? std.learning_curve
           : standardPlanningLadder(smv, Boolean(p.is_repeat_style));
-      const manpower = directManpower(line.std_operators, line.std_helpers);
+      const manpower = effectiveManpower(line.std_operators, line.std_helpers, efficiencyBasis);
       const targetEffPct = peakPlanEffByTier(ord.complexity, smv);
       const cap = planCapacityBeforeExFactoryMin({
         startDate: p.start_date,
@@ -224,7 +232,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
       }),
       overbookedPlans: activePlans.filter((p) => p.utilization_pct > 100),
     };
-  }, [todayProd, todayQc, activePlans, data.lines, data.shifts, data.orders, data.plans, data.standards, data.production, holidaySet]);
+  }, [todayProd, todayQc, activePlans, data.lines, data.shifts, data.orders, data.plans, data.standards, data.production, holidaySet, efficiencyBasis]);
 
   const trendData = useMemo(() => {
     const workingDates: string[] = [];
@@ -250,7 +258,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
       const smv = smvByOrder.get(p.order_style_id) ?? 18;
       const ramp = calculateRampUp({
         orderQty: p.qty,
-        manpower: directManpower(line.std_operators, line.std_helpers),
+        manpower: effectiveManpower(line.std_operators, line.std_helpers, efficiencyBasis),
         workingHours: shift.net_hours,
         targetEffPct: peakPlanEffByTier(ord?.complexity, smv),
         smvMin: smv,
@@ -286,7 +294,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         target: targetByDate[iso] ?? 0,
       };
     });
-  }, [activePlans, data.lines, data.shifts, data.orders, data.standards, data.production, lineIds, holidaySet, daysWindow]);
+  }, [activePlans, data.lines, data.shifts, data.orders, data.standards, data.production, lineIds, holidaySet, daysWindow, efficiencyBasis]);
 
   const capLevel = capacityStatus(totals.avgUtil);
   const draftCount = data.standards.filter(
@@ -352,7 +360,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
             startDateIso: p.start_date,
             asOfIso: TODAY_ISO,
             exFactoryIso: ord.ex_factory,
-            manpower: directManpower(line.std_operators, line.std_helpers),
+            manpower: effectiveManpower(line.std_operators, line.std_helpers, efficiencyBasis),
             workingHours: shift.net_hours,
             targetEffPct: peakPlanEffByTier(ord.complexity, smv),
             smvMin: smv,
@@ -384,7 +392,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
       );
     });
     return map;
-  }, [floorOrders, data.plans, data.production, data.wipLogs, data.lines, data.shifts, data.standards, holidaySet]);
+  }, [floorOrders, data.plans, data.production, data.wipLogs, data.lines, data.shifts, data.standards, holidaySet, efficiencyBasis]);
 
   const exFactoryRedAlerts = useMemo(
     () =>
@@ -411,7 +419,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
         (s, e) =>
           s +
           grossAvailableMinutes(
-            directManpower(e.operators, e.helpers),
+            effectiveManpower(e.operators, e.helpers, efficiencyBasis),
             entryWorkingHours(e.hour_slot, getShiftHours(e.line_id, e.order_style_id), e.actual_hours),
           ),
         0,
@@ -422,7 +430,7 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
       const totalM = directManpower(line.std_operators, line.std_helpers);
       return { line, pcs, eff, totalM, hasPlan, hasLogs };
     });
-  }, [filteredLines, todayProd, data.standards, data.plans, data.shifts]);
+  }, [filteredLines, todayProd, data.standards, data.plans, data.shifts, efficiencyBasis]);
 
   const sortedSnapshot = useMemo(() => {
     return [...floorOrders]
@@ -487,7 +495,10 @@ export const DashboardPage: React.FC<Props> = ({ data, profile, onNavigate, onOp
               Factory Performance Dashboard
             </h2>
             <p className="mt-1 text-xs text-slate-600">
-              Helper-inclusive manpower (M = operators + helpers) · Peak Plan Eff% (65/55/50) · Net efficiency ≥ Gross when NPT &gt; 0.
+              {efficiencyBasis === 'OPERATOR_ONLY'
+                ? 'Operator-only manpower (M = operators)'
+                : 'Helper-inclusive manpower (M = operators + helpers)'}{' '}
+              · Peak Plan Eff% (65/55/50) · Net efficiency ≥ Gross when NPT &gt; 0.
             </p>
           </div>
 

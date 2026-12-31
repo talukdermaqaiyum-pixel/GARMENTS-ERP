@@ -1,14 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { Printer, X } from 'lucide-react';
-import type { ErpDataset } from '../types/erp';
+import type { EfficiencyBasis, ErpDataset } from '../types/erp';
 import {
   calculateRampUp,
   computeCatchUpMetrics,
   computeMachinePoolStatus,
   computeWipBalances,
   dhuPct,
-  directManpower,
   earnedMinutes,
+  effectiveManpower,
   entryWorkingHours,
   fmtInt,
   fmtNum,
@@ -27,10 +27,16 @@ import { TODAY_ISO } from '../data/seedData';
 interface Props {
   data: ErpDataset;
   reportDate: string;
+  efficiencyBasis?: EfficiencyBasis;
   onClose: () => void;
 }
 
-export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClose }) => {
+export const PrintableReportModal: React.FC<Props> = ({
+  data,
+  reportDate,
+  efficiencyBasis = 'HELPER_INCLUSIVE',
+  onClose,
+}) => {
   const [factoryTitle, setFactoryTitle] = useState('GARMENTS MES — Factory Operations Report');
   const [incProd, setIncProd] = useState(true);
   const [incCatchUp, setIncCatchUp] = useState(true);
@@ -54,7 +60,7 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
       let mpHrs = 0;
       prod.forEach((e) => {
         const hrs = entryWorkingHours(e.hour_slot, getShiftHours(e.line_id, e.order_style_id), e.actual_hours);
-        const m = directManpower(e.operators, e.helpers);
+        const m = effectiveManpower(e.operators, e.helpers, efficiencyBasis);
         gross += grossAvailableMinutes(m, hrs);
         totalHrs += hrs;
         mpHrs += m * hrs;
@@ -62,7 +68,7 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
       const npt = prod.reduce((s, e) => s + e.npt_min, 0);
       const net = netAvailableMinutes(gross, npt);
       const earned = prod.reduce((s, e) => s + earnedMinutes(e.good_qty, getSmv(e.order_style_id)), 0);
-      const avgM = totalHrs > 0 ? mpHrs / totalHrs : directManpower(line.std_operators, line.std_helpers);
+      const avgM = totalHrs > 0 ? mpHrs / totalHrs : effectiveManpower(line.std_operators, line.std_helpers, efficiencyBasis);
       return {
         lineCode: line.code,
         avgM,
@@ -74,7 +80,7 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
         nptP: nptPct(npt, gross),
       };
     });
-  }, [data, reportDate]);
+  }, [data, reportDate, efficiencyBasis]);
 
   const prodTotals = useMemo(() => {
     const totalGood = prodSummary.reduce((s, r) => s + r.good, 0);
@@ -93,7 +99,7 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
       const smv = std?.smv ?? 18;
       const eff = peakPlanEffByTier(order?.complexity, smv);
       const ladder = standardPlanningLadder(smv, Boolean(pl.is_repeat_style));
-      const manpower = line ? directManpower(line.std_operators, line.std_helpers) : 35;
+      const manpower = line ? effectiveManpower(line.std_operators, line.std_helpers, efficiencyBasis) : 35;
       const shiftHours = shift?.net_hours ?? 10;
       const ramp = calculateRampUp({
         orderQty: pl.qty,
@@ -141,7 +147,7 @@ export const PrintableReportModal: React.FC<Props> = ({ data, reportDate, onClos
         metrics,
       };
     });
-  }, [data, holidaySet, reportDate]);
+  }, [data, holidaySet, reportDate, efficiencyBasis]);
 
   const qcSummary = useMemo(() => {
     const scoped = data.qc.filter((q) => q.date === reportDate);

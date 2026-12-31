@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Save } from 'lucide-react';
-import type { ErpDataset, HourlyProduction } from '../types/erp';
+import type { EfficiencyBasis, ErpDataset, HourlyProduction } from '../types/erp';
 import {
   FULL_DAY_SLOT,
-  directManpower,
   earnedMinutes,
+  effectiveManpower,
   entryWorkingHours,
   fmtInt,
   fmtPct,
@@ -42,6 +42,7 @@ interface Props {
   selectedDate: string;
   canWrite: boolean;
   offlineMode: boolean;
+  efficiencyBasis?: EfficiencyBasis;
   getPlanTarget: (lineId: string, orderId: string, dateIso: string) => PlanTargetInfo;
   onSaveEntry: (
     entry: Omit<HourlyProduction, 'id' | 'version'>,
@@ -61,6 +62,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
   selectedDate,
   canWrite,
   offlineMode,
+  efficiencyBasis = 'HELPER_INCLUSIVE',
   getPlanTarget,
   onSaveEntry,
   onBatchComplete,
@@ -177,7 +179,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
     }
     const info = getPlanTarget(lineId, row.orderId, selectedDate);
     const effectiveHrs = entryWorkingHours(FULL_DAY_SLOT, info.shiftHours, parsedHrs);
-    const gross = grossAvailableMinutes(directManpower(row.operators, row.helpers), effectiveHrs);
+    const gross = grossAvailableMinutes(effectiveManpower(row.operators, row.helpers, efficiencyBasis), effectiveHrs);
     if (row.nptMin > gross) return 'invalid';
 
     const existing = findExistingDaily(lineId, row.orderId);
@@ -269,13 +271,13 @@ export const DailyBulkSheet: React.FC<Props> = ({
           info.shiftHours,
           hrsVal != null && Number.isFinite(hrsVal) && hrsVal > 0 && hrsVal <= 24 ? hrsVal : null,
         );
-        const gross = grossAvailableMinutes(directManpower(row.operators, row.helpers), effHrs);
+        const gross = grossAvailableMinutes(effectiveManpower(row.operators, row.helpers, efficiencyBasis), effHrs);
         totalEarned += earnedMinutes(qty, info.smv);
         totalNet += netAvailableMinutes(gross, row.nptMin);
       }
     });
     return { enteredLines, totalQty, totalTarget, avgNetEff: netEfficiencyPct(totalEarned, totalNet) };
-  }, [data.lines, drafts, selectedDate, getPlanTarget]);
+  }, [data.lines, drafts, selectedDate, getPlanTarget, efficiencyBasis]);
 
   return (
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -351,7 +353,7 @@ export const DailyBulkSheet: React.FC<Props> = ({
                 info.shiftHours,
                 !hrsBad && rawHrs !== '' ? hrsNum : null,
               );
-              const m = directManpower(row.operators, row.helpers);
+              const m = effectiveManpower(row.operators, row.helpers, efficiencyBasis);
               const gross = grossAvailableMinutes(m, effHrs);
               const nptBad = row.nptMin > gross;
               const net = netAvailableMinutes(gross, row.nptMin);

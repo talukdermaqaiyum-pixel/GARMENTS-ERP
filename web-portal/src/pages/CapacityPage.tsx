@@ -1,13 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Calculator, Calendar, Clock, Gauge, Layers, TrendingUp } from 'lucide-react';
-import type { ErpDataset } from '../types/erp';
+import type { EfficiencyBasis, ErpDataset } from '../types/erp';
 import {
+  DEFAULT_COT_CAP_MIN,
   calculateRampUp,
   capacityStatus,
   capacityUtilizationPct,
   computeMonthlyFactoryCapacity,
   dailyTarget,
-  directManpower,
+  effectiveManpower,
   fmtInt,
   fmtNum,
   fmtPct,
@@ -25,7 +26,11 @@ import { StatusBadge } from '../components/StatusBadge';
 import { PastelKpiCard } from '../components/PastelKpiCard';
 import { TODAY_ISO } from '../data/seedData';
 
-export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
+export const CapacityPage: React.FC<{
+  data: ErpDataset;
+  efficiencyBasis?: EfficiencyBasis;
+  cotCapMin?: number;
+}> = ({ data, efficiencyBasis = 'HELPER_INCLUSIVE', cotCapMin = DEFAULT_COT_CAP_MIN }) => {
   // Planning horizon & factory budget assumptions (working days & hours come from actual calendar & shifts)
   const [horizonMonths, setHorizonMonths] = useState(3);
   const [absenteeismPct, setAbsenteeismPct] = useState(5);
@@ -52,8 +57,8 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
 
   const activeLines = useMemo(() => data.lines.filter((l) => l.active), [data.lines]);
   const totalCadreMo = useMemo(
-    () => activeLines.reduce((s, l) => s + directManpower(l.std_operators, l.std_helpers), 0),
-    [activeLines],
+    () => activeLines.reduce((s, l) => s + effectiveManpower(l.std_operators, l.std_helpers, efficiencyBasis), 0),
+    [activeLines, efficiencyBasis],
   );
 
   // Build real planned sewing inputs for non-completed orders
@@ -113,6 +118,7 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
         asOfIso: TODAY_ISO,
         horizonMonths,
         plans: capacityPlanInputs,
+        efficiencyBasis,
       }),
     [
       data.lines,
@@ -122,6 +128,7 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
       holidaySet,
       horizonMonths,
       capacityPlanInputs,
+      efficiencyBasis,
     ],
   );
 
@@ -172,7 +179,7 @@ export const CapacityPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
   const ladder = standardPlanningLadder(simSmv, simIsRepeat);
   const target100Pct = dailyTarget(simManpower, simHours, 100, 100, simSmv);
   const peakPlanTarget = dailyTarget(simManpower, simHours, peakEff, 100, simSmv);
-  const feedingMin = lineFeedingTimeMinutes(simSmv, simEasyToCritical);
+  const feedingMin = lineFeedingTimeMinutes(simSmv, simEasyToCritical, cotCapMin);
   const firstDayResolution = resolveNewStyleFirstDay({
     plannedStartIso: TODAY_ISO,
     previousOrderBalanceQty: simPrevBalance,

@@ -502,6 +502,9 @@ export const MasterDataPage: React.FC<Props> = ({
                 Operator-Only ((Op × 60) ÷ SMV)
               </button>
             </div>
+            <p className="text-[11px] text-slate-500">
+              Applies live across IE Standards, Capacity, Gantt, Dashboard, Floor Ops, Andon &amp; Reports. OB tracks <strong>H/P</strong> &amp; <strong>Ironman</strong> separately; on Sewing Lines &amp; Floor logs, include support staff in <strong>Helpers</strong>.
+            </p>
           </div>
 
           <div className="space-y-2">

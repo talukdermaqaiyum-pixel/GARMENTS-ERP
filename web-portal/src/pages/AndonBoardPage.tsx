@@ -12,14 +12,14 @@ import {
   Tv,
   Users,
 } from 'lucide-react';
-import type { ErpDataset, WebRoute } from '../types/erp';
+import type { EfficiencyBasis, ErpDataset, WebRoute } from '../types/erp';
 import {
   achievementTone,
   activeLineDailyTarget,
   cumulativeHourlyTarget,
   dhuPct,
-  directManpower,
   earnedMinutes,
+  effectiveManpower,
   entryWorkingHours,
   fmtInt,
   fmtPct,
@@ -38,6 +38,7 @@ import { TODAY_ISO } from '../data/seedData';
 
 interface Props {
   data: ErpDataset;
+  efficiencyBasis?: EfficiencyBasis;
   onNavigate: (route: WebRoute) => void;
   onRefreshLive?: () => Promise<void> | void;
 }
@@ -55,7 +56,12 @@ const SLOTS = [
   '18:00-19:00',
 ];
 
-export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLive }) => {
+export const AndonBoardPage: React.FC<Props> = ({
+  data,
+  efficiencyBasis = 'HELPER_INCLUSIVE',
+  onNavigate,
+  onRefreshLive,
+}) => {
   const [selectedFloorId, setSelectedFloorId] = useState<string>('ALL');
   const [refreshSec, setRefreshSec] = useState<number>(30);
   const [countdown, setCountdown] = useState<number>(30);
@@ -205,12 +211,12 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
         totalHrs += hrs;
         opHrs += e.operators * hrs;
         hlpHrs += e.helpers * hrs;
-        grossMin += grossAvailableMinutes(directManpower(e.operators, e.helpers), hrs);
+        grossMin += grossAvailableMinutes(effectiveManpower(e.operators, e.helpers, efficiencyBasis), hrs);
         hrsByOrder.set(e.order_style_id, (hrsByOrder.get(e.order_style_id) ?? 0) + hrs);
       });
       const ops = totalHrs > 0 ? Math.round(opHrs / totalHrs) : line.std_operators;
       const hlp = totalHrs > 0 ? Math.round(hlpHrs / totalHrs) : line.std_helpers;
-      const manpower = directManpower(ops, hlp);
+      const manpower = effectiveManpower(ops, hlp, efficiencyBasis);
 
       const nptMin = todayProd.reduce((s, e) => s + e.npt_min, 0);
       const latestNptEntry = [...todayProd].reverse().find((e) => e.npt_min > 0);
@@ -341,7 +347,7 @@ export const AndonBoardPage: React.FC<Props> = ({ data, onNavigate, onRefreshLiv
         hasNptAlert,
       };
     });
-  }, [visibleLines, data, holidaySet]);
+  }, [visibleLines, data, holidaySet, efficiencyBasis]);
 
   const factoryTotals = useMemo(() => {
     const totalOut = lineCards.reduce((s, c) => s + c.goodQty, 0);

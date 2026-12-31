@@ -12,13 +12,13 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import type { ErpDataset, HourlyProduction, UserRole } from '../types/erp';
+import type { EfficiencyBasis, ErpDataset, HourlyProduction, UserRole } from '../types/erp';
 import {
   FULL_DAY_SLOT,
   activeLineDailyTarget,
   addDaysIso,
-  directManpower,
   earnedMinutes,
+  effectiveManpower,
   entryWorkingHours,
   fmtInt,
   fmtPct,
@@ -49,6 +49,7 @@ import {
 interface Props {
   data: ErpDataset;
   role: UserRole;
+  efficiencyBasis?: EfficiencyBasis;
   onAddProduction: (
     entry: Omit<HourlyProduction, 'id' | 'version'>,
     editEntryId?: string,
@@ -75,6 +76,7 @@ const SLOTS = [
 export const FloorOpsPage: React.FC<Props> = ({
   data,
   role,
+  efficiencyBasis = 'HELPER_INCLUSIVE',
   onAddProduction,
   onDeleteProduction,
   onSyncPending,
@@ -123,7 +125,7 @@ export const FloorOpsPage: React.FC<Props> = ({
       : 10;
     const isRepeat = Boolean(plan?.is_repeat_style);
     const line = data.lines.find((l) => l.id === targetLineId);
-    const lineM = line ? directManpower(line.std_operators, line.std_helpers) : 0;
+    const lineM = line ? effectiveManpower(line.std_operators, line.std_helpers, efficiencyBasis) : 0;
 
     let curvePct = 100;
     let effectiveHours = shiftHours;
@@ -287,7 +289,7 @@ export const FloorOpsPage: React.FC<Props> = ({
     selectedOrder && isSewingDonePendingShipment(selectedOrder.qty, projectedGoodTotal, orderShippedQty),
   );
 
-  const m = directManpower(operators, helpers);
+  const m = effectiveManpower(operators, helpers, efficiencyBasis);
   const rawActualHours = actualHoursInput.trim();
   const parsedActualHoursNum = rawActualHours === '' ? NaN : Number(rawActualHours);
   const actualHoursInvalid =
@@ -381,12 +383,12 @@ export const FloorOpsPage: React.FC<Props> = ({
       totalNpt += p.npt_min;
       const info = getPlanTarget(p.line_id, p.order_style_id, p.date);
       const hrs = entryWorkingHours(p.hour_slot, info.shiftHours, p.actual_hours);
-      const gr = grossAvailableMinutes(directManpower(p.operators, p.helpers), hrs);
+      const gr = grossAvailableMinutes(effectiveManpower(p.operators, p.helpers, efficiencyBasis), hrs);
       earnedSum += earnedMinutes(p.good_qty, info.smv);
       netSum += netAvailableMinutes(gr, p.npt_min);
     });
     return { totalQty, totalNpt, avgNetEff: netEfficiencyPct(earnedSum, netSum) };
-  }, [filteredLog, data.orders, data.standards, data.plans, data.shifts, data.lines, holidaySet]);
+  }, [filteredLog, data.orders, data.standards, data.plans, data.shifts, data.lines, holidaySet, efficiencyBasis]);
 
   const resetEdit = () => {
     setEditingId(null);
@@ -574,6 +576,7 @@ export const FloorOpsPage: React.FC<Props> = ({
           selectedDate={selectedDate}
           canWrite={canWrite}
           offlineMode={offlineMode}
+          efficiencyBasis={efficiencyBasis}
           getPlanTarget={getPlanTarget}
           onSaveEntry={onAddProduction}
           onBatchComplete={onRefreshLive}
@@ -1104,7 +1107,7 @@ export const FloorOpsPage: React.FC<Props> = ({
                 const ord = data.orders.find((o) => o.id === p.order_style_id);
                 const info = getPlanTarget(p.line_id, p.order_style_id, p.date);
                 const hrs = entryWorkingHours(p.hour_slot, info.shiftHours, p.actual_hours);
-                const pm = directManpower(p.operators, p.helpers);
+                const pm = effectiveManpower(p.operators, p.helpers, efficiencyBasis);
                 const pGross = grossAvailableMinutes(pm, hrs);
                 const pNet = netAvailableMinutes(pGross, p.npt_min);
                 const pEff = netEfficiencyPct(earnedMinutes(p.good_qty, info.smv), pNet);

@@ -1,15 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip } from 'recharts';
 import { Calendar, ChevronLeft, ChevronRight, Download, Factory, Printer, ShieldCheck, Target, Users } from 'lucide-react';
-import type { ErpDataset } from '../types/erp';
+import type { EfficiencyBasis, ErpDataset } from '../types/erp';
 import {
   achievementTone,
   activeLineDailyTarget,
   addDaysIso,
   alterPct,
   dhuPct,
-  directManpower,
   earnedMinutes,
+  effectiveManpower,
   entryWorkingHours,
   fmtInt,
   fmtNum,
@@ -34,7 +34,10 @@ import { StatusBadge } from '../components/StatusBadge';
 import { PastelKpiCard } from '../components/PastelKpiCard';
 import { PrintableReportModal } from '../components/PrintableReportModal';
 
-export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
+export const ReportsPage: React.FC<{ data: ErpDataset; efficiencyBasis?: EfficiencyBasis }> = ({
+  data,
+  efficiencyBasis = 'HELPER_INCLUSIVE',
+}) => {
   const [selectedDate, setSelectedDate] = useState(TODAY_ISO);
   const [paretoScope, setParetoScope] = useState<'date' | 'all'>('date');
   const [showPrintModal, setShowPrintModal] = useState(false);
@@ -78,11 +81,11 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           totalHours += hrs;
           opHours += e.operators * hrs;
           hlpHours += e.helpers * hrs;
-          gross += grossAvailableMinutes(directManpower(e.operators, e.helpers), hrs);
+          gross += grossAvailableMinutes(effectiveManpower(e.operators, e.helpers, efficiencyBasis), hrs);
         });
         const ops = totalHours > 0 ? Number((opHours / totalHours).toFixed(1)) : 0;
         const hlp = totalHours > 0 ? Number((hlpHours / totalHours).toFixed(1)) : 0;
-        const m = totalHours > 0 ? Number(directManpower(ops, hlp).toFixed(1)) : 0;
+        const m = totalHours > 0 ? Number(effectiveManpower(ops, hlp, efficiencyBasis).toFixed(1)) : 0;
         const npt = prod.reduce((s, e) => s + e.npt_min, 0);
         const net = netAvailableMinutes(gross, npt);
         const earned = prod.reduce((s, e) => s + earnedMinutes(e.good_qty, getSmv(e.order_style_id)), 0);
@@ -113,7 +116,7 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
           reject: rejectPct(rej, checked),
         };
       }),
-    [data, selectedDate],
+    [data, selectedDate, efficiencyBasis],
   );
 
   const hasAnyDailySummary = useMemo(
@@ -394,7 +397,7 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
                 }
                 const tgt = activeLineDailyTarget({
                   hasAllocation: Boolean(plan),
-                  manpower: directManpower(primaryDaily.operators, primaryDaily.helpers),
+                  manpower: effectiveManpower(primaryDaily.operators, primaryDaily.helpers, efficiencyBasis),
                   workingHours: shiftHours,
                   targetEffPct: getEff(primaryDaily.order_style_id),
                   curvePct,
@@ -455,7 +458,7 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
                         curvePct = ladder[Math.min(wd - 1, ladder.length - 1)];
                       }
                     }
-                    const manpower = directManpower(e.operators, e.helpers);
+                    const manpower = effectiveManpower(e.operators, e.helpers, efficiencyBasis);
                     const fullDayTgt = activeLineDailyTarget({
                       hasAllocation: Boolean(plan),
                       manpower,
@@ -555,6 +558,7 @@ export const ReportsPage: React.FC<{ data: ErpDataset }> = ({ data }) => {
         <PrintableReportModal
           data={data}
           reportDate={selectedDate}
+          efficiencyBasis={efficiencyBasis}
           onClose={() => setShowPrintModal(false)}
         />
       )}

@@ -11,14 +11,14 @@ import {
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
-import type { ErpDataset, HourlyProduction, WebRoute } from '../types/erp';
+import type { EfficiencyBasis, ErpDataset, HourlyProduction, WebRoute } from '../types/erp';
 import {
   achievementTone,
   addDaysIso,
   calculateRampUp,
   computeCatchUpMetrics,
-  directManpower,
   earnedMinutes,
+  effectiveManpower,
   entryWorkingHours,
   fmtInt,
   fmtNum,
@@ -42,10 +42,15 @@ import {
 
 interface Props {
   data: ErpDataset;
+  efficiencyBasis?: EfficiencyBasis;
   onNavigate?: (route: WebRoute) => void;
 }
 
-export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
+export const PlanVsActualPage: React.FC<Props> = ({
+  data,
+  efficiencyBasis = 'HELPER_INCLUSIVE',
+  onNavigate,
+}) => {
   const [asOfDate, setAsOfDate] = useState(TODAY_ISO);
   const [floorFilter, setFloorFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'AT_RISK' | 'BEHIND' | 'ON_TRACK' | 'COMPLETED'>('ALL');
@@ -66,7 +71,7 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
         const smv = std?.smv ?? 18;
         const effPct = peakPlanEffByTier(ord.complexity, smv);
         const shiftHours = shift?.net_hours ?? 10;
-        const manpower = directManpower(line.std_operators, line.std_helpers);
+        const manpower = effectiveManpower(line.std_operators, line.std_helpers, efficiencyBasis);
         const isRepeat = Boolean(plan.is_repeat_style);
         const ladder = standardPlanningLadder(smv, isRepeat);
 
@@ -140,7 +145,7 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
             else hasHourly = true;
             const hrs = entryWorkingHours(e.hour_slot, shiftHours, e.actual_hours);
             earned += earnedMinutes(e.good_qty, smv);
-            gross += grossAvailableMinutes(directManpower(e.operators, e.helpers), hrs);
+            gross += grossAvailableMinutes(effectiveManpower(e.operators, e.helpers, efficiencyBasis), hrs);
             npt += e.npt_min;
           });
 
@@ -219,7 +224,7 @@ export const PlanVsActualPage: React.FC<Props> = ({ data, onNavigate }) => {
         if (d !== 0) return d;
         return a.exFactory.localeCompare(b.exFactory);
       });
-  }, [data, asOfDate, holidaySet]);
+  }, [data, asOfDate, holidaySet, efficiencyBasis]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
