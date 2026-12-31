@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Download, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertTriangle, Calendar, Download, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { isAdminRole, type ChangeoverType, type EfficiencyBasis, type ErpDataset, type LineLoadingPlan, type UserRole } from '../types/erp';
 import {
   DEFAULT_COT_CAP_MIN,
@@ -155,7 +155,7 @@ export const LineLoadingPage: React.FC<Props> = ({
   const [lineId, setLineId] = useState(activeLines[0]?.id ?? data.lines[0]?.id ?? '');
   const [orderId, setOrderId] = useState(approvedOrders[0]?.id ?? '');
   const [shiftId, setShiftId] = useState(
-    activeShifts[1]?.id ?? activeShifts[0]?.id ?? data.shifts[1]?.id ?? data.shifts[0]?.id ?? '',
+    activeShifts[0]?.id ?? data.shifts[0]?.id ?? '',
   );
   const [startDate, setStartDate] = useState(TODAY_ISO);
   const [qty, setQty] = useState(approvedOrders[0]?.qty ?? 10000);
@@ -178,19 +178,33 @@ export const LineLoadingPage: React.FC<Props> = ({
   useEffect(() => {
     const shiftPool = activeShifts.length > 0 ? activeShifts : data.shifts;
     if (shiftPool.length > 0 && !data.shifts.some((s) => s.id === shiftId)) {
-      setShiftId(shiftPool[1]?.id ?? shiftPool[0].id);
+      setShiftId(shiftPool[0].id);
     }
   }, [activeShifts, data.shifts, shiftId]);
 
-  // Keep selected orderId valid as approved styles change or when routed from Orders page
+  const pickFirstFreeLineId = (targetStartIso: string) => {
+    const linePool = activeLines.length > 0 ? activeLines : data.lines;
+    const freeLine = linePool.find(
+      (l) => !data.plans.some((p) => p.line_id === l.id && p.projected_end >= targetStartIso),
+    );
+    return freeLine?.id ?? linePool[0]?.id ?? '';
+  };
+
+  // Keep selected orderId valid as approved styles change or when routed from Orders/Capacity page
   useEffect(() => {
     if (preselectedOrderId) {
       const target = approvedOrders.find((o) => o.id === preselectedOrderId);
       if (target) {
         const alloc = getOrderAllocationSummary(target.id, target.qty, data.plans, data.lines, data.production);
+        setEditingPlanId(null);
         setOrderId(target.id);
+        setLineId(pickFirstFreeLineId(TODAY_ISO));
+        setStartDate(TODAY_ISO);
         setQty(alloc.remainingQty > 0 ? alloc.remainingQty : target.qty);
+        setPrevBalanceQty(0);
+        setWipAutoSourceLabel(null);
         setAllowOverAllocation(false);
+        setAllowOverlap(false);
         setShowModal(true);
       }
       onClearPreselect?.();
@@ -214,6 +228,20 @@ export const LineLoadingPage: React.FC<Props> = ({
     () => (editingPlanId ? data.plans.filter((p) => p.id !== editingPlanId) : data.plans),
     [data.plans, editingPlanId],
   );
+
+  // Latest active end date per line (on or after planned start date) for Free / Busy badges
+  const lineBusyUntilById = useMemo(() => {
+    const map = new Map<string, string>();
+    plansExcludingEditing.forEach((p) => {
+      if (p.projected_end >= startDate) {
+        const existing = map.get(p.line_id);
+        if (!existing || p.projected_end > existing) {
+          map.set(p.line_id, p.projected_end);
+        }
+      }
+    });
+    return map;
+  }, [plansExcludingEditing, startDate]);
 
   const selectedAlloc = useMemo(
     () =>
@@ -275,11 +303,17 @@ export const LineLoadingPage: React.FC<Props> = ({
           )
         : 800;
 
+    const dailyOutput = avgLoggedDaily > 0 ? avgLoggedDaily : Math.max(1, peakTarget);
+    const isUnstartedOverlap = totalLogged === 0 && prevPlan.projected_end >= startDate;
+
     return {
       styleId: prevOrd?.style_id ?? 'Prev Style',
+      projectedEnd: prevPlan.projected_end,
       balanceQty,
-      dailyOutput: avgLoggedDaily > 0 ? avgLoggedDaily : Math.max(1, peakTarget),
+      dailyOutput,
+      balancePct: Math.round((balanceQty / dailyOutput) * 100),
       fromLogs: avgLoggedDaily > 0,
+      isUnstartedOverlap,
     };
   }, [plansExcludingEditing, lineId, startDate, data.orders, data.lines, data.shifts, data.standards, data.production, efficiencyBasis]);
 
@@ -306,7 +340,11 @@ export const LineLoadingPage: React.FC<Props> = ({
   const activeSmv = selectedStd?.smv ?? 18;
   const peakEff = peakPlanEffByTier(selectedOrder?.complexity, activeSmv);
   const activeLadder = standardPlanningLadder(activeSmv, effectiveRepeat);
-  const feedingMin = Math.round(lineFeedingTimeMinutes(activeSmv, changeoverType === 'EASY_TO_CRITICAL', cotCapMin));
+  const rawStdFeedMin = Math.round(activeSmv * 20);
+  const rawCritFeedMin = Math.round(activeSmv * 24);
+  const stdFeedMin = Math.round(lineFeedingTimeMinutes(activeSmv, false, cotCapMin));
+  const critFeedMin = Math.round(lineFeedingTimeMinutes(activeSmv, true, cotCapMin));
+  const feedingMin = changeoverType === 'EASY_TO_CRITICAL' ? critFeedMin : stdFeedMin;
 
   const firstDayInfo = useMemo(
     () =>
@@ -366,10 +404,44 @@ export const LineLoadingPage: React.FC<Props> = ({
     );
   }, [data.plans, lineId, firstDayInfo.effectiveStartIso, previewRamp, editingPlanId]);
 
+  const nextFreeStartAfterConflicts = useMemo(() => {
+    if (overlappingPlans.length === 0) return null;
+    const latestEnd = overlappingPlans.reduce(
+      (max, p) => (p.projected_end > max ? p.projected_end : max),
+      overlappingPlans[0].projected_end,
+    );
+    let candidate = addDaysIso(latestEnd, 1);
+    let guard = 0;
+    while (!isWorkingDayIso(candidate, holidaySet) && guard < 30) {
+      candidate = addDaysIso(candidate, 1);
+      guard++;
+    }
+    return { latestEnd, nextDate: candidate };
+  }, [overlappingPlans, holidaySet]);
+
+  const submitDisableReason = useMemo(() => {
+    if (approvedOrders.length === 0) return 'Approve at least one style SMV in IE Standards first.';
+    if (preProdBlockers?.isBlocked) return 'Resolve Pre-Production Risk / T&A blockers first.';
+    if (willOverAllocate && !allowOverAllocation) return 'Qty exceeds PO balance — adjust qty or allow over-allocation.';
+    if (overlappingPlans.length > 0 && !allowOverlap) {
+      return `Line ${selectedLine?.code ?? ''} is busy — pick a free line, move start date, or allow overlap.`;
+    }
+    return null;
+  }, [
+    approvedOrders.length,
+    preProdBlockers?.isBlocked,
+    willOverAllocate,
+    allowOverAllocation,
+    overlappingPlans.length,
+    allowOverlap,
+    selectedLine?.code,
+  ]);
+
   const openNewPlanModal = () => {
     setEditingPlanId(null);
     setAllowOverAllocation(false);
     setAllowOverlap(false);
+    setLineId(pickFirstFreeLineId(TODAY_ISO));
     if (approvedOrders[0]) {
       const alloc = getOrderAllocationSummary(
         approvedOrders[0].id,
@@ -382,6 +454,7 @@ export const LineLoadingPage: React.FC<Props> = ({
       setQty(alloc.remainingQty > 0 ? alloc.remainingQty : approvedOrders[0].qty);
     }
     setStartDate(TODAY_ISO);
+    setPrevBalanceQty(0);
     setIsRepeatStyle(false);
     setChangeoverType('STANDARD');
     setWipAutoSourceLabel(null);
@@ -771,293 +844,365 @@ export const LineLoadingPage: React.FC<Props> = ({
       {/* Allocate / Edit Modal with Production & Planning Dept Standards */}
       {showModal && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/50 p-4">
-          <form onSubmit={handleAllocate} className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
-            <h3 className="text-base font-bold text-slate-900">
-              {editingPlanId ? 'Edit Line Loading Plan' : 'Allocate Approved Style (Planning SOP Engine)'}
-            </h3>
-
-            {selectedShift && selectedShift.net_hours > 10 && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-                <strong>Compliance Warning:</strong> {selectedShift.net_hours}h/day exceeds Bangladesh Labour Act standard 10h/day (8h base + 2h OT).
+          <form
+            onSubmit={handleAllocate}
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl"
+          >
+            {/* Sticky Header */}
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {editingPlanId ? 'Edit Line Loading Plan' : 'Allocate Approved Style (Planning SOP Engine)'}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Factory COT cap: {cotCapMin} min · Default shift synced with Capacity Planner
+                </p>
               </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
-              <label className="block">
-                <span className="font-semibold text-slate-700">Sewing Line</span>
-                <select value={lineId} onChange={(e) => setLineId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
-                  {data.lines
-                    .filter((l) => l.active || l.id === lineId)
-                    .map((l) => (
-                      <option key={l.id} value={l.id}>
-                        Line {l.code} ({directManpower(l.std_operators, l.std_helpers)}M){!l.active ? ' [Inactive]' : ''}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <label className="block">
-                <span className="font-semibold text-slate-700">Approved Style</span>
-                <select
-                  value={orderId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    setOrderId(nextId);
-                    setAllowOverAllocation(false);
-                    const ord = approvedOrders.find((o) => o.id === nextId);
-                    if (ord) {
-                      const alloc = getOrderAllocationSummary(ord.id, ord.qty, data.plans, data.lines, data.production);
-                      setQty(alloc.remainingQty > 0 ? alloc.remainingQty : ord.qty);
-                    }
-                  }}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
-                >
-                  {approvedOrders.map((o) => {
-                    const alloc = getOrderAllocationSummary(o.id, o.qty, data.plans, data.lines, data.production);
-                    return (
-                      <option key={o.id} value={o.id}>
-                        {o.style_id} ({o.po_no}) — {fmtInt(Math.max(0, alloc.remainingQty))} left
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
-              <label className="block sm:col-span-2">
-                <span className="font-semibold text-slate-700">Shift</span>
-                <select value={shiftId} onChange={(e) => setShiftId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
-                  {data.shifts
-                    .filter((s) => s.active || s.id === shiftId)
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.net_hours}h net, {s.break_min}m break){!s.active ? ' [Inactive]' : ''}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <label className="block">
-                <span className="font-semibold text-slate-700">Planned Start Date</span>
-                <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" required />
-              </label>
-              <label className="block">
-                <span className="font-semibold text-slate-700">Order Qty (pcs)</span>
-                <input type="number" min={1} value={qty} onChange={(e) => setQty(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" required />
-              </label>
-
-              {/* Auto 75% WIP First-Day Rule pull & inputs */}
-              <div className="rounded-xl border border-teal-100 bg-teal-50/50 p-3 sm:col-span-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-[11px] text-teal-900">
-                    <strong>75% WIP First-Day Rule:</strong>{' '}
-                    {autoPrevWip ? (
-                      <span>
-                        Prev on Line {selectedLine?.code}: <strong>{autoPrevWip.styleId}</strong> · bal{' '}
-                        <strong className="tnum">{fmtInt(autoPrevWip.balanceQty)}</strong> /{' '}
-                        <strong className="tnum">{fmtInt(autoPrevWip.dailyOutput)}</strong>/d
-                        {wipAutoSourceLabel && <span className="ml-1 text-teal-700">✓ Applied</span>}
-                      </span>
-                    ) : (
-                      <span className="text-slate-600">No earlier active plan found on this line.</span>
-                    )}
-                  </div>
-                  {autoPrevWip && (
-                    <button
-                      type="button"
-                      onClick={applyAutoWip}
-                      className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-teal-300 bg-white px-2.5 text-[10px] font-bold text-teal-800 hover:bg-teal-50"
-                    >
-                      <RefreshCw className="h-3 w-3" /> Pull Auto WIP
-                    </button>
-                  )}
-                </div>
-                <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="font-semibold text-slate-700">Prev. Order WIP Balance</span>
-                    <input
-                      type="number"
-                      min={0}
-                      value={prevBalanceQty}
-                      onChange={(e) => {
-                        setPrevBalanceQty(Number(e.target.value));
-                        setWipAutoSourceLabel(null);
-                      }}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="font-semibold text-slate-700">Prev. Order Daily Output</span>
-                    <input
-                      type="number"
-                      min={1}
-                      value={prevDailyOutput}
-                      onChange={(e) => {
-                        setPrevDailyOutput(Number(e.target.value));
-                        setWipAutoSourceLabel(null);
-                      }}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <label className="flex cursor-pointer items-center gap-2 pt-1 font-semibold text-slate-700 sm:col-span-2">
-                <input type="checkbox" checked={effectiveRepeat} onChange={(e) => setIsRepeatStyle(e.target.checked)} className="h-4 w-4 accent-[#087F8C]" />
-                Repeat Style on same line within 6 weeks {autoRepeatDetected && <span className="text-teal-700">(Auto-detected!)</span>}
-              </label>
-
-              <label className="block sm:col-span-2">
-                <span className="font-semibold text-slate-700">Changeover Complexity (Feeding Time)</span>
-                <select value={changeoverType} onChange={(e) => setChangeoverType(e.target.value as ChangeoverType)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2">
-                  <option value="STANDARD">Standard Changeover — SMV × 20 ({Math.round(activeSmv * 20)} min)</option>
-                  <option value="EASY_TO_CRITICAL">Easy → Critical (+20% setup) — SMV × 24 ({Math.round(activeSmv * 24)} min)</option>
-                </select>
-              </label>
-            </div>
-
-            {/* Remaining Qty / Over-Allocation Guard */}
-            {selectedAlloc && selectedOrder && (
-              <div className={`rounded-xl border p-3 text-[11px] ${willOverAllocate ? 'border-red-200 bg-red-50 text-red-900' : 'border-slate-200 bg-slate-50 text-slate-700'}`}>
-                <div className="flex flex-wrap justify-between gap-2 font-semibold">
-                  <span>Order Qty: {fmtInt(selectedOrder.qty)} pcs</span>
-                  <span>Allocated: {fmtInt(selectedAlloc.allocatedQty)} pcs</span>
-                  <span className={selectedAlloc.remainingQty <= 0 ? 'text-amber-700' : 'text-emerald-700'}>
-                    Remaining: {fmtInt(Math.max(0, selectedAlloc.remainingQty))} pcs
-                  </span>
-                </div>
-                {willOverAllocate && (
-                  <label className="mt-2 flex cursor-pointer items-center gap-2 font-semibold text-red-800">
-                    <input
-                      type="checkbox"
-                      checked={allowOverAllocation}
-                      onChange={(e) => setAllowOverAllocation(e.target.checked)}
-                      className="h-4 w-4 accent-red-600"
-                    />
-                    Qty exceeds remaining PO balance by {fmtInt(qty - Math.max(0, selectedAlloc.remainingQty))} pcs — allow intentional buffer / over-allocation
-                  </label>
-                )}
-              </div>
-            )}
-
-            {/* Line Date Overlap Conflict Guard */}
-            {overlappingPlans.length > 0 && (
-              <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-[11px] text-amber-950">
-                <div className="font-bold">
-                  Line Schedule Conflict on Line {selectedLine?.code}:
-                </div>
-                <div className="mt-1 space-y-0.5">
-                  {overlappingPlans.map((op) => {
-                    const confOrd = data.orders.find((o) => o.id === op.order_style_id);
-                    return (
-                      <div key={op.id}>
-                        • <strong>{confOrd?.style_id ?? 'Style'}</strong> ({op.start_date} → {op.projected_end})
-                      </div>
-                    );
-                  })}
-                </div>
-                <label className="mt-2 flex cursor-pointer items-center gap-2 font-semibold text-amber-900">
-                  <input
-                    type="checkbox"
-                    checked={allowOverlap}
-                    onChange={(e) => setAllowOverlap(e.target.checked)}
-                    className="h-4 w-4 accent-amber-600"
-                  />
-                  Allow parallel overlap on this line
-                </label>
-              </div>
-            )}
-
-            {/* Pre-Production Risk & Delayed T&A Hard Gate */}
-            {preProdBlockers?.isBlocked && (
-              <div className="rounded-xl border border-red-300 bg-red-50 p-3 text-[11px] text-red-950">
-                <div className="flex items-center gap-1.5 font-bold text-red-800">
-                  <AlertTriangle className="h-4 w-4 shrink-0" />
-                  Line Allocation Blocked — Pre-Production Gates Unresolved
-                </div>
-                {preProdBlockers.riskGates.length > 0 && (
-                  <div className="mt-1">
-                    <strong>Red Risk Gates:</strong> {preProdBlockers.riskGates.join(', ')}
-                  </div>
-                )}
-                {preProdBlockers.delayedMilestones.length > 0 && (
-                  <div className="mt-0.5">
-                    <strong>Delayed T&amp;A Milestones:</strong> {preProdBlockers.delayedMilestones.join(', ')}
-                  </div>
-                )}
-                <div className="mt-1 text-[10px] font-medium text-red-700">
-                  Resolve all RISK items and DELAYED milestones in <strong>Planning SOPs</strong> before loading this style onto a sewing line.
-                </div>
-              </div>
-            )}
-
-            {/* Live SOP Engine Summary */}
-            <div className="rounded-xl bg-[#162238] p-3.5 text-[11px] text-slate-200">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span>Peak Plan Eff (SMV {activeSmv}m): <strong className="text-cyan-300">{peakEff}%</strong></span>
-                <span>Ladder: <strong className="text-cyan-300">[{activeLadder.join('/')}]%</strong></span>
-                <span>Feeding: <strong className="text-amber-300">{feedingMin} min</strong></span>
-              </div>
-              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-1.5">
-                <span>
-                  True Utilization vs Ex-F ({selectedOrder?.ex_factory ?? '—'}):{' '}
-                  <strong className={previewUtil > 100 ? 'text-red-300' : 'text-emerald-300'}>
-                    {fmtPct(previewUtil)}
-                  </strong>
-                </span>
-                {capacityBeforeExFactory > 0 && (
-                  <span className="text-[10px] text-slate-300">
-                    Req {fmtInt(requiredMinutes(qty, activeSmv))}m / Cap {fmtInt(capacityBeforeExFactory)}m
-                  </span>
-                )}
-              </div>
-              <div className="mt-1.5 border-t border-white/10 pt-1.5">
-                {firstDayInfo.shiftedToNextDay ? (
-                  <span className="text-amber-300">
-                    <strong>75% WIP Rule Triggered:</strong> Day 1 shifted from {startDate} → <strong>{firstDayInfo.effectiveStartIso}</strong>
-                  </span>
-                ) : (
-                  <span>Effective Day 1: <strong>{firstDayInfo.effectiveStartIso}</strong></span>
-                )}
-                {previewRamp && (
-                  <span className="ml-2 text-emerald-300">
-                    · {previewRamp.workingDaysRequired} wd (Ends {previewRamp.projectedEndDate}, Day 1: {fmtInt(previewRamp.schedule[0]?.plannedPcs ?? 0)} pcs
-                    {feedingMin > 0 ? ` · net ${fmtNum((previewRamp.schedule[0]?.availableMin ?? 0) / 60, 1)}h after ${feedingMin}m COT` : ''})
-                  </span>
-                )}
-              </div>
-              <div className="mt-1 text-[10px] text-slate-300">
-                Order Status will auto-update to{' '}
-                <strong className="text-emerald-300">
-                  {selectedOrder && canOrderBeCompleted(selectedOrder.qty, selectedShippedQty)
-                    ? 'Completed'
-                    : (selectedAlloc?.producedQty ?? 0) > 0
-                      ? 'Running'
-                      : 'Planned'}
-                </strong>{' '}
-                on save.
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => {
                   setEditingPlanId(null);
                   setShowModal(false);
                 }}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+                aria-label="Close modal"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
               >
-                Cancel
+                <X className="h-4 w-4" />
               </button>
-              <button
-                type="submit"
-                disabled={
-                  approvedOrders.length === 0 ||
-                  Boolean(preProdBlockers?.isBlocked) ||
-                  (willOverAllocate && !allowOverAllocation) ||
-                  (overlappingPlans.length > 0 && !allowOverlap)
-                }
-                className="rounded-lg bg-[#087F8C] px-4 py-2 text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {editingPlanId ? 'Update Plan' : 'Create Plan'}
-              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="flex-1 space-y-3.5 overflow-y-auto px-6 py-4">
+              {selectedShift && selectedShift.net_hours > 10 && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                  <strong>Compliance Warning:</strong> {selectedShift.net_hours}h/day exceeds Bangladesh Labour Act standard 10h/day (8h base + 2h OT).
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+                <label className="block">
+                  <span className="font-semibold text-slate-700">Sewing Line</span>
+                  <select
+                    value={lineId}
+                    onChange={(e) => {
+                      setLineId(e.target.value);
+                      setAllowOverlap(false);
+                      setPrevBalanceQty(0);
+                      setWipAutoSourceLabel(null);
+                    }}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
+                  >
+                    {data.lines
+                      .filter((l) => l.active || l.id === lineId)
+                      .map((l) => {
+                        const busyUntil = lineBusyUntilById.get(l.id);
+                        return (
+                          <option key={l.id} value={l.id}>
+                            Line {l.code} ({directManpower(l.std_operators, l.std_helpers)}M)
+                            {!l.active ? ' [Inactive]' : busyUntil ? ` — Busy until ${busyUntil}` : ' — Free'}
+                          </option>
+                        );
+                      })}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-slate-700">Approved Style</span>
+                  <select
+                    value={orderId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setOrderId(nextId);
+                      setAllowOverAllocation(false);
+                      const ord = approvedOrders.find((o) => o.id === nextId);
+                      if (ord) {
+                        const alloc = getOrderAllocationSummary(ord.id, ord.qty, data.plans, data.lines, data.production);
+                        setQty(alloc.remainingQty > 0 ? alloc.remainingQty : ord.qty);
+                      }
+                    }}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
+                  >
+                    {approvedOrders.map((o) => {
+                      const alloc = getOrderAllocationSummary(o.id, o.qty, data.plans, data.lines, data.production);
+                      return (
+                        <option key={o.id} value={o.id}>
+                          {o.style_id} ({o.po_no}) — {fmtInt(Math.max(0, alloc.remainingQty))} left
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+                <label className="block sm:col-span-2">
+                  <span className="font-semibold text-slate-700">Shift</span>
+                  <select value={shiftId} onChange={(e) => setShiftId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2">
+                    {data.shifts
+                      .filter((s) => s.active || s.id === shiftId)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.net_hours}h net, {s.break_min}m break){!s.active ? ' [Inactive]' : ''}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-slate-700">Planned Start Date</span>
+                  <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" required />
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-slate-700">Order Qty (pcs)</span>
+                  <input type="number" min={1} value={qty} onChange={(e) => setQty(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" required />
+                </label>
+
+                {/* Auto 75% WIP First-Day Rule pull & inputs */}
+                <div className="rounded-xl border border-teal-100 bg-teal-50/50 p-3 sm:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] text-teal-900">
+                      <strong>75% WIP First-Day Rule:</strong>{' '}
+                      {autoPrevWip ? (
+                        autoPrevWip.isUnstartedOverlap ? (
+                          <span className="text-amber-900">
+                            <strong>{autoPrevWip.styleId}</strong> on Line {selectedLine?.code} has not started yet (ends {autoPrevWip.projectedEnd}). Pick a free line or start after {autoPrevWip.projectedEnd} instead of pulling WIP.
+                          </span>
+                        ) : (
+                          <span>
+                            Prev on Line {selectedLine?.code}: <strong>{autoPrevWip.styleId}</strong> · bal{' '}
+                            <strong className="tnum">{fmtInt(autoPrevWip.balanceQty)}</strong> /{' '}
+                            <strong className="tnum">{fmtInt(autoPrevWip.dailyOutput)}</strong>/d ({autoPrevWip.balancePct}%)
+                            {wipAutoSourceLabel && <span className="ml-1 text-teal-700">✓ Applied</span>}
+                          </span>
+                        )
+                      ) : (
+                        <span className="text-slate-600">No earlier active plan on Line {selectedLine?.code} — clear to start Day 1.</span>
+                      )}
+                    </div>
+                    {autoPrevWip && !autoPrevWip.isUnstartedOverlap && (
+                      <button
+                        type="button"
+                        onClick={applyAutoWip}
+                        className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-teal-300 bg-white px-2.5 text-[10px] font-bold text-teal-800 hover:bg-teal-50"
+                      >
+                        <RefreshCw className="h-3 w-3" /> Pull Auto WIP
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label className="block">
+                      <span className="font-semibold text-slate-700">Prev. Order WIP Balance</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={prevBalanceQty}
+                        onChange={(e) => {
+                          setPrevBalanceQty(Number(e.target.value));
+                          setWipAutoSourceLabel(null);
+                        }}
+                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="font-semibold text-slate-700">Prev. Order Daily Output</span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={prevDailyOutput}
+                        onChange={(e) => {
+                          setPrevDailyOutput(Number(e.target.value));
+                          setWipAutoSourceLabel(null);
+                        }}
+                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <label className="flex cursor-pointer items-center gap-2 pt-0.5 font-semibold text-slate-700 sm:col-span-2">
+                  <input type="checkbox" checked={effectiveRepeat} onChange={(e) => setIsRepeatStyle(e.target.checked)} className="h-4 w-4 accent-[#087F8C]" />
+                  Repeat Style on same line within 6 weeks {autoRepeatDetected && <span className="text-teal-700">(Auto-detected!)</span>}
+                </label>
+
+                <label className="block sm:col-span-2">
+                  <span className="font-semibold text-slate-700">Changeover Complexity (Feeding Time)</span>
+                  <select value={changeoverType} onChange={(e) => setChangeoverType(e.target.value as ChangeoverType)} className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2">
+                    <option value="STANDARD">
+                      Standard Changeover — {stdFeedMin} min{stdFeedMin < rawStdFeedMin ? ` (capped from SMV×20 = ${rawStdFeedMin}m)` : ' (SMV × 20)'}
+                    </option>
+                    <option value="EASY_TO_CRITICAL">
+                      Easy → Critical (+20% setup) — {critFeedMin} min{critFeedMin < rawCritFeedMin ? ` (capped from SMV×24 = ${rawCritFeedMin}m)` : ' (SMV × 24)'}
+                    </option>
+                  </select>
+                </label>
+              </div>
+
+              {/* Remaining Qty / Over-Allocation Guard */}
+              {selectedAlloc && selectedOrder && (
+                <div className={`rounded-xl border p-3 text-[11px] ${willOverAllocate ? 'border-red-200 bg-red-50 text-red-900' : 'border-slate-200 bg-slate-50 text-slate-700'}`}>
+                  <div className="flex flex-wrap justify-between gap-2 font-semibold">
+                    <span>Order Qty: {fmtInt(selectedOrder.qty)} pcs</span>
+                    <span>Allocated: {fmtInt(selectedAlloc.allocatedQty)} pcs</span>
+                    <span className={selectedAlloc.remainingQty <= 0 ? 'text-amber-700' : 'text-emerald-700'}>
+                      Remaining: {fmtInt(Math.max(0, selectedAlloc.remainingQty))} pcs
+                    </span>
+                  </div>
+                  {willOverAllocate && (
+                    <label className="mt-2 flex cursor-pointer items-center gap-2 font-semibold text-red-800">
+                      <input
+                        type="checkbox"
+                        checked={allowOverAllocation}
+                        onChange={(e) => setAllowOverAllocation(e.target.checked)}
+                        className="h-4 w-4 accent-red-600"
+                      />
+                      Qty exceeds remaining PO balance by {fmtInt(qty - Math.max(0, selectedAlloc.remainingQty))} pcs — allow intentional buffer / over-allocation
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {/* Line Date Overlap Conflict Guard */}
+              {overlappingPlans.length > 0 && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-[11px] text-amber-950">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold">
+                      Line Schedule Conflict on Line {selectedLine?.code}:
+                    </div>
+                    {nextFreeStartAfterConflicts && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStartDate(nextFreeStartAfterConflicts.nextDate);
+                          setAllowOverlap(false);
+                          setPrevBalanceQty(0);
+                          setWipAutoSourceLabel(null);
+                        }}
+                        className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
+                      >
+                        <Calendar className="h-3 w-3" /> Start After {nextFreeStartAfterConflicts.latestEnd} ({nextFreeStartAfterConflicts.nextDate})
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-1 space-y-0.5">
+                    {overlappingPlans.map((op) => {
+                      const confOrd = data.orders.find((o) => o.id === op.order_style_id);
+                      return (
+                        <div key={op.id}>
+                          • <strong>{confOrd?.style_id ?? 'Style'}</strong> ({op.start_date} → {op.projected_end})
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <label className="mt-2 flex cursor-pointer items-center gap-2 font-semibold text-amber-900">
+                    <input
+                      type="checkbox"
+                      checked={allowOverlap}
+                      onChange={(e) => setAllowOverlap(e.target.checked)}
+                      className="h-4 w-4 accent-amber-600"
+                    />
+                    Allow parallel overlap on this line
+                  </label>
+                </div>
+              )}
+
+              {/* Pre-Production Risk & Delayed T&A Hard Gate */}
+              {preProdBlockers?.isBlocked && (
+                <div className="rounded-xl border border-red-300 bg-red-50 p-3 text-[11px] text-red-950">
+                  <div className="flex items-center gap-1.5 font-bold text-red-800">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    Line Allocation Blocked — Pre-Production Gates Unresolved
+                  </div>
+                  {preProdBlockers.riskGates.length > 0 && (
+                    <div className="mt-1">
+                      <strong>Red Risk Gates:</strong> {preProdBlockers.riskGates.join(', ')}
+                    </div>
+                  )}
+                  {preProdBlockers.delayedMilestones.length > 0 && (
+                    <div className="mt-0.5">
+                      <strong>Delayed T&amp;A Milestones:</strong> {preProdBlockers.delayedMilestones.join(', ')}
+                    </div>
+                  )}
+                  <div className="mt-1 text-[10px] font-medium text-red-700">
+                    Resolve all RISK items and DELAYED milestones in <strong>Risk, T&amp;A &amp; Samples</strong> before loading this style onto a sewing line.
+                  </div>
+                </div>
+              )}
+
+              {/* Live SOP Engine Summary */}
+              <div className="rounded-xl bg-[#162238] p-3.5 text-[11px] text-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>Peak Plan Eff (SMV {activeSmv}m): <strong className="text-cyan-300">{peakEff}%</strong></span>
+                  <span>Ladder: <strong className="text-cyan-300">[{activeLadder.join('/')}]%</strong></span>
+                  <span>Feeding: <strong className="text-amber-300">{feedingMin} min</strong></span>
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-1.5">
+                  <span>
+                    True Utilization vs Ex-F ({selectedOrder?.ex_factory ?? '—'}):{' '}
+                    <strong className={previewUtil > 100 ? 'text-red-300' : 'text-emerald-300'}>
+                      {fmtPct(previewUtil)}
+                    </strong>
+                  </span>
+                  {capacityBeforeExFactory > 0 && (
+                    <span className="text-[10px] text-slate-300">
+                      Req {fmtInt(requiredMinutes(qty, activeSmv))}m / Cap {fmtInt(capacityBeforeExFactory)}m
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1.5 border-t border-white/10 pt-1.5">
+                  {firstDayInfo.shiftedToNextDay ? (
+                    <span className="text-amber-300">
+                      <strong>75% WIP Rule Triggered:</strong> Day 1 shifted from {startDate} → <strong>{firstDayInfo.effectiveStartIso}</strong>
+                    </span>
+                  ) : (
+                    <span>Effective Day 1: <strong>{firstDayInfo.effectiveStartIso}</strong></span>
+                  )}
+                  {previewRamp && (
+                    <span className="ml-2 text-emerald-300">
+                      · {previewRamp.workingDaysRequired} wd (Ends {previewRamp.projectedEndDate}, Day 1: {fmtInt(previewRamp.schedule[0]?.plannedPcs ?? 0)} pcs
+                      {feedingMin > 0 ? ` · net ${fmtNum((previewRamp.schedule[0]?.availableMin ?? 0) / 60, 1)}h after ${feedingMin}m COT` : ''})
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1 text-[10px] text-slate-300">
+                  Order Status will auto-update to{' '}
+                  <strong className="text-emerald-300">
+                    {selectedOrder && canOrderBeCompleted(selectedOrder.qty, selectedShippedQty)
+                      ? 'Completed'
+                      : (selectedAlloc?.producedQty ?? 0) > 0
+                        ? 'Running'
+                        : 'Planned'}
+                  </strong>{' '}
+                  on save.
+                </div>
+              </div>
+            </div>
+
+            {/* Sticky Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/80 px-6 py-3.5">
+              <div className="text-[11px] font-medium text-amber-800">
+                {submitDisableReason ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    {submitDisableReason}
+                  </span>
+                ) : (
+                  <span className="text-emerald-700">Ready to save plan.</span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingPlanId(null);
+                    setShowModal(false);
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={Boolean(submitDisableReason)}
+                  className="rounded-lg bg-[#087F8C] px-4 py-2 text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {editingPlanId ? 'Update Plan' : 'Create Plan'}
+                </button>
+              </div>
             </div>
           </form>
         </div>
