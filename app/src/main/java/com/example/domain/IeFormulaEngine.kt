@@ -496,7 +496,7 @@ object IeFormulaEngine {
         val excessCutQty = if (orderQty > 0) (cutQty - orderQty).coerceAtLeast(0) else 0
         val rejectPctOfCut = if (cutQty > 0) (safeReject.toDouble() / cutQty.toDouble()) * 100.0 else 0.0
         val netSellable = (cutQty - safeReject).coerceAtLeast(0)
-        val shortfallRisk = orderQty > 0 && cutQty > 0 && netSellable < orderQty
+        val shortfallRisk = orderQty > 0 && cutQty >= orderQty && netSellable < orderQty
         val shortfallQty = if (shortfallRisk) orderQty - netSellable else 0
         val overflow = cutToInput < 0 || sewingWip < 0 || finishingWip < 0 || packingWip < 0 || readyToShip < 0
         return WipBalances(

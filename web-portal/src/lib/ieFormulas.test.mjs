@@ -566,7 +566,7 @@ test('Gap 5: Cut-to-Ship %, Excess Cut >105% warning, and QC Reject shortfall im
     const excessCutQty = orderQty > 0 ? Math.max(0, Math.round(cut - orderQty)) : 0;
     const rejectPctOfCut = cut > 0 ? (rejectQty / cut) * 100 : 0;
     const netSellableAfterReject = Math.max(0, cut - rejectQty);
-    const effectiveShortfallRisk = orderQty > 0 && cut > 0 && netSellableAfterReject < orderQty;
+    const effectiveShortfallRisk = orderQty > 0 && cut >= orderQty && netSellableAfterReject < orderQty;
     const shortfallRiskQty = effectiveShortfallRisk ? orderQty - netSellableAfterReject : 0;
     return { cutPct, cutToShipPct, cutToShipLossQty, isExcessCut, excessCutQty, rejectPctOfCut, netSellableAfterReject, effectiveShortfallRisk, shortfallRiskQty };
   };
@@ -592,5 +592,13 @@ test('Gap 5: Cut-to-Ship %, Excess Cut >105% warning, and QC Reject shortfall im
   assert.equal(shortfall.netSellableAfterReject, 985);
   assert.ok(Math.abs(shortfall.cutToShipPct - 95.631) < 0.01);
   assert.ok(Math.abs(shortfall.rejectPctOfCut - 4.369) < 0.01);
+
+  // 4. Partial daily cutting (e.g., 2,000 / 10,000) must NOT trigger false shortfall risk
+  const partial = computeGap5({ orderQty: 10000, cut: 2000, shipment: 0, rejectQty: 0 });
+  assert.equal(partial.effectiveShortfallRisk, false);
+  assert.equal(partial.shortfallRiskQty, 0);
+  const partialWithRej = computeGap5({ orderQty: 10000, cut: 2000, shipment: 0, rejectQty: 25 });
+  assert.equal(partialWithRej.effectiveShortfallRisk, false);
+  assert.equal(partialWithRej.shortfallRiskQty, 0);
 });
 

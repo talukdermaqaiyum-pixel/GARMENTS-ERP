@@ -781,7 +781,9 @@ export const WipPipelinePage: React.FC<Props> = ({
                               ? `Short -${fmtInt(b.shortfallRiskQty)} (${fmtInt(b.rejectQty)} rej)`
                               : b.rejectQty > 0
                                 ? `Rej ${fmtInt(b.rejectQty)} (${fmtPct(b.rejectPctOfCut, 1)})`
-                                : 'No rej'}
+                                : r.cut > 0 && r.cut < r.ord.qty
+                                  ? `To cut ${fmtInt(r.ord.qty - r.cut)}`
+                                  : 'No rej'}
                           </div>
                         </td>
                         <td className="tnum px-3 py-3 text-right font-semibold text-amber-700">

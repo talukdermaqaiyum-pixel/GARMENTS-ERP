@@ -751,7 +751,7 @@ export function computeWipBalances(params: {
   const excessCutQty = orderQty > 0 ? Math.max(0, Math.round(cut - orderQty)) : 0;
   const rejectPctOfCut = cut > 0 ? (rejectQty / cut) * 100 : 0;
   const netSellableAfterReject = Math.max(0, cut - rejectQty);
-  const effectiveShortfallRisk = orderQty > 0 && cut > 0 && netSellableAfterReject < orderQty;
+  const effectiveShortfallRisk = orderQty > 0 && cut >= orderQty && netSellableAfterReject < orderQty;
   const shortfallRiskQty = effectiveShortfallRisk ? orderQty - netSellableAfterReject : 0;
   return {
     cuttingWip,

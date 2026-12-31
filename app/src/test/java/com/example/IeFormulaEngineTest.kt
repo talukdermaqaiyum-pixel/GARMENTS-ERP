@@ -719,6 +719,21 @@ class IeFormulaEngineTest {
         assertEquals(985, shortfall.netSellableAfterReject)
         assertEquals(95.63, shortfall.cutToShipPct, 0.01)
         assertEquals(4.37, shortfall.rejectPctOfCut, 0.01)
+
+        // 4. Partial daily cutting (2,000 / 10,000) must NOT trigger false shortfall risk
+        val partial = IeFormulaEngine.computeWipBalances(
+            orderQty = 10_000, cutQty = 2_000, inputQty = 1_500, sewQty = 0,
+            finishQty = 0, packQty = 0, shipQty = 0, rejectQty = 0,
+        )
+        assertFalse(partial.effectiveShortfallRisk)
+        assertEquals(0, partial.shortfallRiskQty)
+
+        val partialWithRej = IeFormulaEngine.computeWipBalances(
+            orderQty = 10_000, cutQty = 2_000, inputQty = 1_500, sewQty = 0,
+            finishQty = 0, packQty = 0, shipQty = 0, rejectQty = 25,
+        )
+        assertFalse(partialWithRej.effectiveShortfallRisk)
+        assertEquals(0, partialWithRej.shortfallRiskQty)
     }
 
     @Test
