@@ -129,12 +129,13 @@ export const FloorOpsPage: React.FC<Props> = ({
 
     let curvePct = 100;
     let effectiveHours = shiftHours;
-    if (plan && plan.start_date <= dateIso) {
-      const wd = workingDaysBetweenIso(plan.start_date, dateIso, holidaySet);
+    if (plan) {
       const ladder =
         std?.learning_curve && std.learning_curve.length > 0
           ? std.learning_curve
           : standardPlanningLadder(smv, isRepeat);
+      const isPreStart = dateIso < plan.start_date;
+      const wd = isPreStart ? 1 : workingDaysBetweenIso(plan.start_date, dateIso, holidaySet);
       if (wd >= 1 && ladder.length > 0) {
         curvePct = ladder[Math.min(wd - 1, ladder.length - 1)];
       }
@@ -317,26 +318,42 @@ export const FloorOpsPage: React.FC<Props> = ({
     : 0;
 
   const currentHourIdx = shiftHourIndex(hourSlot) ?? 1;
-  const loggedEarlierHoursToday = useMemo(
+  const activePlan = useMemo(
+    () => data.plans.find((p) => p.line_id === lineId && p.order_style_id === orderId) ?? null,
+    [data.plans, lineId, orderId],
+  );
+  const isPreStartLog = Boolean(activePlan && selectedDate < activePlan.start_date);
+  const totalEarlierSlots = Math.max(0, currentHourIdx - 1);
+  const loggedEarlierHoursEntries = useMemo(
     () =>
-      data.production
-        .filter((p) => {
-          if (
-            p.id === editingId ||
-            p.id === existingSlot?.id ||
-            p.line_id !== lineId ||
-            p.order_style_id !== orderId ||
-            p.date !== selectedDate ||
-            isFullDaySlot(p.hour_slot)
-          ) {
-            return false;
-          }
-          const idx = shiftHourIndex(p.hour_slot);
-          return idx !== null && idx <= currentHourIdx;
-        })
-        .reduce((sum, p) => sum + p.good_qty, 0),
+      data.production.filter((p) => {
+        if (
+          p.id === editingId ||
+          p.id === existingSlot?.id ||
+          p.line_id !== lineId ||
+          p.order_style_id !== orderId ||
+          p.date !== selectedDate ||
+          isFullDaySlot(p.hour_slot)
+        ) {
+          return false;
+        }
+        const idx = shiftHourIndex(p.hour_slot);
+        return idx !== null && idx <= currentHourIdx;
+      }),
     [data.production, editingId, existingSlot, lineId, orderId, selectedDate, currentHourIdx],
   );
+  const loggedEarlierHoursToday = useMemo(
+    () => loggedEarlierHoursEntries.reduce((sum, p) => sum + p.good_qty, 0),
+    [loggedEarlierHoursEntries],
+  );
+  const loggedEarlierSlotCount = useMemo(() => {
+    const slots = new Set<number>();
+    loggedEarlierHoursEntries.forEach((p) => {
+      const idx = shiftHourIndex(p.hour_slot);
+      if (idx !== null && idx < currentHourIdx) slots.add(idx);
+    });
+    return slots.size;
+  }, [loggedEarlierHoursEntries, currentHourIdx]);
 
   const projectedDayTotal = loggedTodayOnLineOrder + Math.max(0, goodQty);
   const cumUpToHourResult = useMemo(
@@ -903,15 +920,22 @@ export const FloorOpsPage: React.FC<Props> = ({
             </div>
 
             <div className="space-y-2 text-xs">
-              <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
-                <span className="text-slate-600">
-                  Day Plan Target {isAssignedToLine ? `(${planInfo.curvePct}% curve)` : ''}
-                </span>
-                <span className="tnum font-bold text-slate-900">
-                  {isAssignedToLine && planInfo.dailyTargetQty > 0
-                    ? `${fmtInt(planInfo.dailyTargetQty)} pcs`
-                    : 'No target (Idle)'}
-                </span>
+              <div className="rounded-xl bg-slate-50 px-3 py-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-600">
+                    Day Plan Target {isAssignedToLine ? `(${planInfo.curvePct}% curve${isPreStartLog ? ' · Pre-start' : ''})` : ''}
+                  </span>
+                  <span className="tnum font-bold text-slate-900">
+                    {isAssignedToLine && planInfo.dailyTargetQty > 0
+                      ? `${fmtInt(planInfo.dailyTargetQty)} pcs`
+                      : 'No target (Idle)'}
+                  </span>
+                </div>
+                {isPreStartLog && activePlan && (
+                  <div className="mt-1 text-[10px] font-medium text-amber-700">
+                    Early log — planned Day 1 is {activePlan.start_date}. Using Day 1 {planInfo.curvePct}% curve with COT deduction.
+                  </div>
+                )}
               </div>
               {entryMode === 'hourly' && (
                 <>
@@ -940,26 +964,33 @@ export const FloorOpsPage: React.FC<Props> = ({
                 <span className="tnum font-bold text-slate-900">{fmtInt(loggedTodayOnLineOrder)} pcs</span>
               </div>
               {entryMode === 'hourly' ? (
-                <div className="flex items-center justify-between rounded-xl bg-teal-50 px-3 py-2">
-                  <span className="font-semibold text-teal-800">
-                    Cum. up to Hr {cumUpToHourResult.hourNumber ?? currentHourIdx} (vs Cum. Target)
-                  </span>
-                  <span className="tnum font-extrabold text-teal-900">
-                    {fmtInt(cumUpToHourResult.cumActual)} pcs
-                    {isAssignedToLine && cumUpToHourResult.cumTarget > 0 && (
-                      <span
-                        className={`ml-1.5 text-[11px] ${
-                          cumUpToHourResult.variance >= 0 ? 'text-emerald-700' : 'text-red-600'
-                        }`}
-                      >
-                        (
-                        {cumUpToHourResult.variance >= 0
-                          ? `+${fmtInt(cumUpToHourResult.variance)}`
-                          : fmtInt(cumUpToHourResult.variance)}
-                        )
-                      </span>
-                    )}
-                  </span>
+                <div className="rounded-xl bg-teal-50 px-3 py-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-teal-800">
+                      Cum. up to Hr {cumUpToHourResult.hourNumber ?? currentHourIdx} (vs Cum. Target)
+                    </span>
+                    <span className="tnum font-extrabold text-teal-900">
+                      {fmtInt(cumUpToHourResult.cumActual)} pcs
+                      {isAssignedToLine && cumUpToHourResult.cumTarget > 0 && (
+                        <span
+                          className={`ml-1.5 text-[11px] ${
+                            cumUpToHourResult.variance >= 0 ? 'text-emerald-700' : 'text-red-600'
+                          }`}
+                        >
+                          (
+                          {cumUpToHourResult.variance >= 0
+                            ? `+${fmtInt(cumUpToHourResult.variance)}`
+                            : fmtInt(cumUpToHourResult.variance)}
+                          )
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  {isAssignedToLine && totalEarlierSlots > 0 && loggedEarlierSlotCount < totalEarlierSlots && (
+                    <div className="mt-1 text-[10px] font-medium text-teal-700/80">
+                      {loggedEarlierSlotCount}/{totalEarlierSlots} earlier hour(s) logged — variance includes unlogged slots.
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="flex items-center justify-between rounded-xl bg-teal-50 px-3 py-2">
