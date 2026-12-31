@@ -75,6 +75,7 @@ object RbacPolicy {
             ErpModule.LINE_LOADING,
             ErpModule.WIP_PIPELINE,
             ErpModule.QUALITY,
+            ErpModule.SYNC_QUEUE,
             ErpModule.REPORTS,
             ErpModule.MASTER_DATA,
         )

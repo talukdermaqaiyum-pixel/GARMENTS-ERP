@@ -299,13 +299,28 @@ export const PlanningSopsPage: React.FC<Props> = ({
 
           <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
             {canEdit && (
-              <form onSubmit={handleAddTaSubmit} className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-3 text-xs">
-                <input value={activity} onChange={(e) => setActivity(e.target.value)} placeholder="Milestone activity..." required className="min-w-[180px] flex-1 rounded-lg border border-slate-200 px-3 py-1.5" />
-                <input value={deps} onChange={(e) => setDeps(e.target.value)} placeholder="Dependency" className="w-32 rounded-lg border border-slate-200 px-2.5 py-1.5" />
-                <input type="number" value={offsetDays} onChange={(e) => setOffsetDays(Number(e.target.value))} className="w-20 rounded-lg border border-slate-200 px-2 py-1.5" title="Offset days from ship" />
-                <input type="date" value={calDate} onChange={(e) => setCalDate(e.target.value)} className="rounded-lg border border-slate-200 px-2.5 py-1.5" />
-                <input value={responsible} onChange={(e) => setResponsible(e.target.value)} placeholder="Owner" className="w-32 rounded-lg border border-slate-200 px-2.5 py-1.5" />
-                <button type="submit" className="inline-flex items-center gap-1 rounded-lg bg-[#087F8C] px-3 py-1.5 font-bold text-white hover:bg-[#06636D]">
+              <form onSubmit={handleAddTaSubmit} className="flex flex-wrap items-end gap-2.5 border-b border-slate-200 px-4 py-3 text-xs">
+                <label className="flex min-w-[190px] flex-1 flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Milestone Activity</span>
+                  <input value={activity} onChange={(e) => setActivity(e.target.value)} placeholder="e.g., Fabric In-House" required className="w-full rounded-lg border border-slate-200 px-3 py-1.5" />
+                </label>
+                <label className="flex w-32 flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Dependency</span>
+                  <input value={deps} onChange={(e) => setDeps(e.target.value)} placeholder="e.g., PO Confirm" className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                </label>
+                <label className="flex w-24 flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Offset Days</span>
+                  <input type="number" value={offsetDays} onChange={(e) => setOffsetDays(Number(e.target.value))} className="w-full rounded-lg border border-slate-200 px-2 py-1.5" title="Offset days from ship date" />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Target Date</span>
+                  <input type="date" value={calDate} onChange={(e) => setCalDate(e.target.value)} className="rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                </label>
+                <label className="flex w-36 flex-col gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Responsible Dept</span>
+                  <input value={responsible} onChange={(e) => setResponsible(e.target.value)} placeholder="e.g., Merchandising" className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                </label>
+                <button type="submit" className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#087F8C] px-3.5 py-1.5 font-bold text-white hover:bg-[#06636D]">
                   <Plus className="h-3.5 w-3.5" /> Add T&amp;A
                 </button>
               </form>

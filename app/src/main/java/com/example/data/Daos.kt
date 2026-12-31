@@ -219,6 +219,9 @@ interface FloorDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertQcInspection(entry: QcInspectionEntity)
 
+    @Query("DELETE FROM qc_inspections WHERE id = :id")
+    suspend fun deleteQc(id: String)
+
     @Query("DELETE FROM qc_inspections WHERE orderStyleId = :orderId")
     suspend fun deleteQcForOrder(orderId: String)
 

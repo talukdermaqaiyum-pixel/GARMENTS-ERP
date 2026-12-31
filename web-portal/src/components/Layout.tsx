@@ -70,7 +70,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'orders', label: 'Orders & Styles', icon: ClipboardList, section: 'PRE-PRODUCTION & PLANNING' },
   { id: 'ie', label: 'IE Standards & OB', icon: SlidersHorizontal, section: 'PRE-PRODUCTION & PLANNING' },
   { id: 'machines', label: 'Machine & Folder Pool', icon: Wrench, section: 'PRE-PRODUCTION & PLANNING' },
-  { id: 'sops', label: 'T&A, Risk & Samples', icon: ShieldAlert, section: 'PRE-PRODUCTION & PLANNING' },
+  { id: 'sops', label: 'Risk, T&A & Samples', icon: ShieldAlert, section: 'PRE-PRODUCTION & PLANNING' },
   { id: 'capacity', label: 'Capacity & Booking', icon: CalendarRange, section: 'PRE-PRODUCTION & PLANNING' },
   { id: 'loading', label: 'Line Loading Gantt', icon: GanttChartSquare, section: 'PRE-PRODUCTION & PLANNING' },
 

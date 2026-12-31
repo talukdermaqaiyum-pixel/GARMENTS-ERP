@@ -47,7 +47,7 @@ const ROUTE_LIST: Array<{ id: WebRoute; title: string; subtitle: string; icon: R
   { id: 'capacity', title: 'Capacity & Booking', subtitle: 'Monthly floor hours & utilization', icon: Calculator },
   { id: 'loading', title: 'Line Loading Gantt', subtitle: 'Assign styles to lines & ramp-up', icon: GanttChartSquare },
   { id: 'ie', title: 'IE Standards & OB', subtitle: 'SMV, operation bulletin & line balancing', icon: SlidersHorizontal },
-  { id: 'sops', title: 'T&A, Risk & Samples', subtitle: 'Pre-production gates & milestones', icon: ShieldAlert },
+  { id: 'sops', title: 'Risk, T&A & Samples', subtitle: 'Pre-production gates & milestones', icon: ShieldAlert },
   { id: 'floor', title: 'Floor Operations', subtitle: 'Hourly & daily production entry', icon: Factory },
   { id: 'catchup', title: 'Plan vs Actual Board', subtitle: 'Variance & catch-up daily targets', icon: Target },
   { id: 'wip', title: 'WIP & Color/Size', subtitle: 'Cutting to shipment pipeline & matrix', icon: GitCommitHorizontal },

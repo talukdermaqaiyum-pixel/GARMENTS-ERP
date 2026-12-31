@@ -338,6 +338,21 @@ class ErpRepository(private val db: GarmentsDatabase) {
     suspend fun pullFromSupabase(accessToken: String, isAdmin: Boolean, actor: String): Result<Int> =
         withContext(Dispatchers.IO) {
             SupabaseRemoteClient.pullWorkspaceSnapshot(accessToken, isAdmin).map { snap ->
+                // Clean up leftover demo seed rows stuck in PENDING/FAILED from older builds
+                // (never touches real offline user entries created on live Supabase IDs).
+                (floor.getProductionBySyncStatus(SyncStatus.PENDING) +
+                    floor.getProductionBySyncStatus(SyncStatus.FAILED))
+                    .filter { it.enteredBy.endsWith("@factory.com") || it.orderStyleId.startsWith("ord-") }
+                    .forEach { floor.deleteProduction(it.id) }
+                (floor.getQcBySyncStatus(SyncStatus.PENDING) +
+                    floor.getQcBySyncStatus(SyncStatus.FAILED))
+                    .filter { it.enteredBy.endsWith("@factory.com") || it.orderStyleId.startsWith("ord-") }
+                    .forEach { floor.deleteQc(it.id) }
+                (floor.getWipBySyncStatus(SyncStatus.PENDING) +
+                    floor.getWipBySyncStatus(SyncStatus.FAILED))
+                    .filter { it.id.startsWith("wip-") || it.orderStyleId.startsWith("ord-") }
+                    .forEach { floor.deleteWipLog(it.id) }
+
                 val unsyncedProdKeys = (floor.getProductionBySyncStatus(SyncStatus.PENDING) +
                     floor.getProductionBySyncStatus(SyncStatus.FAILED) +
                     floor.getProductionBySyncStatus(SyncStatus.CONFLICT))
@@ -795,7 +810,7 @@ class ErpRepository(private val db: GarmentsDatabase) {
         prodSeed.forEachIndexed { lineIdx, (lineOrder, qtys, npts) ->
             val (line, ord) = lineOrder
             slots.forEachIndexed { sIdx, slot ->
-                val status = if (lineIdx == 0 && sIdx == 5) SyncStatus.PENDING else SyncStatus.SYNCED
+                val status = SyncStatus.SYNCED
                 floor.upsertProduction(
                     HourlyProductionEntity(
                         lineId = line.id,
@@ -868,7 +883,7 @@ class ErpRepository(private val db: GarmentsDatabase) {
                 dateIso = today, hourSlot = "11:00-12:00",
                 checked = 320, passQty = 306, alterQty = 10, rejectQty = 4, totalDefects = 15,
                 defectBreakdownCsv = "Skip Stitch:6,Broken Stitch:5,Oil Stain:4",
-                syncStatus = SyncStatus.PENDING, enteredBy = "qc.c@factory.com", updatedAt = now,
+                syncStatus = SyncStatus.SYNCED, enteredBy = "qc.c@factory.com", updatedAt = now,
             ),
         )
         qcSeed.forEach { floor.upsertQcInspection(it) }
@@ -884,7 +899,7 @@ class ErpRepository(private val db: GarmentsDatabase) {
             WipStageLogEntity("wip-7", o2.id, o2.styleId, "INPUT", "Khaki", today, 1500, "Line B input", SyncStatus.SYNCED, now),
             WipStageLogEntity("wip-8", o3.id, o3.styleId, "CUTTING", "White", ErpDate.addDays(today, -2), 3100, "Oxford cutting", SyncStatus.SYNCED, now),
             WipStageLogEntity("wip-9", o3.id, o3.styleId, "INPUT", "White", ErpDate.addDays(today, -1), 2100, "Line C input", SyncStatus.SYNCED, now),
-            WipStageLogEntity("wip-10", o3.id, o3.styleId, "FINISHING", "White", today, 520, "Finishing check", SyncStatus.PENDING, now),
+            WipStageLogEntity("wip-10", o3.id, o3.styleId, "FINISHING", "White", today, 520, "Finishing check", SyncStatus.SYNCED, now),
         )
         wipSeed.forEach { floor.upsertWipLog(it) }
 
