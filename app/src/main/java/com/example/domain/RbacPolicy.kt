@@ -40,6 +40,7 @@ object RbacPolicy {
     fun canWriteAndApproveIe(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.IE
     fun canWriteProduction(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.SUPERVISOR
     fun canWriteWip(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER || role == UserRole.SUPERVISOR
+    fun canDeleteWip(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.PLANNER
     fun canWriteQuality(role: UserRole): Boolean = role == UserRole.ADMIN || role == UserRole.QC
     fun canViewAudit(role: UserRole): Boolean = role == UserRole.ADMIN
     fun isLineScoped(role: UserRole): Boolean = role == UserRole.SUPERVISOR || role == UserRole.QC

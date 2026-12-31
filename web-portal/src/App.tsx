@@ -148,6 +148,35 @@ export default function App() {
 
     const seq = ++loadSeqRef.current;
 
+    type PageOrder = { column: string; ascending?: boolean };
+    const PAGE_SIZE = 1000;
+    const fetchAllRows = async <T extends Record<string, unknown>>(
+      table: string,
+      select = '*',
+      orders: PageOrder[] = [{ column: 'id', ascending: true }],
+    ): Promise<{ data: T[]; error: { code?: string; message?: string } | null }> => {
+      const client = supabase!;
+      const rows: T[] = [];
+      let from = 0;
+      for (;;) {
+        let query = client.from(table).select(select);
+        for (const o of orders) {
+          query = query.order(o.column, { ascending: o.ascending ?? true });
+        }
+        const { data: batch, error } = await query.range(from, from + PAGE_SIZE - 1);
+        if (error) {
+          return { data: rows, error };
+        }
+        const page = (batch ?? []) as unknown as T[];
+        rows.push(...page);
+        if (page.length < PAGE_SIZE) {
+          break;
+        }
+        from += PAGE_SIZE;
+      }
+      return { data: rows, error: null };
+    };
+
     const [
       floorsRes,
       linesRes,
@@ -176,24 +205,24 @@ export default function App() {
       supabase.from('sewing_lines').select('id, code, floor_id, machines, std_operators, std_helpers, active').order('code'),
       supabase.from('shifts').select('id, name, start_time, end_time, break_min, net_hours, crosses_midnight, active'),
       supabase.from('holidays').select('id, date, name').order('date'),
-      supabase.from('orders_styles').select('*').order('ex_factory'),
-      supabase.from('ie_style_standards').select('*'),
-      supabase.from('ob_operations').select('*').order('seq'),
-      supabase.from('line_loading_plans').select('*'),
-      supabase.from('hourly_production').select('*'),
+      fetchAllRows<any>('orders_styles', '*', [{ column: 'ex_factory', ascending: true }, { column: 'id', ascending: true }]),
+      fetchAllRows<any>('ie_style_standards', '*', [{ column: 'id', ascending: true }]),
+      fetchAllRows<any>('ob_operations', '*', [{ column: 'seq', ascending: true }, { column: 'id', ascending: true }]),
+      fetchAllRows<any>('line_loading_plans', '*', [{ column: 'id', ascending: true }]),
+      fetchAllRows<any>('hourly_production', '*', [{ column: 'date', ascending: true }, { column: 'id', ascending: true }]),
       supabase.from('npt_reasons').select('id, name'),
-      supabase.from('qc_inspections').select('*'),
-      supabase.from('qc_defects').select('inspection_id, defect_type_id, qty'),
+      fetchAllRows<any>('qc_inspections', '*', [{ column: 'date', ascending: true }, { column: 'id', ascending: true }]),
+      fetchAllRows<any>('qc_defects', 'inspection_id, defect_type_id, qty', [{ column: 'inspection_id', ascending: true }, { column: 'defect_type_id', ascending: true }]),
       supabase.from('defect_types').select('id, name'),
       activeProfile.role === 'admin'
         ? supabase.from('audit_logs').select('*').order('occurred_at', { ascending: false }).limit(150)
         : Promise.resolve({ data: [], error: null }),
-      supabase.from('ta_milestones').select('*').order('seq'),
-      supabase.from('risk_analysis_items').select('*'),
-      supabase.from('sample_plan_items').select('*').order('plan_date'),
-      supabase.from('po_color_sizes').select('*'),
-      supabase.from('wip_stage_logs').select('*').order('date', { ascending: false }),
-      supabase.from('machine_pool').select('*').order('code'),
+      fetchAllRows<any>('ta_milestones', '*', [{ column: 'seq', ascending: true }, { column: 'id', ascending: true }]),
+      fetchAllRows<any>('risk_analysis_items', '*', [{ column: 'id', ascending: true }]),
+      fetchAllRows<any>('sample_plan_items', '*', [{ column: 'plan_date', ascending: true }, { column: 'id', ascending: true }]),
+      fetchAllRows<any>('po_color_sizes', '*', [{ column: 'id', ascending: true }]),
+      fetchAllRows<any>('wip_stage_logs', '*', [{ column: 'date', ascending: false }, { column: 'id', ascending: true }]),
+      fetchAllRows<any>('machine_pool', '*', [{ column: 'code', ascending: true }, { column: 'id', ascending: true }]),
       activeProfile.role === 'admin'
         ? supabase.from('profiles').select('user_id, email, full_name, role, active').order('email')
         : Promise.resolve({ data: [activeProfile], error: null }),
@@ -803,6 +832,8 @@ export default function App() {
         production: prev.production.filter((p) => p.order_style_id !== orderId),
         qc: prev.qc.filter((q) => q.order_style_id !== orderId),
         taMilestones: prev.taMilestones.filter((t) => t.order_style_id !== orderId),
+        wipLogs: prev.wipLogs.filter((w) => w.order_style_id !== orderId),
+        poColorSizes: prev.poColorSizes.filter((cs) => cs.order_style_id !== orderId),
         riskAnalysis: prev.riskAnalysis.map((r) =>
           r.order_style_id === orderId ? { ...r, order_style_id: null } : r,
         ),
@@ -1393,7 +1424,7 @@ export default function App() {
           return false;
         }
       } else {
-        const { data: rpcRes, error } = await supabase.rpc('upsert_offline_production_log', {
+        const baseRpcPayload = {
           p_client_sync_id: entry.client_sync_id,
           p_line_id: entry.line_id,
           p_order_style_id: entry.order_style_id,
@@ -1406,7 +1437,22 @@ export default function App() {
           p_npt_reason_id: nptReasonId,
           p_remarks: entry.remarks,
           p_base_version: 1,
+        };
+        let { data: rpcRes, error } = await supabase.rpc('upsert_offline_production_log', {
+          ...baseRpcPayload,
+          p_actual_hours: normalizedActualHours,
         });
+        let usedLegacyRpc = false;
+        if (
+          error &&
+          (error.code === 'PGRST202' ||
+            (error.message ?? '').toLowerCase().includes('p_actual_hours'))
+        ) {
+          usedLegacyRpc = true;
+          const legacyRes = await supabase.rpc('upsert_offline_production_log', baseRpcPayload);
+          rpcRes = legacyRes.data;
+          error = legacyRes.error;
+        }
         if (error) {
           alert(error.message);
           return false;
@@ -1419,6 +1465,7 @@ export default function App() {
           return false;
         }
         if (
+          usedLegacyRpc &&
           normalizedActualHours != null &&
           rpcRes &&
           typeof rpcRes === 'object' &&
@@ -1558,7 +1605,14 @@ export default function App() {
         const nptReasonId = entry.npt_reason_name
           ? nptReasonIdByName[entry.npt_reason_name.toLowerCase()] ?? null
           : null;
-        const { data: rpcRes, error } = await supabase.rpc('upsert_offline_production_log', {
+        const normalizedActualHours =
+          entry.actual_hours != null &&
+          Number.isFinite(entry.actual_hours) &&
+          entry.actual_hours > 0 &&
+          entry.actual_hours <= 24
+            ? Number(entry.actual_hours)
+            : null;
+        const baseRpcPayload = {
           p_client_sync_id: entry.client_sync_id,
           p_line_id: entry.line_id,
           p_order_style_id: entry.order_style_id,
@@ -1571,15 +1625,28 @@ export default function App() {
           p_npt_reason_id: nptReasonId,
           p_remarks: entry.remarks,
           p_base_version: entry.version,
+        };
+        let { data: rpcRes, error } = await supabase.rpc('upsert_offline_production_log', {
+          ...baseRpcPayload,
+          p_actual_hours: normalizedActualHours,
         });
+        let usedLegacyRpc = false;
+        if (
+          error &&
+          (error.code === 'PGRST202' ||
+            (error.message ?? '').toLowerCase().includes('p_actual_hours'))
+        ) {
+          usedLegacyRpc = true;
+          const legacyRes = await supabase.rpc('upsert_offline_production_log', baseRpcPayload);
+          rpcRes = legacyRes.data;
+          error = legacyRes.error;
+        }
         if (error) {
           failed++;
           setSyncError(`Pending sync error (${entry.hour_slot}): ${error.message}`);
         } else if (
-          entry.actual_hours != null &&
-          Number.isFinite(entry.actual_hours) &&
-          entry.actual_hours > 0 &&
-          entry.actual_hours <= 24 &&
+          usedLegacyRpc &&
+          normalizedActualHours != null &&
           rpcRes &&
           typeof rpcRes === 'object' &&
           'id' in rpcRes &&
@@ -1587,7 +1654,7 @@ export default function App() {
         ) {
           const { error: hrsErr } = await supabase
             .from('hourly_production')
-            .update({ actual_hours: Number(entry.actual_hours) })
+            .update({ actual_hours: normalizedActualHours })
             .eq('id', (rpcRes as { id: string }).id);
           if (hrsErr) {
             const msg = (hrsErr.message ?? '').toLowerCase();

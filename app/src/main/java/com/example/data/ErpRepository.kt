@@ -301,13 +301,15 @@ class ErpRepository(private val db: GarmentsDatabase) {
         )
     }
 
-    suspend fun deleteWipLog(entry: WipStageLogEntity, actor: String, accessToken: String?) =
+    suspend fun deleteWipLog(entry: WipStageLogEntity, actor: String, accessToken: String?): Result<Unit> =
         withContext(Dispatchers.IO) {
-            if (accessToken != null && SupabaseRemoteClient.isConfigured && entry.syncStatus == SyncStatus.SYNCED) {
-                SupabaseRemoteClient.deleteWipStageLog(accessToken, entry.id)
+            runCatching {
+                if (accessToken != null && SupabaseRemoteClient.isConfigured && entry.syncStatus == SyncStatus.SYNCED) {
+                    SupabaseRemoteClient.deleteWipStageLog(accessToken, entry.id).getOrThrow()
+                }
+                floor.deleteWipLog(entry.id)
+                audit("wip_stage_logs", entry.id, "DELETE", "${entry.styleCode} ${entry.stage} qty=${entry.qty}", null, actor)
             }
-            floor.deleteWipLog(entry.id)
-            audit("wip_stage_logs", entry.id, "DELETE", "${entry.styleCode} ${entry.stage} qty=${entry.qty}", null, actor)
         }
 
     suspend fun saveTaMilestone(entry: TaMilestoneEntity, actor: String) = withContext(Dispatchers.IO) {

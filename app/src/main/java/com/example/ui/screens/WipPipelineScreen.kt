@@ -85,6 +85,7 @@ fun WipPipelineScreen(
     onDeleteWip: (WipStageLogEntity) -> Unit,
 ) {
     val canWrite = RbacPolicy.canWriteWip(state.currentRole)
+    val canDelete = RbacPolicy.canDeleteWip(state.currentRole)
     var selectedOrderId by remember(state.orders) { mutableStateOf(state.orders.firstOrNull()?.id ?: "") }
     val selectedOrder = state.orders.firstOrNull { it.id == selectedOrderId } ?: state.orders.firstOrNull()
 
@@ -438,7 +439,7 @@ fun WipPipelineScreen(
                                     color = InkMuted,
                                 )
                             }
-                            if (canWrite) {
+                            if (canDelete) {
                                 IconButton(
                                     onClick = { onDeleteWip(log) },
                                     modifier = Modifier.testTag("delete_wip_${log.id.take(8)}"),

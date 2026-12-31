@@ -164,23 +164,23 @@ object SupabaseRemoteClient {
                 val holidayArr = getJsonArray("$baseUrl/rest/v1/holidays?select=*&order=date.asc", accessToken)
                 val defectArr = getJsonArray("$baseUrl/rest/v1/defect_types?select=*&order=name.asc", accessToken)
                 val nptArr = getJsonArray("$baseUrl/rest/v1/npt_reasons?select=*&order=name.asc", accessToken)
-                val orderArr = getJsonArray("$baseUrl/rest/v1/orders_styles?select=*&order=ex_factory.asc", accessToken)
-                val stdArr = getJsonArray("$baseUrl/rest/v1/ie_style_standards?select=*&order=version.desc", accessToken)
-                val opArr = getJsonArray("$baseUrl/rest/v1/ob_operations?select=*&order=seq.asc", accessToken)
-                val planArr = getJsonArray("$baseUrl/rest/v1/line_loading_plans?select=*&order=start_date.asc", accessToken)
-                val prodArr = getJsonArray("$baseUrl/rest/v1/hourly_production?select=*&order=date.desc,hour_slot.desc&limit=500", accessToken)
-                val qcArr = getJsonArray("$baseUrl/rest/v1/qc_inspections?select=*&order=date.desc,hour_slot.desc&limit=300", accessToken)
+                val orderArr = getJsonArrayPaginated("orders_styles", "ex_factory.asc,id.asc", accessToken)
+                val stdArr = getJsonArrayPaginated("ie_style_standards", "version.desc,id.asc", accessToken)
+                val opArr = getJsonArrayPaginated("ob_operations", "seq.asc,id.asc", accessToken)
+                val planArr = getJsonArrayPaginated("line_loading_plans", "start_date.asc,id.asc", accessToken)
+                val prodArr = getJsonArrayPaginated("hourly_production", "date.desc,hour_slot.desc,id.asc", accessToken)
+                val qcArr = getJsonArrayPaginated("qc_inspections", "date.desc,hour_slot.desc,id.asc", accessToken)
                 val qcDefArr = runCatching {
-                    getJsonArray("$baseUrl/rest/v1/qc_defects?select=*&limit=1000", accessToken)
+                    getJsonArrayPaginated("qc_defects", "inspection_id.asc,defect_type_id.asc", accessToken)
                 }.getOrElse { JSONArray() }
                 val wipArr = runCatching {
-                    getJsonArray("$baseUrl/rest/v1/wip_stage_logs?select=*&order=date.desc,created_at.desc&limit=500", accessToken)
+                    getJsonArrayPaginated("wip_stage_logs", "date.desc,created_at.desc,id.asc", accessToken)
                 }.getOrElse { JSONArray() }
                 val taArr = runCatching {
-                    getJsonArray("$baseUrl/rest/v1/ta_milestones?select=*&order=seq.asc,calendar_date.asc&limit=500", accessToken)
+                    getJsonArrayPaginated("ta_milestones", "seq.asc,calendar_date.asc,id.asc", accessToken)
                 }.getOrElse { JSONArray() }
                 val riskArr = runCatching {
-                    getJsonArray("$baseUrl/rest/v1/risk_analysis_items?select=*&limit=200", accessToken)
+                    getJsonArrayPaginated("risk_analysis_items", "id.asc", accessToken)
                 }.getOrElse { JSONArray() }
 
                 val floors = floorArr.mapObjects { o ->
@@ -525,7 +525,8 @@ object SupabaseRemoteClient {
         baseVersion: Int,
     ): RemoteProdSyncResult = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = JSONObject()
+            val validActualHours = entry.actualHours?.takeIf { it.isFinite() && it > 0.0 && it <= 24.0 }
+            val basePayload = JSONObject()
                 .put("p_client_sync_id", entry.clientSyncId)
                 .put("p_line_id", entry.lineId)
                 .put("p_order_style_id", entry.orderStyleId)
@@ -539,7 +540,10 @@ object SupabaseRemoteClient {
                 .put("p_remarks", entry.remarks)
                 .put("p_base_version", baseVersion)
 
-            val req = Request.Builder()
+            val atomicPayload = JSONObject(basePayload.toString())
+                .put("p_actual_hours", validActualHours ?: JSONObject.NULL)
+
+            fun buildRpcRequest(payload: JSONObject): Request = Request.Builder()
                 .url("$baseUrl/rest/v1/rpc/upsert_offline_production_log")
                 .addHeader("apikey", anonKey)
                 .addHeader("Authorization", "Bearer $accessToken")
@@ -547,7 +551,14 @@ object SupabaseRemoteClient {
                 .post(payload.toString().toRequestBody(jsonMedia))
                 .build()
 
-            val (code, body) = execute(req)
+            var (code, body) = execute(buildRpcRequest(atomicPayload))
+            var usedLegacyRpc = false
+            if (code in 400..404 && (body.contains("PGRST202") || body.contains("p_actual_hours", ignoreCase = true))) {
+                usedLegacyRpc = true
+                val fallback = execute(buildRpcRequest(basePayload))
+                code = fallback.first
+                body = fallback.second
+            }
             if (code !in 200..299) {
                 return@withContext RemoteProdSyncResult.Failed("HTTP $code: ${body.take(140)}")
             }
@@ -555,7 +566,7 @@ object SupabaseRemoteClient {
             when (res.optString("status").uppercase()) {
                 "INSERTED" -> {
                     val serverId = res.optString("id", entry.id)
-                    patchActualHoursBestEffort(accessToken, serverId, entry.actualHours)
+                    if (usedLegacyRpc) patchActualHoursBestEffort(accessToken, serverId, validActualHours)
                     RemoteProdSyncResult.Synced(
                         serverId = serverId,
                         version = res.optInt("version", entry.version),
@@ -564,7 +575,7 @@ object SupabaseRemoteClient {
                 }
                 "DUPLICATE" -> {
                     val serverId = res.optString("id", entry.id)
-                    patchActualHoursBestEffort(accessToken, serverId, entry.actualHours)
+                    if (usedLegacyRpc) patchActualHoursBestEffort(accessToken, serverId, validActualHours)
                     RemoteProdSyncResult.Synced(
                         serverId = serverId,
                         version = res.optInt("version", entry.version),
@@ -834,6 +845,26 @@ object SupabaseRemoteClient {
                 }
             }
         }
+
+    private fun getJsonArrayPaginated(
+        table: String,
+        orderQuery: String,
+        accessToken: String,
+        pageSize: Int = 1000,
+    ): JSONArray {
+        val combined = JSONArray()
+        var offset = 0
+        while (true) {
+            val url = "$baseUrl/rest/v1/$table?select=*&order=$orderQuery&limit=$pageSize&offset=$offset"
+            val page = getJsonArray(url, accessToken)
+            for (i in 0 until page.length()) {
+                combined.put(page.get(i))
+            }
+            if (page.length() < pageSize) break
+            offset += pageSize
+        }
+        return combined
+    }
 
     private fun getJsonArray(url: String, accessToken: String): JSONArray {
         val req = Request.Builder()

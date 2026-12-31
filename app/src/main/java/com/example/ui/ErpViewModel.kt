@@ -328,6 +328,14 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         session.update { it.copy(auth = AuthState.SignedOut, isSupabaseConnected = false) }
     }
 
+    private fun guardLocalOnlyInLiveMode(area: String): Boolean {
+        if (uiState.value.isSupabaseConnected) {
+            showToast("Live Supabase mode: edit $area from the Web Portal so changes aren't overwritten on next sync.")
+            return true
+        }
+        return false
+    }
+
     fun createOrder(
         buyer: String,
         styleId: String,
@@ -341,6 +349,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
         lossPct: Double,
         bodyAreaM2: Double,
     ) {
+        if (guardLocalOnlyInLiveMode("Orders")) return
         val actor = uiState.value.currentUser?.fullName ?: "Planner"
         viewModelScope.launch {
             val order = OrderStyleEntity(
@@ -391,6 +400,24 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Cannot plan: ${order.styleId} requires an APPROVED SMV standard first.")
             return
         }
+        val hasRisk = state.riskAnalysisItems.any { rk ->
+            rk.orderStyleId == order.id && IeFormulaEngine.countRiskGates(
+                listOf(
+                    rk.patternStatus, rk.sampleStatus, rk.fabricsStatus,
+                    rk.accessoriesStatus, rk.machinesFoldersStatus, rk.specialOpsStatus, rk.embPrintStatus,
+                ),
+            ) > 0
+        }
+        val hasDelayedTa = state.taMilestones.any { it.orderStyleId == order.id && it.status == "DELAYED" }
+        if (hasRisk || hasDelayedTa) {
+            val reasons = buildList {
+                if (hasRisk) add("open RISK gate(s)")
+                if (hasDelayedTa) add("DELAYED T&A milestone(s)")
+            }.joinToString(" & ")
+            showToast("Line loading blocked for ${order.styleId}: resolve $reasons in Planning SOPs first.")
+            return
+        }
+        if (guardLocalOnlyInLiveMode("Line Loading Plans")) return
         val actor = state.currentUser?.fullName ?: "Planner"
         val peakEff = IeFormulaEngine.peakPlanEffByTier(order.complexity, std.smv)
         val ramp = IeFormulaEngine.calculateRampUp(
@@ -438,26 +465,12 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             if (order.status != nextStatus) {
                 repo.updateOrderStatus(order, nextStatus, actor)
             }
-            val hasRisk = state.riskAnalysisItems.any { rk ->
-                rk.orderStyleId == order.id && IeFormulaEngine.countRiskGates(
-                    listOf(
-                        rk.patternStatus, rk.sampleStatus, rk.fabricsStatus,
-                        rk.accessoriesStatus, rk.machinesFoldersStatus, rk.specialOpsStatus, rk.embPrintStatus,
-                    ),
-                ) > 0
-            }
-            val hasDelayedTa = state.taMilestones.any { it.orderStyleId == order.id && it.status == "DELAYED" }
-            val warnSuffix = when {
-                hasRisk && hasDelayedTa -> " · Warning: RISK gate & DELAYED T&A!"
-                hasRisk -> " · Warning: RISK gate open!"
-                hasDelayedTa -> " · Warning: DELAYED T&A milestone!"
-                else -> ""
-            }
-            showToast("Planned ${order.styleId} on Line ${line.code} · Ends ${ramp.projectedEndDateIso}$warnSuffix")
+            showToast("Planned ${order.styleId} on Line ${line.code} · Ends ${ramp.projectedEndDateIso}")
         }
     }
 
     fun deletePlan(plan: LineLoadingPlanEntity) {
+        if (guardLocalOnlyInLiveMode("Line Loading Plans")) return
         val state = uiState.value
         val actor = state.currentUser?.fullName ?: "Planner"
         viewModelScope.launch {
@@ -489,6 +502,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addObOperation(standard: IeStyleStandardEntity, name: String, machine: String, smv: Double, workers: Int) {
+        if (guardLocalOnlyInLiveMode("IE Standards / OB")) return
         val state = uiState.value
         val existingOps = state.operations.filter { it.standardId == standard.id }
         val nextSeq = (existingOps.maxOfOrNull { it.seq } ?: 0) + 1
@@ -508,6 +522,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteObOperation(op: ObOperationEntity, standard: IeStyleStandardEntity) {
+        if (guardLocalOnlyInLiveMode("IE Standards / OB")) return
         val existingOps = uiState.value.operations.filter { it.standardId == standard.id }
         val actor = uiState.value.currentUser?.fullName ?: "IE"
         viewModelScope.launch {
@@ -517,6 +532,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateStandardParams(standard: IeStyleStandardEntity, targetEffPct: Double, curveCsv: String, cotMin: Int) {
+        if (guardLocalOnlyInLiveMode("IE Standards")) return
         val state = uiState.value
         val actor = state.currentUser?.fullName ?: "IE"
         val linkedOrder = state.orders.firstOrNull { it.id == standard.orderStyleId }
@@ -535,6 +551,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Only IE or Admin can approve SMV standards.")
             return
         }
+        if (guardLocalOnlyInLiveMode("IE Approvals")) return
         val opsForStd = state.operations.filter { it.standardId == standard.id }
         if (!IeFormulaEngine.canApproveStandard(opsForStd.map { it.smv })) {
             showToast("SMV cannot be approved without operations. Add OB operations first.")
@@ -851,7 +868,10 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteWipLog(entry: WipStageLogEntity) {
         val state = uiState.value
-        if (!RbacPolicy.canWriteWip(state.currentRole)) return
+        if (!RbacPolicy.canDeleteWip(state.currentRole)) {
+            showToast("Only Admin or Planner can delete WIP entries.")
+            return
+        }
         val remainingLogs = state.wipLogs.filter { it.id != entry.id && it.orderStyleId == entry.orderStyleId }
         val sewingTotal = state.production
             .filter { it.orderStyleId == entry.orderStyleId && it.hourSlot != "DAY-TOTAL" }
@@ -869,9 +889,13 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
             showToast(delError)
             return
         }
-        val actor = state.currentUser?.email ?: "supervisor"
+        val actor = state.currentUser?.email ?: "planner"
         viewModelScope.launch {
-            repo.deleteWipLog(entry, actor, supabaseAccessToken)
+            val result = repo.deleteWipLog(entry, actor, supabaseAccessToken)
+            if (result.isFailure) {
+                showToast("Delete failed: ${result.exceptionOrNull()?.message ?: "Blocked by server RLS policy."}")
+                return@launch
+            }
             if (entry.stage == "SHIPMENT") {
                 val order = state.orders.firstOrNull { it.id == entry.orderStyleId }
                 if (order != null) {
@@ -1065,6 +1089,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addLine(code: String, floorId: String, machines: Int, ops: Int, helpers: Int) {
+        if (guardLocalOnlyInLiveMode("Master Data")) return
         val clean = code.trim().uppercase()
         if (clean.isEmpty()) return
         val floorName = uiState.value.floors.firstOrNull { it.id == floorId }?.name ?: "Floor 1"
@@ -1080,6 +1105,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteLine(line: SewingLineEntity) {
+        if (guardLocalOnlyInLiveMode("Master Data")) return
         val actor = uiState.value.currentUser?.fullName ?: "Admin"
         viewModelScope.launch {
             repo.deleteLine(line, actor)
@@ -1088,6 +1114,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addShift(name: String, start: String, end: String, breakMin: Int, netHours: Double, crossesMidnight: Boolean) {
+        if (guardLocalOnlyInLiveMode("Master Data")) return
         val actor = uiState.value.currentUser?.fullName ?: "Admin"
         viewModelScope.launch {
             repo.saveShift(
@@ -1099,6 +1126,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addHoliday(dateIso: String, name: String) {
+        if (guardLocalOnlyInLiveMode("Master Data")) return
         val actor = uiState.value.currentUser?.fullName ?: "Admin"
         viewModelScope.launch {
             repo.saveHoliday(HolidayEntity(dateIso = dateIso.trim(), name = name.trim()), actor)
@@ -1107,6 +1135,7 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteHoliday(holiday: HolidayEntity) {
+        if (guardLocalOnlyInLiveMode("Master Data")) return
         val actor = uiState.value.currentUser?.fullName ?: "Admin"
         viewModelScope.launch {
             repo.deleteHoliday(holiday, actor)
@@ -1115,28 +1144,33 @@ class ErpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addDefectType(name: String) {
+        if (guardLocalOnlyInLiveMode("Master Data")) return
         val actor = uiState.value.currentUser?.fullName ?: "Admin"
         if (name.isBlank()) return
         viewModelScope.launch { repo.addDefectType(name, actor) }
     }
 
     fun toggleDefectType(d: DefectTypeEntity) {
+        if (guardLocalOnlyInLiveMode("Master Data")) return
         val actor = uiState.value.currentUser?.fullName ?: "Admin"
         viewModelScope.launch { repo.toggleDefectType(d, actor) }
     }
 
     fun addNptReason(name: String) {
+        if (guardLocalOnlyInLiveMode("Master Data")) return
         val actor = uiState.value.currentUser?.fullName ?: "Admin"
         if (name.isBlank()) return
         viewModelScope.launch { repo.addNptReason(name, actor) }
     }
 
     fun toggleNptReason(r: NptReasonEntity) {
+        if (guardLocalOnlyInLiveMode("Master Data")) return
         val actor = uiState.value.currentUser?.fullName ?: "Admin"
         viewModelScope.launch { repo.toggleNptReason(r, actor) }
     }
 
     fun updateUserProfile(old: UserProfileEntity, roleCode: String, active: Boolean, linesCsv: String) {
+        if (guardLocalOnlyInLiveMode("Users & Roles")) return
         val actor = uiState.value.currentUser?.fullName ?: "Admin"
         viewModelScope.launch {
             repo.updateProfile(old, old.copy(roleCode = roleCode, active = active, assignedLineCodesCsv = linesCsv.uppercase()), actor)

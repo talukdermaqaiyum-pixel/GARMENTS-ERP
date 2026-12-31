@@ -64,6 +64,7 @@ export const WipPipelinePage: React.FC<Props> = ({
   onDeleteColorSize,
 }) => {
   const canWriteWip = role === 'admin' || role === 'planner' || role === 'supervisor';
+  const canDeleteWip = role === 'admin' || role === 'planner';
 
   const [tab, setTab] = useState<'pipeline' | 'matrix'>('pipeline');
   const [matrixOrderId, setMatrixOrderId] = useState(data.orders[0]?.id ?? '');
@@ -222,6 +223,7 @@ export const WipPipelinePage: React.FC<Props> = ({
   };
 
   const handleDelete = (log: WipStageLog) => {
+    if (!canDeleteWip) return;
     const ord = data.orders.find((o) => o.id === log.order_style_id);
     const ok = window.confirm(
       `Delete ${log.stage} entry?\n\n${ord?.style_id ?? ''} · ${log.date}\nColor: ${log.color} · Qty: ${log.qty} pcs`,
@@ -862,14 +864,16 @@ export const WipPipelinePage: React.FC<Props> = ({
                             >
                               <Pencil className="h-3.5 w-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(l)}
-                              className="inline-flex min-h-[30px] min-w-[30px] items-center justify-center rounded border border-slate-200 text-red-600 hover:bg-red-50"
-                              aria-label="Delete WIP entry"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            {canDeleteWip && (
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(l)}
+                                className="inline-flex min-h-[30px] min-w-[30px] items-center justify-center rounded border border-slate-200 text-red-600 hover:bg-red-50"
+                                aria-label="Delete WIP entry"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                           </td>
                         )}
                       </tr>
