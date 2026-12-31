@@ -118,7 +118,29 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
 
   const availableToInspect = Math.max(0, lineSewingOutput - alreadyCheckedExclSelf);
   const noSewingOutputYet = isAllocatedToLine && lineSewingOutput <= 0;
-  const exceedsSewingOutput = isAllocatedToLine && lineSewingOutput > 0 && checked > availableToInspect;
+  const allOutputInspected =
+    isAllocatedToLine && lineSewingOutput > 0 && availableToInspect === 0 && !editingId;
+  const exceedsSewingOutput =
+    isAllocatedToLine && lineSewingOutput > 0 && availableToInspect > 0 && checked > availableToInspect;
+
+  const latestProductionSlot = useMemo(() => {
+    const matches = data.production.filter(
+      (p) => p.line_id === safeLineId && p.order_style_id === safeOrderId && p.date === selectedDate,
+    );
+    if (matches.length === 0) return null;
+    const hourly = matches
+      .filter((p) => p.hour_slot !== 'FULL_DAY' && QC_SLOTS.includes(p.hour_slot))
+      .sort((a, b) => b.hour_slot.localeCompare(a.hour_slot));
+    if (hourly.length > 0) return hourly[0].hour_slot;
+    return matches.some((p) => p.hour_slot === 'FULL_DAY') ? 'FULL_DAY' : null;
+  }, [data.production, safeLineId, safeOrderId, selectedDate]);
+
+  useEffect(() => {
+    if (editingId) return;
+    if (latestProductionSlot) {
+      setHourSlot(latestProductionSlot);
+    }
+  }, [safeLineId, safeOrderId, selectedDate, latestProductionSlot, editingId]);
 
   const totalDefectCount = defectRows.reduce((s, r) => s + Math.max(0, r.count), 0);
   const splitSum = Math.max(0, alterQty) + Math.max(0, rejectQty);
@@ -134,6 +156,7 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
     splitSum <= checked &&
     isAllocatedToLine &&
     !noSewingOutputYet &&
+    !allOutputInspected &&
     !exceedsSewingOutput;
 
   const filteredQc = useMemo(() => {
@@ -158,10 +181,28 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
     );
     return {
       tChecked,
+      tDef,
       avgDhu: dhuPct(tDef, tChecked),
       avgRft: rftPct(tPass, tChecked),
     };
   }, [filteredQc]);
+
+  const topDefects = useMemo(() => {
+    const counts = new Map<string, number>();
+    filteredQc.forEach((q) => {
+      Object.entries(q.defects).forEach(([type, cnt]) => {
+        if (cnt > 0) counts.set(type, (counts.get(type) ?? 0) + cnt);
+      });
+    });
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([type, count]) => ({
+        type,
+        count,
+        sharePct: tableStats.tDef > 0 ? (count / tableStats.tDef) * 100 : 0,
+      }));
+  }, [filteredQc, tableStats.tDef]);
 
   const addDefectRow = () => {
     const unused = DEFECT_CATALOG.find((d) => !defectRows.some((r) => r.type === d)) ?? DEFECT_CATALOG[0];
@@ -333,7 +374,7 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-5">
         <form
           ref={formRef}
           onSubmit={handleSubmit}
@@ -400,7 +441,14 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
               </select>
             </label>
             <label className="block">
-              <span className="font-semibold text-slate-700">Slot</span>
+              <span className="font-semibold text-slate-700">
+                Slot
+                {latestProductionSlot && !editingId && (
+                  <span className="ml-1.5 text-[10px] font-normal text-teal-700">
+                    (latest sewn: {latestProductionSlot === 'FULL_DAY' ? 'Daily' : latestProductionSlot})
+                  </span>
+                )}
+              </span>
               <select
                 value={hourSlot}
                 onChange={(e) => setHourSlot(e.target.value)}
@@ -528,6 +576,15 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
             </div>
           )}
 
+          {allOutputInspected && (
+            <div className="flex items-start gap-2 rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs font-medium text-teal-900">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-teal-700" />
+              <span>
+                <strong>All {fmtInt(lineSewingOutput)} sewn pcs inspected.</strong> Log more sewing output in Floor Operations, or click <strong>Edit</strong> on a row below to update an entry.
+              </span>
+            </div>
+          )}
+
           {exceedsSewingOutput && (
             <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -537,7 +594,7 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
             </div>
           )}
 
-          {splitOverflow && (
+          {splitOverflow && !allOutputInspected && (
             <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span>
@@ -546,7 +603,7 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
             </div>
           )}
 
-          {checked <= 0 && (
+          {checked <= 0 && !allOutputInspected && (
             <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span>Total Inspected quantity must be greater than 0.</span>
@@ -567,7 +624,11 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
               className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#087F8C] text-xs font-bold text-white hover:bg-[#06636D] disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
-              {editingEntry ? `Update QC Inspection (${selectedDate})` : `Save QC Inspection (${selectedDate})`}
+              {editingEntry
+                ? `Update QC Inspection (${selectedDate})`
+                : allOutputInspected
+                  ? 'All Sewn Output Inspected'
+                  : `Save QC Inspection (${selectedDate})`}
             </button>
           )}
         </form>
@@ -610,6 +671,40 @@ export const QualityPage: React.FC<Props> = ({ data, role, onAddQc, onDeleteQc }
                 {checked > 0 ? fmtPct(liveRft, 2) : 'No data'}
               </div>
             </div>
+          </div>
+
+          {/* Top Defects Pareto Mini-Card */}
+          <div className="border-t border-slate-100 pt-3">
+            <div className="mb-2 flex items-center justify-between">
+              <h4 className="text-xs font-bold text-slate-800">Top Defects (Filtered)</h4>
+              <span className="tnum text-[10px] font-semibold text-slate-500">
+                {fmtInt(tableStats.tDef)} total pts
+              </span>
+            </div>
+            {topDefects.length > 0 ? (
+              <div className="space-y-2">
+                {topDefects.map((d) => (
+                  <div key={d.type} className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-slate-700">{d.type}</span>
+                      <span className="tnum font-bold text-slate-900">
+                        {fmtInt(d.count)} ({fmtPct(d.sharePct, 0)})
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        className="h-full rounded-full bg-amber-500"
+                        style={{ width: `${Math.min(100, Math.max(4, d.sharePct))}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-4 text-center text-[11px] text-slate-400">
+                No defects logged for this filter yet.
+              </div>
+            )}
           </div>
         </div>
       </div>
