@@ -131,6 +131,8 @@ export interface IeStyleStandard {
   approved_at: string | null;
 }
 
+export type EfficiencyBasis = 'HELPER_INCLUSIVE' | 'OPERATOR_ONLY';
+
 export interface ObOperation {
   id: string;
   standard_id: string;
@@ -139,6 +141,8 @@ export interface ObOperation {
   machine: string;
   smv: number;
   workers: number;
+  helpers?: number;
+  remarks?: string;
   is_critical?: boolean;
 }
 

@@ -11,6 +11,7 @@ import type {
 } from './lib/spreadsheetImport';
 import { buildSeedDataset, TODAY_ISO } from './data/seedData';
 import {
+  DEFAULT_COT_CAP_MIN,
   calculateRampUp,
   capacityUtilizationPct,
   directManpower,
@@ -35,6 +36,7 @@ import {
 } from './lib/orderLifecycle';
 import type {
   AuditLog,
+  EfficiencyBasis,
   ErpDataset,
   GateStatus,
   HourlyProduction,
@@ -135,6 +137,22 @@ export default function App() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [pendingAssignOrderId, setPendingAssignOrderId] = useState<string | null>(null);
   const [pendingIeOrderId, setPendingIeOrderId] = useState<string | null>(null);
+  const [efficiencyBasis, setEfficiencyBasis] = useState<EfficiencyBasis>(() => {
+    try {
+      const saved = localStorage.getItem('mes_eff_basis');
+      return saved === 'OPERATOR_ONLY' ? 'OPERATOR_ONLY' : 'HELPER_INCLUSIVE';
+    } catch {
+      return 'HELPER_INCLUSIVE';
+    }
+  });
+  const [cotCapMin, setCotCapMin] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('mes_cot_cap_min'));
+      return Number.isFinite(saved) && saved >= 0 && saved <= 480 ? saved : DEFAULT_COT_CAP_MIN;
+    } catch {
+      return DEFAULT_COT_CAP_MIN;
+    }
+  });
   const [nptReasonIdByName, setNptReasonIdByName] = useState<Record<string, string>>({});
   const [defectTypeIdByName, setDefectTypeIdByName] = useState<Record<string, string>>({});
   const [wipTablesMissing, setWipTablesMissing] = useState(false);
@@ -244,6 +262,32 @@ export default function App() {
     setWipTablesMissing(isMissingTableErr(poCsRes.error) || isMissingTableErr(wipRes.error));
     setMachineTableMissing(isMissingTableErr(machineRes.error));
 
+    // Load singleton factory_settings gracefully (migration 016)
+    const fsRes = await supabase
+      .from('factory_settings')
+      .select('efficiency_basis, default_cot_cap_min')
+      .eq('id', 'default')
+      .maybeSingle();
+    if (!fsRes.error && fsRes.data) {
+      const nextBasis: EfficiencyBasis =
+        fsRes.data.efficiency_basis === 'OPERATOR_ONLY' ? 'OPERATOR_ONLY' : 'HELPER_INCLUSIVE';
+      const nextCap = Number(fsRes.data.default_cot_cap_min);
+      setEfficiencyBasis(nextBasis);
+      try {
+        localStorage.setItem('mes_eff_basis', nextBasis);
+      } catch {
+        // ignore storage errors
+      }
+      if (Number.isFinite(nextCap) && nextCap >= 0 && nextCap <= 480) {
+        setCotCapMin(nextCap);
+        try {
+          localStorage.setItem('mes_cot_cap_min', String(nextCap));
+        } catch {
+          // ignore storage errors
+        }
+      }
+    }
+
     const nptReasonById = new Map((nptReasonsRes.data ?? []).map((r) => [r.id as string, r.name as string]));
     const defectTypeById = new Map((defectTypesRes.data ?? []).map((d) => [d.id as string, d.name as string]));
     setNptReasonIdByName(
@@ -334,6 +378,8 @@ export default function App() {
         ...op,
         smv: Number(op.smv),
         workers: Number(op.workers),
+        helpers: op.helpers != null ? Number(op.helpers) : 0,
+        remarks: op.remarks ?? 'OK',
         is_critical: Boolean(op.is_critical),
       })) as ObOperation[],
       plans: (plansRes.data ?? []).map((pl) => ({
@@ -1148,10 +1194,21 @@ export default function App() {
       };
       let { error: opErr } = await supabase
         .from('ob_operations')
-        .insert({ ...baseOpPayload, is_critical: Boolean(op.is_critical) });
+        .insert({
+          ...baseOpPayload,
+          helpers: Math.max(0, Math.round(op.helpers ?? 0)),
+          remarks: op.remarks ?? 'OK',
+          is_critical: Boolean(op.is_critical),
+        });
       if (isMissingColumnError(opErr)) {
-        const retry = await supabase.from('ob_operations').insert(baseOpPayload);
-        opErr = retry.error;
+        const retryWithCrit = await supabase
+          .from('ob_operations')
+          .insert({ ...baseOpPayload, is_critical: Boolean(op.is_critical) });
+        opErr = retryWithCrit.error;
+        if (isMissingColumnError(opErr)) {
+          const retry = await supabase.from('ob_operations').insert(baseOpPayload);
+          opErr = retry.error;
+        }
       }
       if (opErr) {
         alert(opErr.message);
@@ -1299,6 +1356,99 @@ export default function App() {
         auditLogs: appendAudit(prev, 'ie_style_standards', standardId, 'APPROVE', { status: oldStd?.status }, { status: 'APPROVED', smv: opSum, target_eff: tierEff }),
       };
     });
+  };
+
+  const handleSaveQuickSmv = async (
+    standardId: string,
+    payload: { smv: number; targetEff: number; cotMin: number; approve: boolean },
+  ) => {
+    const nowIso = new Date().toISOString();
+    const targetStd = data.standards.find((s) => s.id === standardId);
+    const linkedOrder = targetStd ? data.orders.find((o) => o.id === targetStd.order_style_id) : null;
+    const shouldMoveInPlanning = linkedOrder?.status === 'Open';
+    const nextStatus: IeStyleStandard['status'] = payload.approve ? 'APPROVED' : 'DRAFT';
+
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase
+        .from('ie_style_standards')
+        .update({
+          smv: payload.smv,
+          target_eff: payload.targetEff,
+          cot_min: payload.cotMin,
+          status: nextStatus,
+          approved_by: payload.approve ? profile.user_id : null,
+          approved_at: payload.approve ? nowIso : null,
+        })
+        .eq('id', standardId);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      if (linkedOrder && shouldMoveInPlanning) {
+        await syncOrderStatusInDb(linkedOrder.id, 'In Planning');
+      }
+      await loadFromSupabase(profile);
+      return;
+    }
+
+    setData((prev) => ({
+      ...prev,
+      standards: prev.standards.map((s) =>
+        s.id === standardId
+          ? {
+              ...s,
+              smv: payload.smv,
+              target_eff: payload.targetEff,
+              cot_min: payload.cotMin,
+              status: nextStatus,
+              approved_by: payload.approve ? profile.full_name : null,
+              approved_at: payload.approve ? nowIso : null,
+            }
+          : s,
+      ),
+      plans: linkedOrder ? recomputeOrderPlansLocal(prev, linkedOrder.id, payload.smv) : prev.plans,
+      orders:
+        linkedOrder && shouldMoveInPlanning
+          ? prev.orders.map((o) => (o.id === linkedOrder.id ? { ...o, status: 'In Planning' } : o))
+          : prev.orders,
+      auditLogs: appendAudit(
+        prev,
+        'ie_style_standards',
+        standardId,
+        payload.approve ? 'QUICK_SMV_APPROVE' : 'QUICK_SMV_DRAFT',
+        { smv: targetStd?.smv, status: targetStd?.status },
+        { smv: payload.smv, target_eff: payload.targetEff, cot_min: payload.cotMin, status: nextStatus },
+      ),
+    }));
+  };
+
+  const handleUpdateFactorySettings = async (updates: { efficiencyBasis?: EfficiencyBasis; cotCapMin?: number }) => {
+    const nextBasis = updates.efficiencyBasis ?? efficiencyBasis;
+    const nextCap = updates.cotCapMin !== undefined ? Math.max(0, Math.min(480, Math.round(updates.cotCapMin))) : cotCapMin;
+    setEfficiencyBasis(nextBasis);
+    setCotCapMin(nextCap);
+    try {
+      localStorage.setItem('mes_eff_basis', nextBasis);
+      localStorage.setItem('mes_cot_cap_min', String(nextCap));
+    } catch {
+      // ignore storage errors
+    }
+
+    if (isSupabaseConfigured && supabase && profile.role === 'admin') {
+      const { error } = await supabase
+        .from('factory_settings')
+        .upsert({
+          id: 'default',
+          efficiency_basis: nextBasis,
+          default_cot_cap_min: nextCap,
+          updated_by: profile.user_id,
+          updated_at: new Date().toISOString(),
+        });
+      // Ignore missing-table error gracefully until migration 016 is run
+      if (error && error.code !== '42P01' && error.code !== 'PGRST205' && !error.message?.includes('schema cache')) {
+        alert(error.message);
+      }
+    }
   };
 
   const handleAddProduction = async (
@@ -2197,9 +2347,16 @@ export default function App() {
     }
   };
 
-  const handleImportOb = async (standardId: string, rows: ParsedObImport[]) => {
+  const handleImportOb = async (standardId: string, rows: ParsedObImport[], replaceExisting = false) => {
     if (isSupabaseConfigured && supabase) {
-      const existing = data.operations.filter((o) => o.standard_id === standardId);
+      if (replaceExisting) {
+        const { error: delErr } = await supabase.from('ob_operations').delete().eq('standard_id', standardId);
+        if (delErr) {
+          alert(delErr.message);
+          return;
+        }
+      }
+      const existing = replaceExisting ? [] : data.operations.filter((o) => o.standard_id === standardId);
       let nextSeq = existing.reduce((m, o) => Math.max(m, o.seq), 0);
       const payloads = rows.map((r) => ({
         standard_id: standardId,
@@ -2208,13 +2365,20 @@ export default function App() {
         machine: r.op.machine,
         smv: r.op.smv,
         workers: r.op.workers,
+        helpers: Math.max(0, Math.round(r.op.helpers ?? 0)),
+        remarks: r.op.remarks ?? 'OK',
         is_critical: Boolean(r.op.is_critical),
       }));
       let { error } = await supabase.from('ob_operations').insert(payloads);
       if (isMissingColumnError(error)) {
-        const stripped = payloads.map(({ is_critical: _ic, ...rest }) => rest);
-        const retry = await supabase.from('ob_operations').insert(stripped);
-        error = retry.error;
+        const withoutHelperRemarks = payloads.map(({ helpers: _h, remarks: _r, ...rest }) => rest);
+        const retryCrit = await supabase.from('ob_operations').insert(withoutHelperRemarks);
+        error = retryCrit.error;
+        if (isMissingColumnError(error)) {
+          const stripped = withoutHelperRemarks.map(({ is_critical: _ic, ...rest }) => rest);
+          const retry = await supabase.from('ob_operations').insert(stripped);
+          error = retry.error;
+        }
       }
       if (error) {
         alert(error.message);
@@ -2224,16 +2388,21 @@ export default function App() {
       const targetStd = data.standards.find((s) => s.id === standardId);
       const linkedOrd = targetStd ? data.orders.find((o) => o.id === targetStd.order_style_id) : null;
       const tierEff = peakPlanEffByTier(linkedOrd?.complexity, newSum);
+      const nextCot = Math.round(lineFeedingTimeMinutes(newSum, false, cotCapMin));
       await supabase
         .from('ie_style_standards')
-        .update({ smv: newSum, target_eff: tierEff, status: 'DRAFT', approved_by: null, approved_at: null })
+        .update({ smv: newSum, target_eff: tierEff, cot_min: nextCot, status: 'DRAFT', approved_by: null, approved_at: null })
         .eq('id', standardId);
+      if (linkedOrd?.status === 'Open') {
+        await syncOrderStatusInDb(linkedOrd.id, 'In Planning');
+      }
       await loadFromSupabase(profile);
       return;
     }
 
     setData((prev) => {
-      const existing = prev.operations.filter((o) => o.standard_id === standardId);
+      const existing = replaceExisting ? [] : prev.operations.filter((o) => o.standard_id === standardId);
+      const otherOps = prev.operations.filter((o) => o.standard_id !== standardId);
       let nextSeq = existing.reduce((m, o) => Math.max(m, o.seq), 0);
       const added: ObOperation[] = rows.map((r, i) => ({
         ...r.op,
@@ -2245,14 +2414,19 @@ export default function App() {
       const targetStd = prev.standards.find((s) => s.id === standardId);
       const linkedOrd = targetStd ? prev.orders.find((o) => o.id === targetStd.order_style_id) : null;
       const tierEff = peakPlanEffByTier(linkedOrd?.complexity, newSum);
+      const nextCot = Math.round(lineFeedingTimeMinutes(newSum, false, cotCapMin));
       return {
         ...prev,
-        operations: [...prev.operations, ...added],
+        operations: [...otherOps, ...existing, ...added],
         standards: prev.standards.map((s) =>
           s.id === standardId
-            ? { ...s, smv: newSum, target_eff: tierEff, status: 'DRAFT', approved_by: null, approved_at: null }
+            ? { ...s, smv: newSum, target_eff: tierEff, cot_min: nextCot, status: 'DRAFT', approved_by: null, approved_at: null }
             : s,
         ),
+        orders:
+          linkedOrd?.status === 'Open'
+            ? prev.orders.map((o) => (o.id === linkedOrd.id ? { ...o, status: 'In Planning' } : o))
+            : prev.orders,
       };
     });
   };
@@ -2769,10 +2943,14 @@ export default function App() {
             <IeStandardsPage
               data={data}
               role={profile.role}
+              efficiencyBasis={efficiencyBasis}
+              cotCapMin={cotCapMin}
               onAddOp={handleAddOp}
               onDeleteOp={handleDeleteOp}
               onToggleCriticalOp={handleToggleCriticalOp}
               onApproveStd={handleApproveStd}
+              onSaveQuickSmv={handleSaveQuickSmv}
+              onImportOb={handleImportOb}
               preselectedOrderId={pendingIeOrderId}
               onClearPreselect={() => setPendingIeOrderId(null)}
             />
@@ -2843,6 +3021,9 @@ export default function App() {
               data={data}
               role={profile.role}
               currentUserId={profile.user_id}
+              efficiencyBasis={efficiencyBasis}
+              cotCapMin={cotCapMin}
+              onUpdateFactorySettings={handleUpdateFactorySettings}
               onAddLine={handleAddLine}
               onUpdateLine={handleUpdateLine}
               onDeleteLine={handleDeleteLine}

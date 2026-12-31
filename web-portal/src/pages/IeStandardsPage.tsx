@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -9,11 +9,22 @@ import {
   ReferenceLine,
   Cell,
 } from 'recharts';
-import { AlertOctagon, CheckCircle2, Plus, Trash2 } from 'lucide-react';
-import type { ErpDataset, ObOperation, UserRole } from '../types/erp';
 import {
+  AlertOctagon,
+  CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  Plus,
+  SlidersHorizontal,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import type { EfficiencyBasis, ErpDataset, ObOperation, UserRole } from '../types/erp';
+import {
+  DEFAULT_COT_CAP_MIN,
   balanceLossPct,
   bottleneckCycleTime,
+  effectiveManpower,
   fmtNum,
   fmtPct,
   lineBalancingEfficiency,
@@ -24,32 +35,53 @@ import {
   pitchTime,
   repeatStylePlanningLadder,
 } from '../lib/ieFormulas';
+import { downloadCsv } from '../lib/exportCsv';
+import { parseObMatrix, readSpreadsheetFile, type ParsedObImport } from '../lib/spreadsheetImport';
 import { StatusBadge } from '../components/StatusBadge';
 
 interface Props {
   data: ErpDataset;
   role: UserRole;
+  efficiencyBasis?: EfficiencyBasis;
+  cotCapMin?: number;
   onAddOp: (standardId: string, op: Omit<ObOperation, 'id' | 'standard_id' | 'seq'>) => void;
   onDeleteOp: (standardId: string, opId: string) => void;
   onToggleCriticalOp: (opId: string) => void;
   onApproveStd: (standardId: string) => void;
+  onSaveQuickSmv?: (
+    standardId: string,
+    payload: { smv: number; targetEff: number; cotMin: number; approve: boolean },
+  ) => Promise<void> | void;
+  onImportOb?: (standardId: string, rows: ParsedObImport[], replaceExisting?: boolean) => Promise<void> | void;
   preselectedOrderId?: string | null;
   onClearPreselect?: () => void;
 }
 
-/** IE Standards & Operation Breakdown (strictly NO stopwatch / time study screen). */
+/** IE Standards & Operation Breakdown with Quick SMV Mode + TMS Excel OB (A–L) Import/Export. */
 export const IeStandardsPage: React.FC<Props> = ({
   data,
   role,
+  efficiencyBasis = 'HELPER_INCLUSIVE',
+  cotCapMin = DEFAULT_COT_CAP_MIN,
   onAddOp,
   onDeleteOp,
   onToggleCriticalOp,
   onApproveStd,
+  onSaveQuickSmv,
+  onImportOb,
   preselectedOrderId,
   onClearPreselect,
 }) => {
   const canEdit = role === 'admin' || role === 'ie';
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState(data.orders[0]?.id ?? '');
+  const [mode, setMode] = useState<'quick' | 'ob'>('ob');
+  const [previewBasis, setPreviewBasis] = useState<EfficiencyBasis>(efficiencyBasis);
+  const [workHrsPerDay, setWorkHrsPerDay] = useState(8);
+
+  useEffect(() => {
+    setPreviewBasis(efficiencyBasis);
+  }, [efficiencyBasis]);
 
   useEffect(() => {
     if (preselectedOrderId && data.orders.some((o) => o.id === preselectedOrderId)) {
@@ -61,11 +93,22 @@ export const IeStandardsPage: React.FC<Props> = ({
       setSelectedOrderId(data.orders[0].id);
     }
   }, [preselectedOrderId, data.orders, selectedOrderId, onClearPreselect]);
+
+  // Add OB row form
   const [opName, setOpName] = useState('');
   const [machine, setMachine] = useState('SNLS');
-  const [smv, setSmv] = useState('1.25');
-  const [workers, setWorkers] = useState('2');
+  const [smv, setSmv] = useState('0.72');
+  const [workers, setWorkers] = useState('1');
+  const [helpers, setHelpers] = useState('0');
+  const [remarks, setRemarks] = useState('OK');
   const [isCritical, setIsCritical] = useState(false);
+
+  // Import state
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importPreview, setImportPreview] = useState<ParsedObImport[] | null>(null);
+  const [importSkipped, setImportSkipped] = useState(0);
+  const [replaceExisting, setReplaceExisting] = useState(true);
+  const [importing, setImporting] = useState(false);
 
   const selectedOrder = useMemo(
     () => data.orders.find((o) => o.id === selectedOrderId),
@@ -80,18 +123,52 @@ export const IeStandardsPage: React.FC<Props> = ({
     [data.operations, selectedStd],
   );
 
-  const totalWorkers = ops.reduce((s, o) => s + o.workers, 0);
+  // Quick SMV form state synced when switching style
+  const [quickSmv, setQuickSmv] = useState('');
+  const [quickEff, setQuickEff] = useState('');
+  const [quickCot, setQuickCot] = useState('');
+  const [savingQuick, setSavingQuick] = useState(false);
+
+  useEffect(() => {
+    if (!selectedStd) return;
+    const baseSmv = ops.length > 0 ? ops.reduce((s, o) => s + o.smv, 0) : selectedStd.smv;
+    const autoEff = selectedStd.target_eff > 0 ? selectedStd.target_eff : peakPlanEffByTier(selectedOrder?.complexity, baseSmv);
+    const defaultCot = Math.round(lineFeedingTimeMinutes(baseSmv, false, cotCapMin));
+    setQuickSmv(baseSmv > 0 ? String(Number(baseSmv.toFixed(2))) : '');
+    setQuickEff(autoEff > 0 ? String(autoEff) : '65');
+    setQuickCot(selectedStd.cot_min > 0 && selectedStd.cot_min <= 240 ? String(selectedStd.cot_min) : String(defaultCot));
+    setImportPreview(null);
+    setImportError(null);
+    // Default to Quick SMV mode when no OB rows exist yet
+    if (ops.length === 0) setMode('quick');
+  }, [selectedStd?.id, selectedOrder?.complexity, cotCapMin]);
+
+  const totalOperators = ops.reduce((s, o) => s + Math.max(0, o.workers), 0);
+  const totalHelpers = ops.reduce((s, o) => s + Math.max(0, o.helpers ?? 0), 0);
+  const totalDirectAll = totalOperators + totalHelpers;
+  const activePreviewMp = effectiveManpower(totalOperators, totalHelpers, previewBasis);
   const totalSmv = ops.length ? ops.reduce((s, o) => s + o.smv, 0) : selectedStd?.smv ?? 0;
   const criticalCount = ops.filter((o) => o.is_critical).length;
+
   const bct = ops.length ? bottleneckCycleTime(ops) : 0;
-  const pitch = totalWorkers > 0 ? pitchTime(totalSmv, totalWorkers) : 0;
-  const lbe = bct > 0 && totalWorkers > 0 ? lineBalancingEfficiency(totalSmv, totalWorkers, bct) : 0;
+  const pitch = totalOperators > 0 ? pitchTime(totalSmv, totalOperators) : 0;
+  const lbe = bct > 0 && totalOperators > 0 ? lineBalancingEfficiency(totalSmv, totalOperators, bct) : 0;
 
   const autoPeakEff = peakPlanEffByTier(selectedOrder?.complexity, totalSmv);
+  const effectiveTargetEff = selectedStd?.target_eff && selectedStd.target_eff > 0 ? selectedStd.target_eff : autoPeakEff;
   const autoNewLadder = newStylePlanningLadder(totalSmv);
   const autoRepeatLadder = repeatStylePlanningLadder(totalSmv);
-  const stdFeedingMin = Math.round(lineFeedingTimeMinutes(totalSmv, false));
-  const critFeedingMin = Math.round(lineFeedingTimeMinutes(totalSmv, true));
+
+  const stdFeedingMin = Math.round(lineFeedingTimeMinutes(totalSmv, false, cotCapMin));
+  const critFeedingMin = Math.round(lineFeedingTimeMinutes(totalSmv, true, cotCapMin));
+
+  // Side-by-side target comparison (preview only — never mutates factory DB setting)
+  const opOnlyTargetHr = totalSmv > 0 && totalOperators > 0 ? (totalOperators * 60) / totalSmv : 0;
+  const hlpInclTargetHr = totalSmv > 0 && totalDirectAll > 0 ? (totalDirectAll * 60) / totalSmv : 0;
+  const lineTargetHr100 = totalSmv > 0 && activePreviewMp > 0 ? (activePreviewMp * 60) / totalSmv : 0;
+  const lineTargetDay100 = lineTargetHr100 * workHrsPerDay;
+  const effLineTargetHr = lineTargetHr100 * (effectiveTargetEff / 100);
+  const effLineTargetDay = effLineTargetHr * workHrsPerDay;
 
   const pitchChart = ops.map((o) => {
     const ct = operationCycleTime(o.smv, o.workers);
@@ -111,21 +188,190 @@ export const IeStandardsPage: React.FC<Props> = ({
       name: opName.trim(),
       machine: machine.trim() || 'SNLS',
       smv: Math.max(0.05, Number(smv) || 0.5),
-      workers: Math.max(1, Number(workers) || 1),
+      workers: Math.max(1, Math.round(Number(workers) || 1)),
+      helpers: Math.max(0, Math.round(Number(helpers) || 0)),
+      remarks: remarks.trim() || 'OK',
       is_critical: isCritical,
     });
     setOpName('');
+    setRemarks('OK');
     setIsCritical(false);
+  };
+
+  const handleQuickSave = async (approve: boolean) => {
+    if (!selectedStd || !onSaveQuickSmv) return;
+    const cleanSmv = Number(quickSmv);
+    const cleanEff = Number(quickEff);
+    const cleanCot = Number(quickCot);
+    if (!Number.isFinite(cleanSmv) || cleanSmv <= 0) {
+      alert('Total SMV must be greater than 0.');
+      return;
+    }
+    setSavingQuick(true);
+    try {
+      await onSaveQuickSmv(selectedStd.id, {
+        smv: Number(cleanSmv.toFixed(4)),
+        targetEff: Number.isFinite(cleanEff) && cleanEff > 0 ? Math.min(100, cleanEff) : autoPeakEff || 65,
+        cotMin: Number.isFinite(cleanCot) && cleanCot >= 0 ? Math.round(cleanCot) : stdFeedingMin,
+        approve,
+      });
+    } finally {
+      setSavingQuick(false);
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportError(null);
+    setImportPreview(null);
+    try {
+      const matrix = await readSpreadsheetFile(file);
+      const parsed = parseObMatrix(matrix);
+      const valid = parsed.filter((r) => r.data !== null).map((r) => r.data!);
+      const skipped = parsed.length - valid.length;
+      if (valid.length === 0) {
+        setImportError('No valid OB operations found. Check columns: Operation Name, Machine Type, No. of Operator, No. of Helper, SMV (Min).');
+        return;
+      }
+      setImportPreview(valid);
+      setImportSkipped(skipped);
+      setMode('ob');
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Failed to read spreadsheet file.');
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!selectedStd || !importPreview || !onImportOb) return;
+    setImporting(true);
+    try {
+      await onImportOb(selectedStd.id, importPreview, replaceExisting);
+      setImportPreview(null);
+      setImportSkipped(0);
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleExportTmsCsv = () => {
+    if (!selectedOrder || !selectedStd) return;
+    const rows: Array<Array<string | number>> = [
+      ['OPERATION BULLETIN (TMS FORMAT — CORRECTED IE FORMULAS)'],
+      ['BUYER', selectedOrder.buyer, 'STYLE NO', selectedOrder.style_id, 'ITEM', selectedOrder.item_category],
+      ['ORDER QTY', selectedOrder.qty, 'WORK HRS/DAY', workHrsPerDay, 'EFFICIENCY %', effectiveTargetEff],
+      ['EFFICIENCY BASIS', previewBasis === 'OPERATOR_ONLY' ? 'Operator-Only ((Op*60)/SMV)' : 'Helper-Inclusive (((Op+Hlp)*60)/SMV)'],
+      [],
+      [
+        'SL No.',
+        'OPERATION / PROCESS NAME',
+        'MACHINE TYPE',
+        'NO. OF OPERATOR',
+        'NO. OF HELPER',
+        'SMV (Min)',
+        'TARGET / HR (Row Op)',
+        `TARGET / DAY (${workHrsPerDay}h)`,
+        'TOTAL SMV (Share)',
+        'EFF. TARGET /HR',
+        'EFF. TARGET /DAY',
+        'REMARKS',
+      ],
+    ];
+    ops.forEach((op) => {
+      const rowTgtHr = op.smv > 0 ? (op.workers * 60) / op.smv : 0;
+      const rowTgtDay = rowTgtHr * workHrsPerDay;
+      const effHr = rowTgtHr * (effectiveTargetEff / 100);
+      const effDay = effHr * workHrsPerDay;
+      rows.push([
+        op.seq,
+        op.name,
+        op.machine,
+        op.workers,
+        op.helpers ?? 0,
+        Number(op.smv.toFixed(2)),
+        Number(rowTgtHr.toFixed(1)),
+        Math.round(rowTgtDay),
+        Number(op.smv.toFixed(2)),
+        Number(effHr.toFixed(1)),
+        Math.round(effDay),
+        op.is_critical ? `CRITICAL${op.remarks && op.remarks !== 'OK' ? ` · ${op.remarks}` : ''}` : op.remarks || 'OK',
+      ]);
+    });
+    rows.push([
+      'TOTAL',
+      `${ops.length} Operations`,
+      '',
+      totalOperators,
+      totalHelpers,
+      Number(totalSmv.toFixed(2)),
+      Number(lineTargetHr100.toFixed(1)),
+      Math.round(lineTargetDay100),
+      Number(totalSmv.toFixed(2)),
+      Number(effLineTargetHr.toFixed(1)),
+      Math.round(effLineTargetDay),
+      '',
+    ]);
+    downloadCsv(`OB_${selectedOrder.style_id}_TMS.csv`, rows);
+  };
+
+  const handleDownloadTemplate = () => {
+    downloadCsv('TMS_OB_Template.csv', [
+      [
+        'SL No.',
+        'OPERATION / PROCESS NAME',
+        'MACHINE TYPE',
+        'NO. OF OPERATOR',
+        'NO. OF HELPER',
+        'SMV (Min)',
+        'REMARKS',
+      ],
+      [1, 'FRONT FACING - OVERLOCKING', 'OVERLOCK', 1, 0, 0.42, 'OK'],
+      [2, 'FRONT FACING - JOINT', 'OVERLOCK', 2, 0, 0.55, 'OK'],
+      [3, 'COLLAR JOINT', 'P/M', 1, 1, 0.78, 'CRITICAL'],
+    ]);
   };
 
   return (
     <div className="space-y-6">
-      <div>
-        <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">Industrial Engineering</div>
-        <h2 className="text-2xl font-bold tracking-tight text-slate-900">IE Standards &amp; Operation Breakdown</h2>
-        <p className="text-xs text-slate-500">
-          Total SMV = sum of OB operations · Critical Operations flagged for high defect probability · Auto Peak Eff% &amp; Line Feeding Time (SMV×20).
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-teal-600">Industrial Engineering</div>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900">IE Standards &amp; Operation Breakdown</h2>
+          <p className="text-xs text-slate-500">
+            Quick SMV Mode for Planning · Full TMS OB Format (.xlsx/.csv) Import &amp; Export · Capped Feeding Time (default {cotCapMin} min).
+          </p>
+        </div>
+
+        {/* Active Factory Basis Badge + Preview-only Toggle */}
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge
+            label={`Factory Rule: ${efficiencyBasis === 'OPERATOR_ONLY' ? 'Operator-Only' : 'Helper-Inclusive'}`}
+            tone="info"
+          />
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-[11px] font-bold shadow-sm">
+            <button
+              type="button"
+              onClick={() => setPreviewBasis('HELPER_INCLUSIVE')}
+              className={`min-h-[30px] rounded-lg px-2.5 ${
+                previewBasis === 'HELPER_INCLUSIVE' ? 'bg-[#087F8C] text-white' : 'text-slate-600 hover:bg-slate-50'
+              }`}
+              title="Preview only — does not change live factory setting"
+            >
+              Preview: Op+Hlp
+            </button>
+            <button
+              type="button"
+              onClick={() => setPreviewBasis('OPERATOR_ONLY')}
+              className={`min-h-[30px] rounded-lg px-2.5 ${
+                previewBasis === 'OPERATOR_ONLY' ? 'bg-[#087F8C] text-white' : 'text-slate-600 hover:bg-slate-50'
+              }`}
+              title="Preview only — does not change live factory setting"
+            >
+              Preview: Op-Only
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Style selector chips */}
@@ -153,168 +399,431 @@ export const IeStandardsPage: React.FC<Props> = ({
           {/* Summary Bar */}
           <div className="grid grid-cols-2 gap-4 md:grid-cols-6">
             <StatBox
-              label="Total SMV"
-              value={ops.length > 0 ? `${fmtNum(totalSmv)} min` : '0.00 min'}
+              label="Garment SMV"
+              value={`${fmtNum(totalSmv)} min`}
               sub={
                 ops.length > 0
-                  ? `Sum of ${ops.length} ops · Peak Eff ${autoPeakEff}%`
-                  : `0 ops (Est. ${fmtNum(selectedStd.smv)}m) · Peak Eff ${autoPeakEff}%`
+                  ? `Sum of ${ops.length} ops · Eff ${effectiveTargetEff}%`
+                  : `Quick SMV · Eff ${effectiveTargetEff}%`
               }
             />
-            <StatBox label="Direct M" value={`${totalWorkers}`} sub={`${criticalCount} Critical Op(s)`} />
-            <StatBox label="Pitch Time" value={`${fmtNum(pitch, 3)} m`} />
-            <StatBox label="Bottleneck (BCT)" value={`${fmtNum(bct, 3)} m`} />
-            <StatBox label="Line Balance" value={`${fmtPct(lbe)}`} sub={`Loss ${fmtPct(balanceLossPct(lbe))}`} />
-            <StatBox label="Feeding Time" value={`${stdFeedingMin} m`} sub={`Easy→Crit: ${critFeedingMin} m`} />
+            <StatBox
+              label="Operators / Helpers"
+              value={`${totalOperators} / ${totalHelpers}`}
+              sub={`${totalDirectAll} total · ${criticalCount} Critical`}
+            />
+            <StatBox
+              label={`Line Target (${previewBasis === 'OPERATOR_ONLY' ? 'Op' : 'Op+Hlp'})`}
+              value={`${fmtNum(effLineTargetHr, 1)} /hr`}
+              sub={`${Math.round(effLineTargetDay)} pcs / ${workHrsPerDay}h day`}
+            />
+            <StatBox label="Pitch / BCT" value={`${fmtNum(pitch, 3)} m`} sub={`BCT ${fmtNum(bct, 3)} m`} />
+            <StatBox
+              label="Line Balance"
+              value={ops.length > 1 ? fmtPct(lbe) : '—'}
+              sub={ops.length > 1 ? `Loss ${fmtPct(balanceLossPct(lbe))}` : 'Needs ≥2 ops'}
+            />
+            <StatBox
+              label="Feeding Time (COT)"
+              value={`${selectedStd.cot_min > 0 && selectedStd.cot_min <= 240 ? selectedStd.cot_min : stdFeedingMin} m`}
+              sub={`Auto cap ${cotCapMin}m · Crit ${critFeedingMin}m`}
+            />
           </div>
 
-          {/* Standard Ladders & Approval Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="space-y-1 text-xs text-slate-600">
-              <div>
-                <strong>New Style Ladder:</strong> [{autoNewLadder.join(' / ')}]% ·{' '}
-                <strong>Repeat (≤6 wks):</strong> [{autoRepeatLadder.join(' / ')}]% ·{' '}
-                <strong>Status:</strong>{' '}
-                <StatusBadge label={selectedStd.status} tone={selectedStd.status === 'APPROVED' ? 'success' : 'warning'} />
-              </div>
-              {ops.length === 0 ? (
-                <div className="text-[11px] font-semibold text-amber-700">
-                  Add at least one OB operation below to approve SMV. Header SMV is locked to the exact sum of operations.
-                </div>
-              ) : (
-                <div className="text-[11px] text-slate-500">
-                  <strong>Critical Operation Definition:</strong> Operations where defect-occurring probability is high (flag below for inline QC &amp; +20% changeover setup tracking).
-                </div>
-              )}
-            </div>
-            {canEdit && (
-              <button
-                type="button"
-                disabled={ops.length === 0}
-                title={ops.length === 0 ? 'Add OB operations before approving SMV' : undefined}
-                onClick={() => onApproveStd(selectedStd.id)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white hover:bg-[#06636D] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                {selectedStd.status === 'APPROVED' ? 'Re-Approve SMV' : 'Approve SMV'}
-              </button>
-            )}
-          </div>
-
-          {/* Pitch Diagram */}
-          {pitchChart.length > 0 && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h3 className="text-sm font-bold text-slate-900">Operation Pitch Diagram</h3>
-              <p className="mb-4 text-xs text-slate-500">
-                Red bar = Bottleneck (BCT) · Green dashed line = Pitch Time ({fmtNum(pitch, 3)} min)
-              </p>
-              <div className="h-60 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={pitchChart}>
-                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} />
-                    <Tooltip formatter={(val) => [`${val} min`, 'Cycle Time']} />
-                    <ReferenceLine y={pitch} stroke="#10B981" strokeDasharray="5 4" strokeWidth={2} />
-                    <Bar dataKey="ct" radius={[6, 6, 0, 0]}>
-                      {pitchChart.map((entry, idx) => (
-                        <Cell key={idx} fill={entry.isBottleneck ? '#DC2626' : entry.ct > pitch ? '#D97706' : '#087F8C'} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+          {/* Preview Comparison Strip (only when helpers > 0) */}
+          {totalHelpers > 0 && totalSmv > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-900">
+              <span>
+                <strong>Formula Comparison (Preview Only):</strong>{' '}
+                Operator-Only ({totalOperators} Op) = <strong>{Math.round(opOnlyTargetHr * (effectiveTargetEff / 100) * workHrsPerDay)} pcs/{workHrsPerDay}h</strong>{' '}
+                vs Helper-Inclusive ({totalDirectAll} M) = <strong>{Math.round(hlpInclTargetHr * (effectiveTargetEff / 100) * workHrsPerDay)} pcs/{workHrsPerDay}h</strong>{' '}
+                at {effectiveTargetEff}% Eff.
+              </span>
+              <span className="text-[11px] font-semibold text-sky-700">
+                Change active rule in Master Data &amp; SOPs (Admin)
+              </span>
             </div>
           )}
 
-          {/* OB Table */}
-          <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Operation Breakdown ({ops.length} operations)</h3>
-                <p className="text-xs text-slate-500">Includes helper operations &amp; Critical Operation flags</p>
-              </div>
-              {canEdit && (
-                <form onSubmit={handleAdd} className="flex flex-wrap items-center gap-2 text-xs">
-                  <input value={opName} onChange={(e) => setOpName(e.target.value)} placeholder="Operation name" className="rounded-lg border border-slate-200 px-3 py-1.5" required />
-                  <input value={machine} onChange={(e) => setMachine(e.target.value)} placeholder="Machine" className="w-24 rounded-lg border border-slate-200 px-2.5 py-1.5" />
-                  <input type="number" step="0.01" value={smv} onChange={(e) => setSmv(e.target.value)} placeholder="SMV" className="w-20 rounded-lg border border-slate-200 px-2.5 py-1.5" />
-                  <input type="number" min={1} value={workers} onChange={(e) => setWorkers(e.target.value)} placeholder="Wkr" className="w-16 rounded-lg border border-slate-200 px-2.5 py-1.5" />
-                  <label className="flex cursor-pointer items-center gap-1.5 font-semibold text-red-700">
-                    <input type="checkbox" checked={isCritical} onChange={(e) => setIsCritical(e.target.checked)} className="h-3.5 w-3.5 accent-red-600" />
-                    Critical
-                  </label>
-                  <button type="submit" className="inline-flex items-center gap-1 rounded-lg bg-[#087F8C] px-3 py-1.5 font-bold text-white hover:bg-[#06636D]">
-                    <Plus className="h-3.5 w-3.5" /> Add
-                  </button>
-                </form>
-              )}
+          {/* Dual Mode Switcher + Ladder Info */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setMode('quick')}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 ${
+                  mode === 'quick' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" /> Quick SMV Mode (Planning)
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('ob')}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 ${
+                  mode === 'ob' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" /> Full OB Mode (TMS Excel · {ops.length})
+              </button>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  <tr>
-                    <th className="px-4 py-3">Seq</th>
-                    <th className="px-4 py-3">Operation</th>
-                    <th className="px-4 py-3">Machine</th>
-                    <th className="px-4 py-3">SMV (min)</th>
-                    <th className="px-4 py-3">Workers</th>
-                    <th className="px-4 py-3">Cycle Time</th>
-                    <th className="px-4 py-3">Quality Risk</th>
-                    <th className="px-4 py-3">Balance</th>
-                    {canEdit && <th className="px-4 py-3 text-right">Action</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {ops.map((op) => {
-                    const ct = operationCycleTime(op.smv, op.workers);
-                    const isBct = Math.abs(ct - bct) < 1e-4;
-                    return (
-                      <tr key={op.id} className="hover:bg-slate-50">
-                        <td className="tnum px-4 py-3 font-mono text-slate-500">#{op.seq}</td>
-                        <td className="px-4 py-3 font-semibold text-slate-900">{op.name}</td>
-                        <td className="px-4 py-3">{op.machine}</td>
-                        <td className="tnum px-4 py-3">{fmtNum(op.smv)}</td>
-                        <td className="tnum px-4 py-3">{op.workers}</td>
-                        <td className="tnum px-4 py-3 font-semibold">{fmtNum(ct, 3)} m</td>
-                        <td className="px-4 py-3">
-                          <button
-                            disabled={!canEdit}
-                            onClick={() => onToggleCriticalOp(op.id)}
-                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                              op.is_critical
-                                ? 'border-red-200 bg-red-50 text-red-700'
-                                : 'border-slate-200 bg-slate-50 text-slate-500'
-                            } ${canEdit ? 'cursor-pointer hover:opacity-80' : 'cursor-default'}`}
-                          >
-                            {op.is_critical && <AlertOctagon className="h-3 w-3" />}
-                            {op.is_critical ? 'Critical Op' : 'Standard'}
-                          </button>
-                        </td>
-                        <td className="px-4 py-3">
-                          {isBct ? <StatusBadge label="Bottleneck" tone="danger" /> : <StatusBadge label="Balanced" tone="success" />}
-                        </td>
-                        {canEdit && (
-                          <td className="px-4 py-3 text-right">
-                            <button onClick={() => onDeleteOp(selectedStd.id, op.id)} className="rounded p-1.5 text-red-600 hover:bg-red-50" aria-label="Delete operation">
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </td>
-                        )}
-                      </tr>
-                    );
-                  })}
-                  {ops.length === 0 && (
-                    <tr>
-                      <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
-                        No operations defined yet. Add OB operations to compute header SMV and unlock approval.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+            <div className="text-[11px] text-slate-600">
+              <strong>New:</strong> [{autoNewLadder.join(' / ')}]% ·{' '}
+              <strong>Repeat (≤6w):</strong> [{autoRepeatLadder.join(' / ')}]% ·{' '}
+              <StatusBadge label={selectedStd.status} tone={selectedStd.status === 'APPROVED' ? 'success' : 'warning'} />
             </div>
           </div>
+
+          {/* MODE 1: QUICK SMV MODE */}
+          {mode === 'quick' && (
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Quick SMV Setup &amp; Approval (No Dummy OB Needed)</h3>
+                  <p className="text-xs text-slate-500">
+                    For Planning speed: enter Garment Total SMV, Peak Plan Eff%, and realistic Feeding Time (COT) directly to unlock Line Loading Gantt.
+                  </p>
+                </div>
+                {ops.length > 0 && (
+                  <StatusBadge label={`OB Sum = ${fmtNum(ops.reduce((s, o) => s + o.smv, 0))}m`} tone="neutral" />
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Total Garment SMV (min)
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.1"
+                    disabled={!canEdit}
+                    value={quickSmv}
+                    onChange={(e) => setQuickSmv(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-slate-900 disabled:bg-slate-50"
+                    placeholder="e.g., 9.67"
+                  />
+                </label>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Peak Plan Efficiency (%)
+                  <input
+                    type="number"
+                    min="10"
+                    max="100"
+                    disabled={!canEdit}
+                    value={quickEff}
+                    onChange={(e) => setQuickEff(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-slate-900 disabled:bg-slate-50"
+                    placeholder="65"
+                  />
+                </label>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Feeding Time / COT (min)
+                  <input
+                    type="number"
+                    min="0"
+                    max="480"
+                    disabled={!canEdit}
+                    value={quickCot}
+                    onChange={(e) => setQuickCot(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-slate-900 disabled:bg-slate-50"
+                    placeholder={String(cotCapMin)}
+                  />
+                </label>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Shift Hrs (Preview)
+                  <input
+                    type="number"
+                    min="1"
+                    max="16"
+                    value={workHrsPerDay}
+                    onChange={(e) => setWorkHrsPerDay(Math.max(1, Number(e.target.value) || 8))}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-slate-900"
+                  />
+                </label>
+              </div>
+
+              {canEdit && onSaveQuickSmv && (
+                <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={savingQuick}
+                    onClick={() => handleQuickSave(false)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Save as Draft
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingQuick}
+                    onClick={() => handleQuickSave(true)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-4 text-xs font-bold text-white hover:bg-[#06636D] disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    {selectedStd.status === 'APPROVED' ? 'Update & Re-Approve SMV' : 'Save & Approve SMV'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* MODE 2: FULL OB (TMS EXCEL FORMAT) */}
+          {mode === 'ob' && (
+            <>
+              {/* Pitch Diagram (meaningful when >= 2 operations) */}
+              {pitchChart.length >= 2 ? (
+                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <h3 className="text-sm font-bold text-slate-900">Operation Pitch Diagram</h3>
+                  <p className="mb-4 text-xs text-slate-500">
+                    Red bar = Bottleneck (BCT {fmtNum(bct, 3)}m) · Green dashed line = Pitch Time ({fmtNum(pitch, 3)} min)
+                  </p>
+                  <div className="h-60 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={pitchChart}>
+                        <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                        <YAxis tick={{ fontSize: 11 }} />
+                        <Tooltip formatter={(val) => [`${val} min`, 'Cycle Time']} />
+                        <ReferenceLine y={pitch} stroke="#10B981" strokeDasharray="5 4" strokeWidth={2} />
+                        <Bar dataKey="ct" radius={[6, 6, 0, 0]}>
+                          {pitchChart.map((entry, idx) => (
+                            <Cell key={idx} fill={entry.isBottleneck ? '#DC2626' : entry.ct > pitch ? '#D97706' : '#087F8C'} />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              ) : (
+                ops.length === 1 && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+                    Only 1 OB row found — Pitch Diagram &amp; Line Balance need at least 2 operations. Use <strong>Quick SMV Mode</strong> if you only need Total SMV, or import your <strong>TMS Excel OB (.xlsx / .csv)</strong> below.
+                  </div>
+                )
+              )}
+
+              {/* OB Table Toolbar + Import/Export */}
+              <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Operation Bulletin — TMS Format ({ops.length} operations)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Corrected IE formulas: Garment SMV = SUM(SMV) (no Op double-count) · Row Target/Hr = (Op × 60) ÷ SMV
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".xlsx,.csv,.tsv,.txt"
+                      className="hidden"
+                      onChange={handleFileChange}
+                    />
+                    {canEdit && onImportOb && (
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 text-xs font-bold text-teal-800 hover:bg-teal-100"
+                      >
+                        <Upload className="h-3.5 w-3.5" /> Import Excel / CSV
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleExportTmsCsv}
+                      disabled={ops.length === 0}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Export CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadTemplate}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                    >
+                      Template
+                    </button>
+                    {canEdit && ops.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onApproveStd(selectedStd.id)}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#087F8C] px-3.5 text-xs font-bold text-white hover:bg-[#06636D]"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {selectedStd.status === 'APPROVED' ? 'Re-Approve SMV' : 'Approve SMV'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Import Error / Preview Banner */}
+                {importError && (
+                  <div className="mx-5 mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                    {importError}
+                  </div>
+                )}
+                {importPreview && (
+                  <div className="mx-5 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-xs text-teal-900">
+                    <div>
+                      <strong>{importPreview.length} operations ready</strong> to import
+                      {importSkipped > 0 ? ` (${importSkipped} skipped)` : ''} · Sum SMV ={' '}
+                      <strong>{fmtNum(importPreview.reduce((s, r) => s + r.op.smv, 0))} min</strong> ·{' '}
+                      {importPreview.reduce((s, r) => s + r.op.workers, 0)} Op /{' '}
+                      {importPreview.reduce((s, r) => s + (r.op.helpers ?? 0), 0)} Hlp.
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={replaceExisting}
+                          onChange={(e) => setReplaceExisting(e.target.checked)}
+                          className="accent-teal-600"
+                        />
+                        Replace existing OB
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setImportPreview(null)}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={importing}
+                        onClick={handleConfirmImport}
+                        className="rounded-lg bg-[#087F8C] px-3 py-1.5 font-bold text-white hover:bg-[#06636D] disabled:opacity-50"
+                      >
+                        {importing ? 'Importing…' : 'Confirm Import'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Inline Add Form (TMS columns) */}
+                {canEdit && (
+                  <form onSubmit={handleAdd} className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-5 py-3 text-xs">
+                    <input value={opName} onChange={(e) => setOpName(e.target.value)} placeholder="Operation / Process Name" className="min-w-[180px] flex-1 rounded-lg border border-slate-200 px-3 py-1.5" required />
+                    <input value={machine} onChange={(e) => setMachine(e.target.value)} placeholder="M/C" className="w-24 rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                    <input type="number" min={1} value={workers} onChange={(e) => setWorkers(e.target.value)} placeholder="Op" title="No. of Operator" className="w-16 rounded-lg border border-slate-200 px-2 py-1.5" />
+                    <input type="number" min={0} value={helpers} onChange={(e) => setHelpers(e.target.value)} placeholder="Hlp" title="No. of Helper" className="w-16 rounded-lg border border-slate-200 px-2 py-1.5" />
+                    <input type="number" step="0.01" min="0.05" value={smv} onChange={(e) => setSmv(e.target.value)} placeholder="SMV" className="w-20 rounded-lg border border-slate-200 px-2 py-1.5" />
+                    <input value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Remarks" className="w-28 rounded-lg border border-slate-200 px-2.5 py-1.5" />
+                    <label className="flex cursor-pointer items-center gap-1 font-semibold text-red-700">
+                      <input type="checkbox" checked={isCritical} onChange={(e) => setIsCritical(e.target.checked)} className="h-3.5 w-3.5 accent-red-600" />
+                      Critical
+                    </label>
+                    <button type="submit" className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#087F8C] px-3 font-bold text-white hover:bg-[#06636D]">
+                      <Plus className="h-3.5 w-3.5" /> Add
+                    </button>
+                  </form>
+                )}
+
+                {/* TMS A–L Table */}
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      <tr>
+                        <th className="sticky left-0 z-10 bg-slate-50 px-3 py-3">SL</th>
+                        <th className="px-3 py-3">Operation / Process</th>
+                        <th className="px-3 py-3">M/C Type</th>
+                        <th className="px-2 py-3 text-right">Op</th>
+                        <th className="px-2 py-3 text-right">Hlp</th>
+                        <th className="px-2 py-3 text-right">SMV</th>
+                        <th className="px-2 py-3 text-right">Tgt/Hr</th>
+                        <th className="px-2 py-3 text-right">Tgt/Day</th>
+                        <th className="px-2 py-3 text-right">Eff/Hr</th>
+                        <th className="px-2 py-3 text-right">Eff/Day</th>
+                        <th className="px-3 py-3">Risk / Remarks</th>
+                        {canEdit && <th className="px-3 py-3 text-right">Action</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {ops.map((op) => {
+                        const ct = operationCycleTime(op.smv, op.workers);
+                        const isBct = ops.length > 1 && Math.abs(ct - bct) < 1e-4;
+                        const rowTgtHr = op.smv > 0 ? (op.workers * 60) / op.smv : 0;
+                        const rowTgtDay = rowTgtHr * workHrsPerDay;
+                        const effHr = rowTgtHr * (effectiveTargetEff / 100);
+                        const effDay = effHr * workHrsPerDay;
+                        return (
+                          <tr key={op.id} className="hover:bg-slate-50">
+                            <td className="tnum sticky left-0 bg-white px-3 py-2.5 font-mono text-slate-500">{op.seq}</td>
+                            <td className="px-3 py-2.5 font-semibold text-slate-900">
+                              {op.name}
+                              {isBct && <span className="ml-1.5 rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-bold text-red-700">BCT</span>}
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-600">{op.machine}</td>
+                            <td className="tnum px-2 py-2.5 text-right font-semibold">{op.workers}</td>
+                            <td className="tnum px-2 py-2.5 text-right text-slate-600">{op.helpers ?? 0}</td>
+                            <td className="tnum px-2 py-2.5 text-right font-bold">{fmtNum(op.smv)}</td>
+                            <td className="tnum px-2 py-2.5 text-right">{fmtNum(rowTgtHr, 1)}</td>
+                            <td className="tnum px-2 py-2.5 text-right text-slate-600">{Math.round(rowTgtDay)}</td>
+                            <td className="tnum px-2 py-2.5 text-right font-semibold text-teal-700">{fmtNum(effHr, 1)}</td>
+                            <td className="tnum px-2 py-2.5 text-right text-slate-600">{Math.round(effDay)}</td>
+                            <td className="px-3 py-2.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  disabled={!canEdit}
+                                  onClick={() => onToggleCriticalOp(op.id)}
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                                    op.is_critical
+                                      ? 'border-red-200 bg-red-50 text-red-700'
+                                      : 'border-slate-200 bg-slate-50 text-slate-500'
+                                  } ${canEdit ? 'cursor-pointer hover:opacity-80' : 'cursor-default'}`}
+                                >
+                                  {op.is_critical && <AlertOctagon className="h-3 w-3" />}
+                                  {op.is_critical ? 'Critical' : 'Std'}
+                                </button>
+                                <span className="text-[10px] text-slate-500">{op.remarks || 'OK'}</span>
+                              </div>
+                            </td>
+                            {canEdit && (
+                              <td className="px-3 py-2.5 text-right">
+                                <button
+                                  onClick={() => onDeleteOp(selectedStd.id, op.id)}
+                                  className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg p-1.5 text-red-600 hover:bg-red-50"
+                                  aria-label="Delete operation"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                      {ops.length > 0 && (
+                        <tr className="border-t-2 border-slate-300 bg-slate-900 font-bold text-white">
+                          <td colSpan={3} className="px-3 py-2.5 text-left uppercase tracking-wider">
+                            TOTAL ({previewBasis === 'OPERATOR_ONLY' ? 'Operator-Only' : 'Op + Helper'})
+                          </td>
+                          <td className="tnum px-2 py-2.5 text-right">{totalOperators}</td>
+                          <td className="tnum px-2 py-2.5 text-right">{totalHelpers}</td>
+                          <td className="tnum px-2 py-2.5 text-right">{fmtNum(totalSmv)}</td>
+                          <td className="tnum px-2 py-2.5 text-right">{fmtNum(lineTargetHr100, 1)}</td>
+                          <td className="tnum px-2 py-2.5 text-right">{Math.round(lineTargetDay100)}</td>
+                          <td className="tnum px-2 py-2.5 text-right text-teal-300">{fmtNum(effLineTargetHr, 1)}</td>
+                          <td className="tnum px-2 py-2.5 text-right text-teal-300">{Math.round(effLineTargetDay)}</td>
+                          <td colSpan={canEdit ? 2 : 1} className="px-3 py-2.5 text-[10px] text-slate-300">
+                            {workHrsPerDay}h · {effectiveTargetEff}% Eff
+                          </td>
+                        </tr>
+                      )}
+                      {ops.length === 0 && (
+                        <tr>
+                          <td colSpan={canEdit ? 12 : 11} className="px-4 py-8 text-center text-slate-500">
+                            No OB operations yet. Import your <strong>TMS Excel OB (.xlsx / .csv)</strong> above, or switch to <strong>Quick SMV Mode</strong> to approve Total SMV directly.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
         </>
       )}
     </div>

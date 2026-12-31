@@ -198,29 +198,81 @@ export function parseOrdersMatrix(matrix: string[][]): ImportPreviewRow<ParsedOr
 
 export function parseObMatrix(matrix: string[][]): ImportPreviewRow<ParsedObImport>[] {
   if (matrix.length < 2) return [];
-  const headers = matrix[0];
-  const iName = findCol(headers, ['operation', 'name', 'operationname', 'process']);
-  const iMachine = findCol(headers, ['machine', 'machinetype', 'mc']);
-  const iSmv = findCol(headers, ['smv', 'sam']);
-  const iWorkers = findCol(headers, ['workers', 'mp', 'manpower', 'operators', 'allocatedmp']);
-  const iCrit = findCol(headers, ['critical', 'iscritical']);
 
-  return matrix.slice(1).map((row, idx) => {
-    const rowNum = idx + 2;
-    const get = (i: number, fb = '') => (i >= 0 ? (row[i] ?? '').trim() : fb);
-    const name = get(iName);
-    const machine = get(iMachine, 'SNLS') || 'SNLS';
-    const smv = Number(get(iSmv));
-    const workers = Number(get(iWorkers, '1')) || 1;
-    const critRaw = get(iCrit, 'NO').toUpperCase();
-    const isCritical = critRaw === 'YES' || critRaw === 'TRUE' || critRaw === '1';
-
-    const rawSummary = `${name || '?'} · ${machine} · SMV ${Number.isFinite(smv) ? smv : '?'} · ${workers} MP`;
-    if (!name) return { rowNum, rawSummary, data: null, error: 'Missing Operation Name' };
-    if (!Number.isFinite(smv) || smv <= 0) {
-      return { rowNum, rawSummary, data: null, error: 'SMV must be > 0' };
+  // Auto-detect the real OB table header row (handles TMS Excel metadata rows above row 10)
+  let headerIdx = 0;
+  for (let i = 0; i < Math.min(matrix.length, 25); i++) {
+    const row = matrix[i];
+    const hasOp = findCol(row, ['operation', 'operationname', 'operationprocessname', 'process', 'processname', 'name']) !== -1;
+    const hasSmv = findCol(row, ['smv', 'smvmin', 'sam']) !== -1;
+    if (hasOp && hasSmv) {
+      headerIdx = i;
+      break;
     }
-    return {
+  }
+
+  const headers = matrix[headerIdx];
+  const iSl = findCol(headers, ['sl', 'slno', 'seq', 'sno']);
+  const iName = findCol(headers, ['operationprocessname', 'operationname', 'operation', 'processname', 'process', 'name']);
+  const iMachine = findCol(headers, ['machinetype', 'machine', 'mc']);
+  const iWorkers = findCol(headers, ['noofoperator', 'operators', 'operator', 'workers', 'mp', 'manpower', 'allocatedmp']);
+  const iHelpers = findCol(headers, ['noofhelper', 'helpers', 'helper', 'hlp']);
+  const iSmv = findCol(headers, ['smvmin', 'smv', 'sam']);
+  const iRemarks = findCol(headers, ['remarks', 'remark', 'notes', 'note']);
+  const iCrit = findCol(headers, ['critical', 'iscritical', 'qualityrisk']);
+
+  const parsed: ImportPreviewRow<ParsedObImport>[] = [];
+  for (let idx = headerIdx + 1; idx < matrix.length; idx++) {
+    const row = matrix[idx];
+    const rowNum = idx + 1;
+    const get = (i: number, fb = '') => (i >= 0 ? (row[i] ?? '').trim() : fb);
+    const slRaw = get(iSl).toUpperCase();
+    const name = get(iName);
+    const nameUpper = name.toUpperCase();
+
+    // Stop or skip TOTAL / summary footer rows in TMS Excel templates
+    if (
+      slRaw === 'TOTAL' ||
+      nameUpper === 'TOTAL' ||
+      nameUpper.startsWith('TOTAL ') ||
+      nameUpper.startsWith('GARMENT SMV') ||
+      nameUpper.startsWith('LINE TARGET') ||
+      nameUpper.startsWith('EFF. ADJ.') ||
+      nameUpper.startsWith('PREPARED BY') ||
+      nameUpper.startsWith('©')
+    ) {
+      if (slRaw === 'TOTAL' || nameUpper === 'TOTAL' || nameUpper.startsWith('TOTAL OPERATORS')) break;
+      continue;
+    }
+
+    const rowHasAny = row.some((c) => c.trim().length > 0);
+    if (!rowHasAny) continue;
+
+    const machine = get(iMachine, 'SNLS') || 'SNLS';
+    const smv = Number(get(iSmv).replace(/,/g, ''));
+    const workers = Number(get(iWorkers, '1').replace(/,/g, ''));
+    const helpers = Number(get(iHelpers, '0').replace(/,/g, ''));
+    const remarks = get(iRemarks);
+    const critRaw = get(iCrit, 'NO').toUpperCase();
+    const isCritical =
+      critRaw === 'YES' ||
+      critRaw === 'TRUE' ||
+      critRaw === '1' ||
+      critRaw.includes('CRIT') ||
+      remarks.toUpperCase().includes('CRITICAL');
+
+    const safeWorkers = Number.isFinite(workers) && workers > 0 ? Math.max(1, Math.round(workers)) : 1;
+    const safeHelpers = Number.isFinite(helpers) && helpers >= 0 ? Math.round(helpers) : 0;
+    const rawSummary = `${name || '?'} · ${machine} · SMV ${Number.isFinite(smv) ? smv : '?'} · ${safeWorkers} Op / ${safeHelpers} Hlp`;
+    if (!name) {
+      parsed.push({ rowNum, rawSummary, data: null, error: 'Missing Operation Name' });
+      continue;
+    }
+    if (!Number.isFinite(smv) || smv <= 0) {
+      parsed.push({ rowNum, rawSummary, data: null, error: 'SMV must be > 0' });
+      continue;
+    }
+    parsed.push({
       rowNum,
       rawSummary,
       error: null,
@@ -229,12 +281,15 @@ export function parseObMatrix(matrix: string[][]): ImportPreviewRow<ParsedObImpo
           name,
           machine,
           smv,
-          workers: Math.max(1, Math.round(workers)),
+          workers: safeWorkers,
+          helpers: safeHelpers,
+          remarks,
           is_critical: isCritical,
         },
       },
-    };
-  });
+    });
+  }
+  return parsed;
 }
 
 export function parseColorSizeMatrix(matrix: string[][]): ImportPreviewRow<ParsedColorSizeImport>[] {

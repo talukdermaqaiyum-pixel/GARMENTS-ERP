@@ -376,10 +376,17 @@ object IeFormulaEngine {
         else -> listOf(60, 80, 100)
     }
 
-    /** Line Feeding Time (min) = Total SMV * 20; +20% setup for Easy -> Critical changeover */
-    fun lineFeedingTimeMinutes(totalSmvMin: Double, isEasyToCriticalChangeover: Boolean = false): Double {
+    const val DEFAULT_COT_CAP_MIN: Double = 90.0
+
+    /** Line Feeding Time (min) = Total SMV * 20 (optionally capped at [capMin]); +20% setup for Easy -> Critical changeover */
+    fun lineFeedingTimeMinutes(
+        totalSmvMin: Double,
+        isEasyToCriticalChangeover: Boolean = false,
+        capMin: Double? = null,
+    ): Double {
         if (totalSmvMin <= 0.0) return 0.0
-        val base = totalSmvMin * 20.0
+        val rawBase = totalSmvMin * 20.0
+        val base = if (capMin != null && capMin > 0.0) minOf(rawBase, capMin) else rawBase
         return if (isEasyToCriticalChangeover) base * 1.2 else base
     }
 

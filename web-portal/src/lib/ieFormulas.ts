@@ -149,18 +149,33 @@ export function isRepeatStyleWithin6Weeks(
   return gap >= 0 && gap <= REPEAT_STYLE_WINDOW_DAYS;
 }
 
+export const DEFAULT_COT_CAP_MIN = 90;
+
 /**
  * Production & Planning Dept Standard: Line Feeding Time (minutes)
- *  - Base: Total SMV * 20
- *  - Easy -> Critical changeover: +20% machine setup time (Total SMV * 20 * 1.20)
+ *  - Base: Total SMV * 20 (optionally capped at capMin, e.g., 90 min, for realistic large-SMV styles)
+ *  - Easy -> Critical changeover: +20% machine setup time
  */
 export function lineFeedingTimeMinutes(
   totalSmvMin: number,
   isEasyToCriticalChangeover = false,
+  capMin?: number | null,
 ): number {
   if (totalSmvMin <= 0) return 0;
-  const base = totalSmvMin * 20;
+  const rawBase = totalSmvMin * 20;
+  const base = capMin !== undefined && capMin !== null && capMin > 0 ? Math.min(rawBase, capMin) : rawBase;
   return isEasyToCriticalChangeover ? base * 1.2 : base;
+}
+
+/** Resolves effective direct manpower according to factory efficiency basis. */
+export function effectiveManpower(
+  operators: number,
+  helpers: number,
+  basis: 'HELPER_INCLUSIVE' | 'OPERATOR_ONLY' = 'HELPER_INCLUSIVE',
+): number {
+  const ops = Math.max(0, operators);
+  const hlps = Math.max(0, helpers);
+  return basis === 'OPERATOR_ONLY' ? ops : ops + hlps;
 }
 
 /**

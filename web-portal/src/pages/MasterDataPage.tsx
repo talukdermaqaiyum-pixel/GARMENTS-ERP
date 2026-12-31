@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BookOpen, CalendarOff, Check, Pencil, Plus, Trash2, X } from 'lucide-react';
-import type { ErpDataset, SewingLine, Shift, UserRole } from '../types/erp';
-import { computeShiftNetHours, directManpower } from '../lib/ieFormulas';
+import type { EfficiencyBasis, ErpDataset, SewingLine, Shift, UserRole } from '../types/erp';
+import { DEFAULT_COT_CAP_MIN, computeShiftNetHours, directManpower } from '../lib/ieFormulas';
 import { StatusBadge } from '../components/StatusBadge';
 import { UserManagementPanel } from '../components/UserManagementPanel';
 
@@ -9,6 +9,9 @@ interface Props {
   data: ErpDataset;
   role: UserRole;
   currentUserId: string;
+  efficiencyBasis?: EfficiencyBasis;
+  cotCapMin?: number;
+  onUpdateFactorySettings?: (updates: { efficiencyBasis?: EfficiencyBasis; cotCapMin?: number }) => Promise<void> | void;
   onAddLine: (line: Omit<SewingLine, 'id'>) => void;
   onUpdateLine?: (
     lineId: string,
@@ -29,6 +32,9 @@ export const MasterDataPage: React.FC<Props> = ({
   data,
   role,
   currentUserId,
+  efficiencyBasis = 'HELPER_INCLUSIVE',
+  cotCapMin = DEFAULT_COT_CAP_MIN,
+  onUpdateFactorySettings,
   onAddLine,
   onUpdateLine,
   onDeleteLine,
@@ -452,6 +458,75 @@ export const MasterDataPage: React.FC<Props> = ({
         </table>
       </div>
 
+      {/* Factory-wide Efficiency Basis & COT Cap Setting */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">Factory IE Calculation Basis (Admin Only)</h3>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Match this single factory rule to how your IE builds SMV—prevents mixing Operator-Only SMV with Helper-Inclusive headcount.
+            </p>
+          </div>
+          <StatusBadge
+            label={efficiencyBasis === 'OPERATOR_ONLY' ? 'Operator-Only' : 'Helper-Inclusive'}
+            tone="info"
+          />
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="space-y-2">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Line Target &amp; Efficiency Formula</div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={!isAdmin || !onUpdateFactorySettings}
+                onClick={() => onUpdateFactorySettings?.({ efficiencyBasis: 'HELPER_INCLUSIVE' })}
+                className={`min-h-[38px] rounded-xl border px-3.5 text-xs font-bold transition disabled:cursor-not-allowed ${
+                  efficiencyBasis === 'HELPER_INCLUSIVE'
+                    ? 'border-[#087F8C] bg-teal-50 text-teal-800'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                Helper-Inclusive ((Op+Hlp) × 60 ÷ SMV)
+              </button>
+              <button
+                type="button"
+                disabled={!isAdmin || !onUpdateFactorySettings}
+                onClick={() => onUpdateFactorySettings?.({ efficiencyBasis: 'OPERATOR_ONLY' })}
+                className={`min-h-[38px] rounded-xl border px-3.5 text-xs font-bold transition disabled:cursor-not-allowed ${
+                  efficiencyBasis === 'OPERATOR_ONLY'
+                    ? 'border-[#087F8C] bg-teal-50 text-teal-800'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                Operator-Only ((Op × 60) ÷ SMV)
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Default Feeding Time / COT Cap (min)</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="number"
+                min={0}
+                max={480}
+                disabled={!isAdmin || !onUpdateFactorySettings}
+                value={cotCapMin}
+                onChange={(e) => {
+                  const val = Math.max(0, Math.min(480, Math.round(Number(e.target.value) || 0)));
+                  onUpdateFactorySettings?.({ cotCapMin: val });
+                }}
+                className="tnum w-28 rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-bold text-slate-900 disabled:bg-slate-50"
+              />
+              <span className="text-xs text-slate-500">
+                Caps auto <code className="font-mono">SMV × 20</code> (e.g., 17m shirt → {cotCapMin} min instead of 340 min)
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* Active Production & Planning Department Standards Reference */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex items-center gap-2">
@@ -505,7 +580,7 @@ export const MasterDataPage: React.FC<Props> = ({
               </tbody>
             </table>
             <div className="mt-2.5 border-t border-slate-200 pt-2 text-[11px] text-slate-700">
-              <div><strong>Feeding Time:</strong> Total SMV × 20 (+20% if Easy→Critical)</div>
+              <div><strong>Feeding Time:</strong> min(SMV × 20, {cotCapMin} min cap) (+20% if Easy→Critical)</div>
               <div className="mt-0.5"><strong>First Day Rule:</strong> Prev balance &gt; 75% day output → Next day</div>
             </div>
           </div>
